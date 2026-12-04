@@ -152,6 +152,7 @@ function renderVoucherCard(v) {
               ? `🏷️ Descuento: -${formatPrice(v.discountUsd)} · <strong style="color:#dc2626;">Abonar: ${formatPrice(v.cashToPayUsd)}</strong>`
               : `🛒 Compra en tienda · <strong style="color:#dc2626;">Abonar: ${formatPrice(v.cashToPayUsd)}</strong>`)
           }
+          ${v.deliveryMethod === "DELIVERY" ? `<div style="font-size:0.66rem; color:#0369a1; margin-top:2px; font-weight:700;">🛵 Envío local Juigalpa ${Number(v.shippingFeeNio || 0) > 0 ? `(+C$ ${Number(v.shippingFeeNio)} envío incluido)` : '(Envío gratis)'}</div>` : ''}
         </div>
       ` : '')}
       ${expInfo}
@@ -425,12 +426,17 @@ export function showVoucherModal(voucherCode) {
           cashVal.textContent = formatPrice(voucher.cashToPayUsd);
         }
       } else if (isCommercial) {
+        const isDelivery = voucher.deliveryMethod === "DELIVERY";
+        const shipFee = Number(voucher.shippingFeeNio || 0);
+        const shipTag = isDelivery
+          ? (shipFee > 0 ? ` (incl. envío Juigalpa +C$ ${shipFee})` : " (envío Juigalpa gratis)")
+          : "";
         cashPill.style.display = "block";
         if (isPaid) {
           cashPill.style.background = "#ecfdf5";
           cashPill.style.borderColor = "#10b981";
           cashPill.style.color = "#065f46";
-          if (cashLabel) cashLabel.innerHTML = "✅ <strong>PAGO CONFIRMADO:</strong>";
+          if (cashLabel) cashLabel.innerHTML = `✅ <strong>PAGO CONFIRMADO${shipTag}:</strong>`;
           if (cashVal) {
             cashVal.style.color = "#059669";
             cashVal.textContent = formatPrice(voucher.cashToPayUsd);
@@ -439,7 +445,9 @@ export function showVoucherModal(voucherCode) {
           cashPill.style.background = "#fffbeb";
           cashPill.style.borderColor = "#d97706";
           cashPill.style.color = "#78350f";
-          if (cashLabel) cashLabel.innerHTML = "💵 <strong>A PAGAR AL VENDEDOR:</strong>";
+          if (cashLabel) cashLabel.innerHTML = isDelivery
+            ? `💵 <strong>A PAGAR CONTRA ENTREGA${shipTag}:</strong>`
+            : "💵 <strong>A PAGAR AL VENDEDOR:</strong>";
           if (cashVal) {
             cashVal.style.color = "#dc2626";
             cashVal.textContent = formatPrice(voucher.cashToPayUsd);
@@ -583,6 +591,12 @@ export function showVoucherModal(voucherCode) {
         ];
       } else {
         let tpl;
+        const isDeliveryWa = voucher.deliveryMethod === "DELIVERY";
+        const shipFeeWa = Number(voucher.shippingFeeNio || 0);
+        const deliveryWaLine = isDeliveryWa
+          ? `🛵 Entrega: Envío local Juigalpa ${shipFeeWa > 0 ? `(+C$ ${shipFeeWa} envío incl.)` : "(Envío gratis)"}`
+          : "🏪 Entrega: Retiro en mostrador (Sin costo)";
+
         if (!isCommercial) {
           tpl = {
             head: "🎁 *CANJE DE RECOMPENSA*",
@@ -603,6 +617,7 @@ export function showVoucherModal(voucherCode) {
             details: [
               `🎫 Código: \`${voucher.voucherCode}\``,
               `👤 Socio: ${socio}`,
+              deliveryWaLine,
               `💰 Monto abonado: *${formatDualPricePlain(voucher.cashToPayUsd)}*`,
               `📌 Estado: *PAGO CONFIRMADO*`
             ],
@@ -616,9 +631,10 @@ export function showVoucherModal(voucherCode) {
             details: [
               `🎫 Código: \`${voucher.voucherCode}\``,
               `👤 Socio: ${socio}`,
+              deliveryWaLine,
               `🏷 Descuento: -${formatDualPricePlain(voucher.discountUsd)}`,
               `⭐ Puntos usados: ${ptsSpent.toLocaleString()} WP`,
-              `💵 A pagar en mostrador: *${formatDualPricePlain(voucher.cashToPayUsd)}*`
+              `💵 ${isDeliveryWa ? "A pagar contra entrega" : "A pagar en mostrador"}: *${formatDualPricePlain(voucher.cashToPayUsd)}*`
             ],
             notes: [
               expStr ? `⏳ Reserva válida hasta: _${expStr}_` : "⏳ Reserva válida por 3 días",
@@ -633,7 +649,8 @@ export function showVoucherModal(voucherCode) {
             details: [
               `🎫 Código: \`${voucher.voucherCode}\``,
               `👤 Socio: ${socio}`,
-              `💵 Total a pagar: *${formatDualPricePlain(voucher.cashToPayUsd)}*`
+              deliveryWaLine,
+              `💵 ${isDeliveryWa ? "Total a pagar (contra entrega)" : "Total a pagar"}: *${formatDualPricePlain(voucher.cashToPayUsd)}*`
             ],
             notes: [
               expStr ? `⏳ Reserva válida hasta: _${expStr}_` : "⏳ Reserva válida por 3 días",

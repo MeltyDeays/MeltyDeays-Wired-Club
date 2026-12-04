@@ -4,6 +4,7 @@
  */
 import { FirestoreService } from "../../services/FirestoreService.js";
 import { PushNotificationService } from "../../services/PushNotificationService.js";
+import { getStorageKey } from "../../config/env.js";
 
 let vm = null;
 let showToast = () => {};
@@ -13,7 +14,13 @@ let openClientCameraScanner = () => {};
 let openClaimModal = () => {};
 let isPinFormOpen = false;
 let isEditingProfileName = false;
+let isEditingPageName = false;
 let isNotificationsOpen = false;
+let isLogoutConfirmOpen = false;
+
+export const DEFAULT_NEUTRAL_AVATAR_SVG = "data:image/svg+xml;utf8," + encodeURIComponent(
+  '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128"><rect width="128" height="128" rx="64" fill="#e2e8f0"/><circle cx="64" cy="46" r="24" fill="#94a3b8"/><path d="M20 116c4-25 22-38 44-38s40 13 44 38" fill="#94a3b8"/></svg>'
+);
 
 export function initCustomerProfileDrawer(deps) {
   if (deps) {
@@ -28,8 +35,8 @@ export function initCustomerProfileDrawer(deps) {
 
 // Presets de imágenes de avatar y portadas temáticas
 export const AVATAR_PRESETS = [
+  { id: "neutro", label: "Neutro", url: DEFAULT_NEUTRAL_AVATAR_SVG },
   { id: "lain", label: "Lain", url: "https://images.unsplash.com/photo-1578632767115-351597cf2477?auto=format&fit=crop&w=300&q=80" },
-  { id: "cyber", label: "Cyber Girl", url: "https://images.unsplash.com/photo-1534528741775-53994a69daeb?auto=format&fit=crop&w=300&q=80" },
   { id: "runner", label: "Runner", url: "https://images.unsplash.com/photo-1507003211169-0a1dd7228f2d?auto=format&fit=crop&w=300&q=80" },
   { id: "hacker", label: "Tech", url: "https://images.unsplash.com/photo-1535713875002-d1d0cf377fde?auto=format&fit=crop&w=300&q=80" }
 ];
@@ -101,6 +108,17 @@ export function closeMobileProfileDrawer(options = {}) {
 export const openClientProfileDrawer = openMobileProfileDrawer;
 export const closeClientProfileDrawer = closeMobileProfileDrawer;
 
+export function openMobileNotifications() {
+  isNotificationsOpen = true;
+  openMobileProfileDrawer();
+  setTimeout(() => {
+    const notifSection = document.getElementById("profile-notifications-section");
+    if (notifSection && typeof notifSection.scrollIntoView === "function") {
+      notifSection.scrollIntoView({ behavior: "smooth", block: "start" });
+    }
+  }, 60);
+}
+
 export function renderProfileDrawer() {
   const user = vm ? vm.currentUser : null;
   const drawerContent = document.getElementById("drawer-profile-body");
@@ -132,7 +150,7 @@ export function renderProfileDrawer() {
   }
 
   const currentCurrency = (vm.preferredCurrency || user.currency || "USD").toUpperCase();
-  const avatarUrl = user.avatarUrl || "https://images.unsplash.com/photo-1534528741775-53994a69daeb?auto=format&fit=crop&w=300&q=80";
+  const avatarUrl = user.avatarUrl || DEFAULT_NEUTRAL_AVATAR_SVG;
   const bannerUrl = user.bannerUrl || "https://images.unsplash.com/photo-1508739773434-c26b3d09e071?auto=format&fit=crop&w=900&q=80";
   const userNotifications = getComputedUserNotifications(user);
   const unreadCount = userNotifications.filter(n => !n.read).length;
@@ -161,20 +179,25 @@ export function renderProfileDrawer() {
       </div>
 
       <div class="profile-avatar-wrap">
-        <img src="${avatarUrl}" alt="Avatar del socio" width="64" height="64" class="profile-avatar-img" onerror="this.src='https://images.unsplash.com/photo-1534528741775-53994a69daeb?auto=format&fit=crop&w=300&q=80'">
+        <img src="${avatarUrl}" alt="Avatar del socio" width="64" height="64" class="profile-avatar-img" onerror="this.onerror=null;this.src='${DEFAULT_NEUTRAL_AVATAR_SVG}'">
         <button type="button" class="btn-edit-avatar" onclick="toggleAvatarPresetPicker()" title="Cambiar foto de perfil">
           📷
         </button>
         <div class="avatar-presets-dropdown" id="avatar-presets-dropdown" style="display:none;">
           <div class="avatar-presets-grid">
             ${AVATAR_PRESETS.map(a => `
-              <img src="${a.url}" alt="${a.label}" width="40" height="40" loading="lazy" decoding="async" class="avatar-preset-opt" onclick="selectAvatarPreset('${a.url}')" title="${a.label}">
+              <img src="${a.url}" alt="${a.label}" width="40" height="40" loading="lazy" decoding="async" class="avatar-preset-opt" onclick="selectAvatarPreset('${a.id === 'neutro' ? '' : a.url}')" title="${a.label}">
             `).join("")}
           </div>
           <label class="preset-upload-label" style="font-size: 0.65rem; margin-top: 4px;">
             📁 Subir foto
             <input type="file" accept="image/*" style="display:none;" onchange="handleAvatarFileInput(this)" aria-label="Subir foto de avatar">
           </label>
+          ${user.avatarUrl ? `
+            <button type="button" class="preset-upload-label" style="width: 100%; font-size: 0.62rem; margin-top: 4px; background: #0f172a; color: #cbd5e1; border-style: solid;" onclick="resetAvatarToDefault()">
+              ↺ Silueta neutra
+            </button>
+          ` : ''}
         </div>
       </div>
     </div>
@@ -228,7 +251,7 @@ export function renderProfileDrawer() {
     </div>
 
     <!-- CENTRO DE NOTIFICACIONES COLAPSABLE -->
-    <div class="drawer-section">
+    <div class="drawer-section" id="profile-notifications-section">
       <div class="profile-security-header" onclick="toggleProfileNotifications()" style="cursor: pointer; user-select: none;">
         <div class="drawer-section-title" style="margin: 0; display: flex; align-items: center; gap: 6px;">
           <span>🔔 NOTIFICACIONES</span>
@@ -330,10 +353,10 @@ export function renderProfileDrawer() {
             <label class="pin-field-label" for="input-pin-new">
               <span>✨ Nuevo PIN</span>
             </label>
-            <span class="pin-label-helper">4 a 8 dígitos</span>
+            <span class="pin-label-helper">4 a 6 dígitos</span>
           </div>
           <div class="pin-input-wrapper">
-            <input type="password" id="input-pin-new" name="new_pin" class="profile-pin-input" maxlength="8" placeholder="Define 4-8 dígitos" autocomplete="new-password" inputmode="numeric" aria-label="Nuevo PIN">
+            <input type="password" id="input-pin-new" name="new_pin" class="profile-pin-input" maxlength="6" placeholder="Define 4-6 dígitos" autocomplete="new-password" inputmode="numeric" aria-label="Nuevo PIN">
             <button type="button" class="btn-pin-toggle-visibility" onclick="toggleClientPinVisibility('input-pin-new', this)" title="Ver / ocultar PIN">👁️</button>
           </div>
         </div>
@@ -343,7 +366,7 @@ export function renderProfileDrawer() {
             <span>🔒 Confirmar Nuevo PIN</span>
           </label>
           <div class="pin-input-wrapper">
-            <input type="password" id="input-pin-confirm" name="confirm_pin" class="profile-pin-input" maxlength="8" placeholder="Repite tu nuevo PIN" autocomplete="new-password" inputmode="numeric" aria-label="Confirmar nuevo PIN">
+            <input type="password" id="input-pin-confirm" name="confirm_pin" class="profile-pin-input" maxlength="6" placeholder="Repite tu nuevo PIN" autocomplete="new-password" inputmode="numeric" aria-label="Confirmar nuevo PIN">
             <button type="button" class="btn-pin-toggle-visibility" onclick="toggleClientPinVisibility('input-pin-confirm', this)" title="Ver / ocultar PIN">👁️</button>
           </div>
         </div>
@@ -362,6 +385,9 @@ export function renderProfileDrawer() {
     <!-- ACCIONES RÁPIDAS Y CERRAR SESIÓN -->
     <div class="drawer-section" style="border-bottom: none; margin-bottom: 2rem;">
       <div class="drawer-quick-actions">
+        <button type="button" class="drawer-action-btn" onclick="closeMobileProfileDrawer(); if(typeof switchTab === 'function') switchTab('profile');">
+          <span>👤</span> <span>Abrir Apartado de Mi Perfil</span>
+        </button>
         <button type="button" class="drawer-action-btn" onclick="closeMobileProfileDrawer(); openClientCameraScanner();">
           <span>📷</span> <span>Escanear QR de Factura</span>
         </button>
@@ -441,11 +467,13 @@ export function cancelProfilePinUpdate(showAlert = true) {
   }
 }
 
-export function enableProfileNameEditing() {
-  isEditingProfileName = true;
-  const viewBox = document.getElementById("profile-name-view-box");
-  const editBox = document.getElementById("profile-name-edit-box");
-  const input = document.getElementById("input-profile-name");
+export function enableProfileNameEditing(scope = "drawer") {
+  const prefix = scope === "page" ? "page-" : "";
+  if (scope === "page") isEditingPageName = true;
+  else isEditingProfileName = true;
+  const viewBox = document.getElementById(`${prefix}profile-name-view-box`);
+  const editBox = document.getElementById(`${prefix}profile-name-edit-box`);
+  const input = document.getElementById(`${prefix}input-profile-name`);
   if (viewBox) {
     viewBox.classList.add("hidden");
     viewBox.style.setProperty("display", "none", "important");
@@ -460,11 +488,13 @@ export function enableProfileNameEditing() {
   }
 }
 
-export function cancelProfileNameEditing() {
-  isEditingProfileName = false;
-  const viewBox = document.getElementById("profile-name-view-box");
-  const editBox = document.getElementById("profile-name-edit-box");
-  const input = document.getElementById("input-profile-name");
+export function cancelProfileNameEditing(scope = "drawer") {
+  const prefix = scope === "page" ? "page-" : "";
+  if (scope === "page") isEditingPageName = false;
+  else isEditingProfileName = false;
+  const viewBox = document.getElementById(`${prefix}profile-name-view-box`);
+  const editBox = document.getElementById(`${prefix}profile-name-edit-box`);
+  const input = document.getElementById(`${prefix}input-profile-name`);
   if (input && vm && vm.currentUser) {
     input.value = vm.currentUser.displayName || "";
   }
@@ -478,9 +508,10 @@ export function cancelProfileNameEditing() {
   }
 }
 
-export async function saveProfileDisplayName() {
+export async function saveProfileDisplayName(scope = "drawer") {
   if (!vm || !vm.currentUser) return;
-  const input = document.getElementById("input-profile-name");
+  const prefix = scope === "page" ? "page-" : "";
+  const input = document.getElementById(`${prefix}input-profile-name`);
   if (!input) return;
   const newName = input.value.trim();
   if (!newName) {
@@ -492,9 +523,11 @@ export async function saveProfileDisplayName() {
   try {
     await FirestoreService.saveUser(vm.currentUser.toJSON());
     vm.notify();
-    isEditingProfileName = false;
+    if (scope === "page") isEditingPageName = false;
+    else isEditingProfileName = false;
     showToast("✓ Nombre de socio actualizado exitosamente", "success");
     renderProfileDrawer();
+    renderProfileSection();
   } catch (e) {
     showToast("Error al guardar: " + e.message, "error");
   }
@@ -515,18 +548,19 @@ export async function applyDrawerCurrency(newCurr) {
     }
     showToast(`✓ Moneda establecida a ${newCurr} y guardada en tu cuenta`, "success");
     renderProfileDrawer();
+    renderProfileSection();
   } catch (e) {
     showToast("Error al actualizar moneda: " + e.message, "error");
   }
 }
 
-export function toggleBannerPresetPicker() {
-  const el = document.getElementById("banner-presets-dropdown");
+export function toggleBannerPresetPicker(scope = "drawer") {
+  const el = document.getElementById(scope === "page" ? "page-banner-presets-dropdown" : "banner-presets-dropdown");
   if (el) el.style.display = el.style.display === "none" ? "block" : "none";
 }
 
-export function toggleAvatarPresetPicker() {
-  const el = document.getElementById("avatar-presets-dropdown");
+export function toggleAvatarPresetPicker(scope = "drawer") {
+  const el = document.getElementById(scope === "page" ? "page-avatar-presets-dropdown" : "avatar-presets-dropdown");
   if (el) el.style.display = el.style.display === "none" ? "block" : "none";
 }
 
@@ -537,6 +571,7 @@ export async function selectBannerPreset(url) {
     await FirestoreService.saveUser(vm.currentUser.toJSON());
     showToast("✓ Fondo de portada actualizado", "success");
     renderProfileDrawer();
+    renderProfileSection();
   } catch (e) {
     showToast("Error al guardar fondo: " + e.message, "error");
   }
@@ -544,14 +579,19 @@ export async function selectBannerPreset(url) {
 
 export async function selectAvatarPreset(url) {
   if (!vm || !vm.currentUser) return;
-  vm.currentUser.avatarUrl = url;
+  vm.currentUser.avatarUrl = url || "";
   try {
     await FirestoreService.saveUser(vm.currentUser.toJSON());
-    showToast("✓ Foto de perfil actualizada", "success");
+    showToast(url ? "✓ Foto de perfil actualizada" : "✓ Avatar restaurado a silueta neutra", "success");
     renderProfileDrawer();
+    renderProfileSection();
   } catch (e) {
     showToast("Error al guardar foto: " + e.message, "error");
   }
+}
+
+export async function resetAvatarToDefault() {
+  return selectAvatarPreset("");
 }
 
 export function handleAvatarFileInput(input) {
@@ -563,6 +603,7 @@ export function handleAvatarFileInput(input) {
       await FirestoreService.saveUser(vm.currentUser.toJSON());
       showToast("✓ Foto de perfil actualizada", "success");
       renderProfileDrawer();
+      renderProfileSection();
     } catch (e) {
       showToast("Error al guardar imagen: " + e.message, "error");
     }
@@ -578,6 +619,7 @@ export function handleBannerFileInput(input) {
       await FirestoreService.saveUser(vm.currentUser.toJSON());
       showToast("✓ Fondo de portada actualizado", "success");
       renderProfileDrawer();
+      renderProfileSection();
     } catch (e) {
       showToast("Error al guardar imagen: " + e.message, "error");
     }
@@ -609,11 +651,30 @@ function compressAndSaveImage(file, maxW, maxH, callback) {
   reader.readAsDataURL(file);
 }
 
-export async function executeProfilePinUpdate() {
+function validateNewPinStrength(newPin, currentPin) {
+  if (!/^\d{4,6}$/.test(newPin)) {
+    return "El nuevo PIN debe ser numérico de 4 a 6 dígitos";
+  }
+  if (newPin === String(currentPin)) {
+    return "El nuevo PIN debe ser diferente a tu PIN actual";
+  }
+  if (/^(\d)\1+$/.test(newPin)) {
+    return "Por seguridad, evita repetir el mismo dígito (ej: 0000 o 1111)";
+  }
+  const asc = "0123456789";
+  const desc = "9876543210";
+  if (asc.includes(newPin) || desc.includes(newPin)) {
+    return "Por seguridad, evita secuencias predecibles (ej: 1234 o 4321)";
+  }
+  return null;
+}
+
+export async function executeProfilePinUpdate(scope = "drawer") {
   if (!vm || !vm.currentUser) return;
-  const curEl = document.getElementById("input-pin-current");
-  const newEl = document.getElementById("input-pin-new");
-  const confEl = document.getElementById("input-pin-confirm");
+  const prefix = scope === "page" ? "page-" : "";
+  const curEl = document.getElementById(`${prefix}input-pin-current`);
+  const newEl = document.getElementById(`${prefix}input-pin-new`);
+  const confEl = document.getElementById(`${prefix}input-pin-confirm`);
 
   const currentPin = curEl ? curEl.value.trim() : "";
   const newPin = newEl ? newEl.value.trim() : "";
@@ -627,8 +688,9 @@ export async function executeProfilePinUpdate() {
     showToast("El PIN actual es incorrecto", "error");
     return;
   }
-  if (newPin.length < 4 || newPin.length > 8) {
-    showToast("El nuevo PIN debe tener entre 4 y 8 dígitos", "error");
+  const strengthError = validateNewPinStrength(newPin, currentPin);
+  if (strengthError) {
+    showToast(strengthError, "error");
     return;
   }
   if (newPin !== confirmPin) {
@@ -640,10 +702,67 @@ export async function executeProfilePinUpdate() {
   try {
     await FirestoreService.saveUser(vm.currentUser.toJSON());
     showToast("✓ PIN de seguridad actualizado con éxito", "success");
-    cancelProfilePinUpdate(false);
+    if (curEl) curEl.value = "";
+    if (newEl) newEl.value = "";
+    if (confEl) confEl.value = "";
+    if (scope !== "page") cancelProfilePinUpdate(false);
+    renderProfileSection();
   } catch (e) {
     showToast("Error al actualizar PIN: " + e.message, "error");
   }
+}
+
+function getUserNotifStorageKey(user) {
+  const baseKey = user && user.uid ? `melty_read_notifications_${user.uid}` : "melty_read_notifications_guest";
+  return getStorageKey(baseKey);
+}
+
+function getMergedReadNotificationIds(user) {
+  let scopedList = [];
+  const storageKey = getUserNotifStorageKey(user);
+  const legacyGlobalKey = getStorageKey("melty_read_notifications");
+  let hasScoped = false;
+  try {
+    const rawScoped = localStorage.getItem(storageKey);
+    if (rawScoped !== null) {
+      hasScoped = true;
+      const parsed = JSON.parse(rawScoped);
+      if (Array.isArray(parsed)) scopedList = parsed;
+    }
+    if (!hasScoped && user && user.uid) {
+      const legacyRaw = localStorage.getItem(legacyGlobalKey) || localStorage.getItem("melty_read_notifications");
+      if (legacyRaw) {
+        const legacyParsed = JSON.parse(legacyRaw);
+        if (Array.isArray(legacyParsed) && legacyParsed.length > 0) {
+          scopedList = legacyParsed;
+          localStorage.setItem(storageKey, JSON.stringify(Array.from(new Set(legacyParsed.map(String)))));
+          localStorage.removeItem(legacyGlobalKey);
+          localStorage.removeItem("melty_read_notifications");
+        }
+      }
+    }
+  } catch (e) {}
+
+  const modelList = (user && Array.isArray(user.readNotifications)) ? user.readNotifications : [];
+  return Array.from(new Set([...modelList, ...scopedList].map(id => String(id)).filter(Boolean)));
+}
+
+async function persistReadNotificationIds(user, newIds) {
+  const existing = getMergedReadNotificationIds(user);
+  const merged = Array.from(new Set([...existing, ...(newIds || []).map(id => String(id)).filter(Boolean)]));
+  const legacyGlobalKey = getStorageKey("melty_read_notifications");
+  try {
+    localStorage.setItem(getUserNotifStorageKey(user), JSON.stringify(merged));
+    localStorage.removeItem(legacyGlobalKey);
+    localStorage.removeItem("melty_read_notifications");
+  } catch (e) {}
+  if (user) {
+    user.readNotifications = merged;
+    try {
+      await FirestoreService.saveUser(user.toJSON());
+    } catch (e) {}
+  }
+  return merged;
 }
 
 function getCatalogProductsList() {
@@ -660,17 +779,26 @@ function getCatalogProductsList() {
 }
 
 function getComputedUserNotifications(user) {
-  const readList = JSON.parse(localStorage.getItem("melty_read_notifications") || "[]");
+  const readList = getMergedReadNotificationIds(user);
   const pts = user ? (user.wiredPoints || 0) : 0;
   const products = getCatalogProductsList();
   
   const notifs = [];
 
-  // Filtrar productos del catálogo activos (no agotados)
-  const activeProducts = products.filter(p => p.status !== "SOLD_OUT" && p.rewardType !== "INCOMING");
+  // Filtrar productos del catálogo activos (no agotados) con orden determinista
+  const activeProducts = products
+    .filter(p => p.status !== "SOLD_OUT" && p.rewardType !== "INCOMING")
+    .sort((a, b) => {
+      const da = String(a.createdAt || a.created_at || "");
+      const db = String(b.createdAt || b.created_at || "");
+      if (da !== db) return da.localeCompare(db);
+      return String(a.id || "").localeCompare(String(b.id || ""));
+    });
 
   // 1. PRODUCTOS EN CAMINO / PREVENTA (INCOMING)
-  const incomingProds = products.filter(p => p.rewardType === "INCOMING" || p.status === "INCOMING");
+  const incomingProds = products
+    .filter(p => p.rewardType === "INCOMING" || p.status === "INCOMING")
+    .sort((a, b) => String(a.id || "").localeCompare(String(b.id || "")));
   incomingProds.forEach(prod => {
     const notifId = `notif-incoming-${prod.id}`;
     notifs.push({
@@ -736,7 +864,9 @@ function getComputedUserNotifications(user) {
   }
 
   // 4. COMBOS Y AHORRO ESPECIAL
-  const comboProds = products.filter(p => p.rewardType === "COMBO" || (typeof p.isCombo === "function" && p.isCombo()));
+  const comboProds = products
+    .filter(p => p.rewardType === "COMBO" || (typeof p.isCombo === "function" && p.isCombo()))
+    .sort((a, b) => String(a.id || "").localeCompare(String(b.id || "")));
   comboProds.forEach(prod => {
     const notifId = `notif-combo-${prod.id}`;
     notifs.push({
@@ -769,20 +899,17 @@ function getComputedUserNotifications(user) {
   return notifs;
 }
 
-export function handleNotificationClick(notifId) {
-  const readList = JSON.parse(localStorage.getItem("melty_read_notifications") || "[]");
-  if (!readList.includes(notifId)) {
-    readList.push(notifId);
-    localStorage.setItem("melty_read_notifications", JSON.stringify(readList));
-  }
+export async function handleNotificationClick(notifId) {
+  const user = vm ? vm.currentUser : null;
+  await persistReadNotificationIds(user, [notifId]);
   updateNotificationsBadge();
 
-  const user = vm ? vm.currentUser : null;
   const notifs = getComputedUserNotifications(user);
   const notif = notifs.find(n => n.id === notifId);
 
-  // Cerrar el drawer primero
+  // Cerrar el drawer si estaba abierto y refrescar vistas
   closeMobileProfileDrawer();
+  renderProfileSection();
 
   // Si tiene un producto destino, abrir directamente su vista detallada
   if (notif && notif.targetRewardId) {
@@ -796,14 +923,15 @@ export function handleNotificationClick(notifId) {
   }
 }
 
-export function markAllNotificationsRead() {
+export async function markAllNotificationsRead() {
   const user = vm ? vm.currentUser : null;
   const notifs = getComputedUserNotifications(user);
   const notifIds = notifs.map(n => n.id);
-  localStorage.setItem("melty_read_notifications", JSON.stringify(notifIds));
+  await persistReadNotificationIds(user, notifIds);
   updateNotificationsBadge();
   showToast("✓ Todas las notificaciones marcadas como leídas", "info");
   renderProfileDrawer();
+  renderProfileSection();
 }
 
 export function updateNotificationsBadge() {
@@ -817,13 +945,299 @@ export function updateNotificationsBadge() {
   const badgeEls = document.querySelectorAll(".drawer-notif-badge-indicator");
   badgeEls.forEach(el => {
     if (unread > 0) {
-      el.textContent = unread;
+      el.textContent = String(unread);
       el.style.display = "inline-flex";
+      if (el.classList) el.classList.remove("is-empty");
     } else {
       el.textContent = "0";
       el.style.display = "none";
+      if (el.classList) el.classList.add("is-empty");
     }
   });
+}
+
+export function toggleProfileLogoutConfirm() {
+  isLogoutConfirmOpen = !isLogoutConfirmOpen;
+  renderProfileSection();
+}
+
+export function renderProfileSection() {
+  const container = document.getElementById("profile-page-body");
+  if (!container) return;
+
+  const user = vm ? vm.currentUser : null;
+  updateNotificationsBadge();
+
+  if (!user) {
+    container.innerHTML = `
+      <div class="lain-card profile-guest-panel">
+        <div class="tech-corner top-left">+</div>
+        <div class="tech-corner top-right">+</div>
+        <div class="tech-corner bottom-left">+</div>
+        <div class="tech-corner bottom-right">+</div>
+        <div class="profile-guest-avatar-preview">
+          <img src="${DEFAULT_NEUTRAL_AVATAR_SVG}" alt="Avatar neutro por defecto" width="84" height="84" class="profile-page-avatar-img">
+        </div>
+        <h2 class="profile-guest-heading">Tu Apartado de Perfil y Seguridad</h2>
+        <p class="profile-guest-sub">Inicia sesión con tu número de WhatsApp o crea tu CyberPass para personalizar tu avatar, gestionar tu PIN de seguridad y consultar tus notificaciones sincronizadas.</p>
+        <div class="profile-guest-cta-row">
+          <button type="button" class="btn-primary" onclick="openAuthModal('login')">⚡ Iniciar Sesión / Registro</button>
+          <button type="button" class="btn-secondary" onclick="openClientCameraScanner()">📷 Escanear Factura</button>
+        </div>
+      </div>
+    `;
+    return;
+  }
+
+  const currentCurrency = (vm.preferredCurrency || user.currency || "USD").toUpperCase();
+  const avatarUrl = user.avatarUrl || DEFAULT_NEUTRAL_AVATAR_SVG;
+  const bannerUrl = user.bannerUrl || "https://images.unsplash.com/photo-1508739773434-c26b3d09e071?auto=format&fit=crop&w=900&q=80";
+  const userNotifications = getComputedUserNotifications(user);
+  const unreadCount = userNotifications.filter(n => !n.read).length;
+  const pushPerm = PushNotificationService.getPermission();
+  const isPushGranted = pushPerm === "granted";
+  const phoneDisplay = user.phone ? `+505 ${FirestoreService.formatPhoneDisplay(user.phone)}` : "No registrado";
+
+  container.innerHTML = `
+    <div class="profile-page-grid">
+      <div class="profile-page-col-main">
+        <div class="lain-card profile-identity-card">
+          <div class="tech-corner top-left">+</div>
+          <div class="tech-corner top-right">+</div>
+          <div class="profile-banner-wrap profile-page-banner" style="background-image: url('${bannerUrl}');">
+            <div class="profile-banner-overlay"></div>
+            <button type="button" class="btn-edit-banner" onclick="toggleBannerPresetPicker('page')" title="Cambiar imagen de portada">
+              <span>🖼️ Cambiar Fondo</span>
+            </button>
+            <div class="banner-presets-dropdown" id="page-banner-presets-dropdown" style="display:none;">
+              <div class="presets-grid">
+                ${BANNER_PRESETS.map(b => `
+                  <div class="preset-item" onclick="selectBannerPreset('${b.url}')" style="background-image: url('${b.url}');">
+                    <span>${b.label}</span>
+                  </div>
+                `).join("")}
+              </div>
+              <label class="preset-upload-label">
+                📁 Subir mi propia imagen
+                <input type="file" accept="image/*" style="display:none;" onchange="handleBannerFileInput(this)" aria-label="Subir portada personalizada">
+              </label>
+            </div>
+
+            <div class="profile-avatar-wrap profile-page-avatar-wrap">
+              <img src="${avatarUrl}" alt="Avatar del socio" width="84" height="84" class="profile-avatar-img" onerror="this.onerror=null;this.src='${DEFAULT_NEUTRAL_AVATAR_SVG}'">
+              <button type="button" class="btn-edit-avatar" onclick="toggleAvatarPresetPicker('page')" title="Cambiar foto de perfil">📷</button>
+              <div class="avatar-presets-dropdown" id="page-avatar-presets-dropdown" style="display:none;">
+                <div class="avatar-presets-grid">
+                  ${AVATAR_PRESETS.map(a => `
+                    <img src="${a.url}" alt="${a.label}" width="40" height="40" loading="lazy" decoding="async" class="avatar-preset-opt" onclick="selectAvatarPreset('${a.id === 'neutro' ? '' : a.url}')" title="${a.label}">
+                  `).join("")}
+                </div>
+                <label class="preset-upload-label" style="font-size: 0.65rem; margin-top: 4px;">
+                  📁 Subir foto
+                  <input type="file" accept="image/*" style="display:none;" onchange="handleAvatarFileInput(this)" aria-label="Subir foto de perfil">
+                </label>
+                ${user.avatarUrl ? `
+                  <button type="button" class="preset-upload-label" style="width: 100%; font-size: 0.62rem; margin-top: 4px; background: #0f172a; color: #cbd5e1; border-style: solid;" onclick="resetAvatarToDefault()">
+                    ↺ Silueta neutra
+                  </button>
+                ` : ''}
+              </div>
+            </div>
+          </div>
+
+          <div class="profile-page-identity-body">
+            <div id="page-profile-name-view-box" class="profile-name-view-box ${isEditingPageName ? 'hidden' : ''}" style="display: ${isEditingPageName ? 'none' : 'flex'};">
+              <h3 class="profile-display-name" style="font-size: 1.25rem;">${escapeHtml(user.displayName)}</h3>
+              <button type="button" class="btn-edit-name-trigger" onclick="enableProfileNameEditing('page')" title="Modificar nombre de socio">
+                <span>✏️</span> <span>Editar nombre</span>
+              </button>
+            </div>
+
+            <div id="page-profile-name-edit-box" class="profile-name-edit-box ${isEditingPageName ? 'active' : ''}" style="display: ${isEditingPageName ? 'flex' : 'none'};">
+              <label class="pin-field-label" for="page-input-profile-name">Nombre visible</label>
+              <input type="text" id="page-input-profile-name" class="profile-name-input" value="${escapeHtml(user.displayName)}" placeholder="Tu nombre" maxlength="35" onkeydown="if(event.key==='Enter') saveProfileDisplayName('page'); if(event.key==='Escape') cancelProfileNameEditing('page');" aria-label="Nombre visible del socio">
+              <div class="profile-name-edit-actions">
+                <button type="button" class="btn-cancel-name" onclick="cancelProfileNameEditing('page')">✕ Cancelar</button>
+                <button type="button" class="btn-save-name" onclick="saveProfileDisplayName('page')">💾 Guardar</button>
+              </div>
+            </div>
+
+            <div class="profile-meta-badges" style="margin-bottom: 0.85rem;">
+              <span class="profile-tier-badge">${user.tier || 'NAVI_USER'}</span>
+              <span class="profile-code-badge">${user.memberCode || 'MC-DEMO'}</span>
+              <span class="profile-pts-badge">${user.wiredPoints.toLocaleString()} WP</span>
+            </div>
+
+            <div class="profile-summary-stats-grid">
+              <div class="profile-summary-stat">
+                <span class="stat-k">Teléfono WhatsApp</span>
+                <span class="stat-v">${phoneDisplay}</span>
+              </div>
+              <div class="profile-summary-stat">
+                <span class="stat-k">Equivalente en Canjes</span>
+                <span class="stat-v">$${(user.wiredPoints / 50).toFixed(2)} USD</span>
+              </div>
+            </div>
+
+            <div class="profile-page-subsection">
+              <div class="drawer-section-title" style="margin-bottom: 0.45rem;">
+                <span>💵 MONEDA PREFERIDA</span>
+                <span class="section-tag-live">SYNC BD</span>
+              </div>
+              <div class="profile-currency-selector">
+                <button type="button" class="currency-chip ${currentCurrency === 'USD' ? 'active' : ''}" onclick="applyDrawerCurrency('USD')">
+                  <span class="chip-symbol">$</span>
+                  <span class="chip-text">Dólares (USD)</span>
+                </button>
+                <button type="button" class="currency-chip ${currentCurrency === 'NIO' ? 'active' : ''}" onclick="applyDrawerCurrency('NIO')">
+                  <span class="chip-symbol">C$</span>
+                  <span class="chip-text">Córdobas (NIO · 1:37)</span>
+                </button>
+              </div>
+            </div>
+
+            <div class="profile-page-subsection">
+              <div class="profile-avatar-actions-row">
+                <label class="btn-secondary profile-upload-btn" style="cursor: pointer;">
+                  📷 Subir Foto Propia
+                  <input type="file" accept="image/*" style="display:none;" onchange="handleAvatarFileInput(this)" aria-label="Cargar foto de perfil">
+                </label>
+                ${user.avatarUrl ? `
+                  <button type="button" class="btn-secondary" onclick="resetAvatarToDefault()">↺ Usar Silueta Neutra</button>
+                ` : ''}
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="profile-page-col-side">
+        <div class="lain-card profile-security-card">
+          <div class="tech-corner top-left">+</div>
+          <div class="tech-corner top-right">+</div>
+          <div class="profile-card-head">
+            <span class="badge-navi">SEGURIDAD DE CUENTA</span>
+            <span class="profile-session-pill">🟢 Sesión Activa</span>
+          </div>
+
+          <div class="profile-session-info-box">
+            <div class="session-info-row">
+              <span>Dispositivo actual:</span>
+              <strong>Navegador conectado (${escapeHtml(user.memberCode || 'CyberPass')})</strong>
+            </div>
+            <div class="session-info-row">
+              <span>Método de acceso:</span>
+              <strong>WhatsApp + PIN numérico</strong>
+            </div>
+            <p class="session-info-note">Tu sesión permanece activa en este navegador. Nunca compartas tu PIN ni códigos de factura con terceros.</p>
+          </div>
+
+          <form id="page-pin-form-body" class="profile-security-form-box" onsubmit="event.preventDefault(); executeProfilePinUpdate('page');" autocomplete="on">
+            <input type="text" name="username" value="${user.phone || 'client'}" autocomplete="username" style="display: none;" tabindex="-1" aria-hidden="true" aria-label="Usuario">
+            <div class="pin-vault-badge">
+              <span class="vault-badge-icon">🛡️</span>
+              <span class="vault-badge-text">Define un PIN numérico de 4 a 6 dígitos (no trivial ni repetido)</span>
+            </div>
+
+            <div class="pin-field-group">
+              <label class="pin-field-label" for="page-input-pin-current">🔑 PIN Actual</label>
+              <div class="pin-input-wrapper">
+                <input type="password" id="page-input-pin-current" name="current_pin" class="profile-pin-input" maxlength="8" placeholder="Ingresa tu PIN actual" autocomplete="current-password" inputmode="numeric" aria-label="PIN actual">
+                <button type="button" class="btn-pin-toggle-visibility" onclick="toggleClientPinVisibility('page-input-pin-current', this)" title="Ver / ocultar PIN">👁️</button>
+              </div>
+            </div>
+
+            <div class="pin-field-group">
+              <div class="pin-label-row">
+                <label class="pin-field-label" for="page-input-pin-new">✨ Nuevo PIN</label>
+                <span class="pin-label-helper">4 a 6 dígitos</span>
+              </div>
+              <div class="pin-input-wrapper">
+                <input type="password" id="page-input-pin-new" name="new_pin" class="profile-pin-input" maxlength="6" placeholder="Ej: 4829" autocomplete="new-password" inputmode="numeric" aria-label="Nuevo PIN">
+                <button type="button" class="btn-pin-toggle-visibility" onclick="toggleClientPinVisibility('page-input-pin-new', this)" title="Ver / ocultar PIN">👁️</button>
+              </div>
+            </div>
+
+            <div class="pin-field-group">
+              <label class="pin-field-label" for="page-input-pin-confirm">🔒 Confirmar Nuevo PIN</label>
+              <div class="pin-input-wrapper">
+                <input type="password" id="page-input-pin-confirm" name="confirm_pin" class="profile-pin-input" maxlength="6" placeholder="Repite tu nuevo PIN" autocomplete="new-password" inputmode="numeric" aria-label="Confirmar nuevo PIN">
+                <button type="button" class="btn-pin-toggle-visibility" onclick="toggleClientPinVisibility('page-input-pin-confirm', this)" title="Ver / ocultar PIN">👁️</button>
+              </div>
+            </div>
+
+            <div class="pin-actions-row">
+              <button type="submit" class="btn-save-pin">✓ Actualizar PIN de Seguridad</button>
+            </div>
+          </form>
+
+          <div class="profile-recovery-box">
+            <span class="recovery-title">¿Olvidaste tu PIN o cambiaste de teléfono?</span>
+            <p class="recovery-desc">Solicita restablecimiento presencial en el mostrador de MeltyDeays Juigalpa o mediante nuestro <a href="https://api.whatsapp.com/send?phone=50558438412&text=Hola%20MeltyDeays%2C%20necesito%20recuperar%20mi%20PIN%20de%20socio" target="_blank" rel="noopener noreferrer">WhatsApp de soporte (+505 5843-8412)</a>.</p>
+          </div>
+
+          <div class="profile-logout-zone">
+            ${isLogoutConfirmOpen ? `
+              <div class="logout-confirm-box">
+                <span>¿Confirmas cerrar tu sesión en este navegador?</span>
+                <div class="logout-confirm-btns">
+                  <button type="button" class="btn-secondary" onclick="toggleProfileLogoutConfirm()">Cancelar</button>
+                  <button type="button" class="btn-primary" style="background: #dc2626; border-color: #991b1b;" onclick="toggleProfileLogoutConfirm(); logoutClient();">Sí, Cerrar Sesión</button>
+                </div>
+              </div>
+            ` : `
+              <button type="button" class="drawer-action-btn btn-danger-action" onclick="toggleProfileLogoutConfirm()">
+                <span>🚪</span> <span>Cerrar Sesión en este Navegador</span>
+              </button>
+            `}
+          </div>
+        </div>
+
+        <div class="lain-card profile-notifications-card">
+          <div class="tech-corner top-left">+</div>
+          <div class="tech-corner top-right">+</div>
+          <div class="profile-card-head">
+            <span class="badge-navi">🔔 CENTRO DE NOTIFICACIONES</span>
+            ${unreadCount > 0 ? `<button type="button" class="btn-mark-all-read" onclick="markAllNotificationsRead()">✓ Marcar todas leídas (${unreadCount})</button>` : '<span class="profile-all-read-tag">✓ Al día</span>'}
+          </div>
+
+          <div class="profile-notifications-list">
+            ${userNotifications.map(n => `
+              <div class="profile-notification-card ${n.read ? 'read' : 'unread'}" onclick="handleNotificationClick('${n.id}')">
+                <div class="notif-icon-col">${n.icon}</div>
+                <div class="notif-body-col">
+                  <div class="notif-title-row">
+                    <span class="notif-title">${n.title}</span>
+                    <div style="display: flex; align-items: center; gap: 4px;">
+                      ${!n.read ? '<span class="notif-unread-dot" title="No leída">●</span>' : ''}
+                      <span class="notif-time">${n.time}</span>
+                    </div>
+                  </div>
+                  <div class="notif-desc">${n.desc}</div>
+                  <div class="notif-action-row">
+                    ${n.badgeText ? `<span class="notif-badge-pill">${n.badgeText}</span>` : ''}
+                    ${n.targetRewardId ? `<span class="notif-link-hint">Ver producto ➔</span>` : ''}
+                  </div>
+                </div>
+              </div>
+            `).join("")}
+          </div>
+
+          <div class="chrome-push-box ${isPushGranted ? 'granted' : 'pending'}" style="margin-top: 0.75rem;">
+            <div class="chrome-push-header">
+              <span class="chrome-push-icon">${isPushGranted ? '🟢' : '📲'}</span>
+              <span class="chrome-push-title">${isPushGranted ? 'Avisos en Google Chrome: ACTIVOS' : 'Avisos en Google Chrome (Móvil)'}</span>
+            </div>
+            ${isPushGranted ? `
+              <button type="button" class="btn-chrome-push-test" onclick="testChromePushNotification()">🔔 Probar aviso en mi teléfono</button>
+            ` : `
+              <button type="button" class="btn-chrome-push-enable" onclick="requestChromePushPermission()">⚡ Activar Avisos en Chrome</button>
+            `}
+          </div>
+        </div>
+      </div>
+    </div>
+  `;
 }
 
 export async function requestChromePushPermission() {
@@ -840,6 +1254,7 @@ export async function requestChromePushPermission() {
       rewardId: targetProd?.id || null
     });
     renderProfileDrawer();
+    renderProfileSection();
   } else if (res === "denied") {
     showToast("Las notificaciones están bloqueadas en tu Google Chrome. Habilítalas en Configuración de sitios.", "error");
   }

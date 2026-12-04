@@ -260,6 +260,78 @@
   line-height: 1.25;
 }
 
+.confirm-delivery-selector {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px;
+  margin: 0.25rem 0 0.35rem 0;
+}
+
+.delivery-opt-pill {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  padding: 0.42rem 0.5rem;
+  border: 1.5px solid #cbd5e1;
+  border-radius: 5px;
+  background: #f8fafc;
+  color: #334155;
+  font-family: var(--font-mono);
+  font-size: 0.68rem;
+  font-weight: 800;
+  cursor: pointer;
+  text-align: center;
+  transition: border-color 0.15s ease, background 0.15s ease, color 0.15s ease;
+}
+
+.delivery-opt-pill input[type="radio"] {
+  accent-color: #0284c7;
+  margin: 0;
+}
+
+.delivery-opt-pill.active {
+  border-color: #0284c7;
+  background: #e0f2fe;
+  color: #0369a1;
+}
+
+.confirm-shipping-notice {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  background: #09090b !important;
+  color: #ffffff !important;
+  border-left: 4px solid #f59e0b;
+  border-radius: 4px;
+  padding: 0.5rem 0.7rem;
+  margin: 0.25rem 0 0.15rem 0;
+  font-family: var(--font-mono);
+  font-size: 0.7rem;
+  line-height: 1.35;
+  box-shadow: 0 2px 6px rgba(9, 9, 11, 0.25);
+}
+
+.confirm-shipping-notice[style*="display: none"] {
+  display: none !important;
+}
+
+.confirm-shipping-notice .shipping-notice-pill {
+  background: #ffffff;
+  color: #09090b;
+  font-weight: 900;
+  padding: 1px 6px;
+  border-radius: 3px;
+  letter-spacing: 0.3px;
+  white-space: nowrap;
+}
+
+.confirm-shipping-notice .shipping-notice-text {
+  color: #ffffff;
+  font-weight: 700;
+}
+
 #confirm-type-cash {
   color: #dc2626 !important;
   font-size: 1rem !important;

@@ -77,6 +77,7 @@ export class SingleDigitalInvoiceBuilder {
     }
 
     // Filas de artículos (mínimo 8 filas para estructura oficial idéntica al talonario)
+    const escHtml = (s) => String(s || "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
     let rowsHtml = "";
     items.forEach((it) => {
       const p = Number(it.price || 0).toFixed(2);
@@ -85,8 +86,8 @@ export class SingleDigitalInvoiceBuilder {
         <tr>
           <td class="col-cant">${it.cant || 1}</td>
           <td class="col-desc">
-            <div style="font-weight: 700; color: var(--dark);">${it.desc || "Producto"}</div>
-            ${it.subdesc ? `<div style="font-size: 0.72rem; color: #64748b;">${it.subdesc}</div>` : ""}
+            <div style="font-weight: 700; color: var(--dark);">${escHtml(it.desc || "Producto")}</div>
+            ${it.subdesc ? `<div style="font-size: 0.72rem; color: #64748b;">${escHtml(it.subdesc)}</div>` : ""}
           </td>
           <td class="col-price">${currSym} ${p}</td>
           <td class="col-total">${currSym} ${t}</td>
@@ -758,7 +759,7 @@ export class SingleDigitalInvoiceBuilder {
       if (subTitle) subTitle.textContent = chosen.sub;
 
       const hudTitle = card.querySelector(".hud-title");
-      if (hudTitle) hudTitle.textContent = "SCHEMATIC // " + chosen.layer;
+      if (hudTitle) hudTitle.textContent = "SCHEMATIC MONITOR // " + chosen.layer;
       const hudProtocol = card.querySelector(".hud-protocol");
       if (hudProtocol) hudProtocol.textContent = chosen.protocol;
       const svgContainer = card.querySelector(".lain-svg-inner");

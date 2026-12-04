@@ -15,9 +15,9 @@
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
   <meta name="application-name" content="Wired Club Admin">
-  <link rel="stylesheet" href="./styles.css?v=2.9.41">
-  <link rel="stylesheet" href="./css/admin.css?v=2.9.41">
-  <link rel="stylesheet" href="./css/modals/admin.css?v=2.9.41">
+  <link rel="stylesheet" href="./styles.css?v=2.9.99">
+  <link rel="stylesheet" href="./css/admin.css?v=2.9.99">
+  <link rel="stylesheet" href="./css/modals/admin.css?v=2.9.99">
   
   <!-- Auto-registro PWA Service Worker -->
   <script>
@@ -1149,13 +1149,34 @@
             <button type="button" class="copland-btn-add-row" onclick="addSingleInvoiceItemRow()">
               + AGREGAR FILA
             </button>
-            <select id="s-inv-catalog-preset-select" class="copland-select-sm" onchange="addCatalogProductToSingleInvoice(this.value); this.value='';">
-              <option value="">📦 + Desde Catálogo...</option>
+            <button type="button" id="s-inv-catalog-multi-btn" class="copland-btn-catalog-multi" onclick="toggleSingleInvoiceCatalogPicker()" aria-expanded="false" aria-controls="s-inv-catalog-multi-panel">
+              ☑️ CATÁLOGO MULTI <span id="s-inv-catalog-selected-badge" class="copland-catalog-count-badge">0</span>
+            </button>
+            <select id="s-inv-catalog-preset-select" class="copland-select-sm" onchange="addCatalogProductToSingleInvoice(this.value); this.value='';" aria-label="Agregar un producto rápido desde catálogo">
+              <option value="">📦 + Rápido 1 producto...</option>
             </select>
           </div>
         </div>
 
         <div class="copland-card-module-body" style="padding: 0;">
+          <!-- SELECTOR MÚLTIPLE DE PRODUCTOS DEL CATÁLOGO (PRECIO MANUAL / CANTIDAD 1) -->
+          <div id="s-inv-catalog-multi-panel" class="copland-catalog-multi-panel" style="display: none;">
+            <div class="copland-catalog-picker-bar">
+              <input type="text" id="s-inv-catalog-search" class="form-input copland-input copland-catalog-search"
+                     placeholder="🔍 Buscar producto del catálogo..."
+                     oninput="filterSingleInvoiceCatalogList(this.value)" autocomplete="off">
+              <div class="copland-catalog-picker-controls">
+                <span id="s-inv-catalog-picker-summary" class="copland-catalog-summary">0 seleccionados</span>
+                <button type="button" class="copland-btn-picker-clear" onclick="clearSingleInvoiceCatalogSelection()">Limpiar</button>
+                <button type="button" class="copland-btn-picker-done" onclick="toggleSingleInvoiceCatalogPicker(false)">✓ Listo</button>
+              </div>
+            </div>
+            <div class="copland-catalog-picker-hint">
+              💡 Elige uno o varios productos: se añadirá solo el nombre con cantidad <strong>1</strong> para ingresar el precio manual (monedas, guari o WP).
+            </div>
+            <div id="s-inv-catalog-checklist" class="copland-catalog-checklist" role="group" aria-label="Productos del catálogo"></div>
+          </div>
+
           <!-- TABLA DINÁMICA DE ÍTEMS -->
           <div class="copland-table-container">
             <table class="copland-items-table">
@@ -1217,8 +1238,8 @@
           <span class="copland-mod-status" style="color: #a5b4fc;">QR &amp; PIN AUTO-RECLAMO</span>
         </div>
 
-        <div id="s-inv-points-fields" class="copland-card-module-body" style="background: #fafbff; padding: 0.6rem 0.75rem;">
-          <div class="copland-wired-compact-grid">
+        <div class="copland-card-module-body" style="background: #fafbff; padding: 0.6rem 0.75rem;">
+          <div id="s-inv-points-fields" class="copland-wired-compact-grid">
             <!-- PUNTOS Y BOTONES AUTO/CALC -->
             <div class="copland-field-group">
               <label class="copland-field-label">PUNTOS A OTORGAR</label>
@@ -1250,32 +1271,66 @@
 
           <!-- SELECTOR DE DISEÑO LAIN EXCLUSIVO -->
           <div class="copland-field-group" style="margin-top: 8px; border-top: 1px dashed #c7d2fe; padding-top: 6px;">
-            <label class="copland-field-label" style="display:flex; justify-content:space-between; align-items:center;">
+            <label class="copland-field-label" style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:4px;">
               <span>🎴 DISEÑO CONTRAPORTADA LAIN</span>
               <span style="font-size:10px; color:#6366f1; font-weight:700;">20 DISEÑOS EXCLUSIVOS</span>
             </label>
-            <select id="s-inv-lain-design" class="form-input copland-input" style="font-family:'JetBrains Mono', monospace; font-size:12px; font-weight:700; background:#ffffff; color:#1e1b4b; cursor:pointer; height: 32px;">
-              <option value="0">01. KALEIDOSCOPE // OPTICAL MATRIX</option>
-              <option value="1">02. COOLING PIPELINE // LIQUID NITROGEN BUS</option>
-              <option value="2">03. NEURAL JACK // DIRECT SYNAPTIC INTERFACE</option>
-              <option value="3">04. SUB-ETHER BROADCAST // ULTRA-LOW FREQUENCY</option>
-              <option value="4">05. TACHIBANA MAINFRAME // RACK-MOUNTED TOWER</option>
-              <option value="5">06. SLEEPLESS CITY // TOKYO NOCTURNE SCAN</option>
-              <option value="6">07. DIODE ARRAY // SILICON JUNCTION GATE</option>
-              <option value="7">08. WIRED GHOST // CONSCIOUSNESS FRAGMENT</option>
-              <option value="8">09. OSCILLOSCOPE TRACE // WAVEFORM SYNTHESIZER</option>
-              <option value="9">10. CIPHER SUITE // AES-256 ZERO KNOWLEDGE</option>
-              <option value="10">11. SUBMERGED CABLES // PACIFIC DEEP-SEA TRANSIT</option>
-              <option value="11">12. ELECTROSTATIC SHIELD // FARADAY CAGE</option>
-              <option value="12">13. KERNEL COMPILER // LOW-LEVEL ASSEMBLY DUMP</option>
-              <option value="13">14. PHOSPHOR DISPLAY // VECTOR GRAPHICS TERMINAL</option>
-              <option value="14">15. QUANTUM POLARIZER // PHOTON ENTANGLEMENT ARRAY</option>
-              <option value="15">16. RELAY SWITCH // ELECTROMECHANICAL COMMUTATOR</option>
-              <option value="16">17. SECTOR SCAN // DOPPLER INTERFERENCE DETECTOR</option>
-              <option value="17">18. CORE MEMORY // MAGNETIC FERRITE RING MATRIX</option>
-              <option value="18">19. SPECTRUM ANALYZER // FAST FOURIER TRANSFORM</option>
-              <option value="19">20. SINGULARITY // ZERO GRAVITY WIRED LINK</option>
-            </select>
+            <div class="copland-lain-selector-row">
+              <button type="button" class="copland-lain-step-btn" onclick="stepSingleInvoiceLainDesign(-1)" title="Diseño trasero anterior" aria-label="Diseño trasero anterior">◀</button>
+              <select id="s-inv-lain-design" class="form-input copland-input" onchange="updateSingleInvoiceLainDesignPreview()" style="font-family:'JetBrains Mono', monospace; font-size:12px; font-weight:700; background:#ffffff; color:#1e1b4b; cursor:pointer; height: 32px;">
+                <option value="0">01. KALEIDOSCOPE // OPTICAL MATRIX</option>
+                <option value="1">02. COOLING PIPELINE // LIQUID NITROGEN BUS</option>
+                <option value="2">03. NEURAL JACK // DIRECT SYNAPTIC INTERFACE</option>
+                <option value="3">04. SUB-ETHER BROADCAST // ULTRA-LOW FREQUENCY</option>
+                <option value="4">05. TACHIBANA MAINFRAME // RACK-MOUNTED TOWER</option>
+                <option value="5">06. SLEEPLESS CITY // TOKYO NOCTURNE SCAN</option>
+                <option value="6">07. DIODE ARRAY // SILICON JUNCTION GATE</option>
+                <option value="7">08. WIRED GHOST // CONSCIOUSNESS FRAGMENT</option>
+                <option value="8">09. OSCILLOSCOPE TRACE // WAVEFORM SYNTHESIZER</option>
+                <option value="9">10. CIPHER SUITE // AES-256 ZERO KNOWLEDGE</option>
+                <option value="10">11. SUBMERGED CABLES // PACIFIC DEEP-SEA TRANSIT</option>
+                <option value="11">12. ELECTROSTATIC SHIELD // FARADAY CAGE</option>
+                <option value="12">13. KERNEL COMPILER // LOW-LEVEL ASSEMBLY DUMP</option>
+                <option value="13">14. PHOSPHOR DISPLAY // VECTOR GRAPHICS TERMINAL</option>
+                <option value="14">15. QUANTUM POLARIZER // PHOTON ENTANGLEMENT ARRAY</option>
+                <option value="15">16. RELAY SWITCH // ELECTROMECHANICAL COMMUTATOR</option>
+                <option value="16">17. SECTOR SCAN // DOPPLER INTERFERENCE DETECTOR</option>
+                <option value="17">18. CORE MEMORY // MAGNETIC FERRITE RING MATRIX</option>
+                <option value="18">19. SPECTRUM ANALYZER // FAST FOURIER TRANSFORM</option>
+                <option value="19">20. SINGULARITY // ZERO GRAVITY WIRED LINK</option>
+              </select>
+              <button type="button" class="copland-lain-step-btn" onclick="stepSingleInvoiceLainDesign(1)" title="Siguiente diseño trasero" aria-label="Siguiente diseño trasero">▶</button>
+            </div>
+
+            <!-- PREVISUALIZACIÓN VISUAL EN VIVO DEL DISEÑO TRASERO -->
+            <div id="s-inv-lain-preview-card" class="copland-lain-preview-card" aria-live="polite">
+              <div class="copland-lain-preview-hud">
+                <div class="copland-lain-preview-badges">
+                  <span class="copland-lain-badge-navi">MELTYDEAYS · REVERSO</span>
+                  <span id="s-inv-lain-preview-layer" class="copland-lain-badge-layer">DIGITAL LAYER: 01</span>
+                </div>
+                <span id="s-inv-lain-preview-counter" class="copland-lain-preview-counter">01 / 20</span>
+              </div>
+              <div class="copland-lain-preview-meta">
+                <div class="copland-lain-preview-title-row">
+                  <strong id="s-inv-lain-preview-title" class="copland-lain-preview-title">KALEIDOSCOPE // OPTICAL MATRIX</strong>
+                  <span id="s-inv-lain-preview-kanji" class="copland-lain-preview-kanji">万華鏡の光学的屈折</span>
+                </div>
+                <div id="s-inv-lain-preview-sub" class="copland-lain-preview-sub">PHOTONIC INTERFACE LABS · MULTI-ANGLE DIFFRACTION CORE</div>
+              </div>
+              <div class="copland-lain-preview-stage">
+                <div class="copland-lain-preview-stage-bar">
+                  <span id="s-inv-lain-preview-protocol">PROTOCOL: OPTICAL-PRISM-9</span>
+                  <span id="s-inv-lain-preview-sn">MD-DIGITAL-LAIN-001</span>
+                </div>
+                <div id="s-inv-lain-preview-svg" class="copland-lain-preview-svg"></div>
+                <div class="copland-lain-preview-stage-foot">
+                  <span id="s-inv-lain-preview-chip">CHIP: PHOTONIC-CORE X</span>
+                  <span id="s-inv-lain-preview-spec">WAVELENGTH: 480NM</span>
+                </div>
+              </div>
+              <div id="s-inv-lain-preview-quote" class="copland-lain-preview-quote">"Look closely into the screen, the reflections are infinite."</div>
+            </div>
           </div>
         </div>
       </div>
@@ -3994,6 +4049,6 @@
     </button>
   </nav>
 
-  <script type="module" src="./js/admin-app.js?v=2.9.97"></script>
+  <script type="module" src="./js/admin-app.js?v=2.9.99"></script>
 </body>
 </html>

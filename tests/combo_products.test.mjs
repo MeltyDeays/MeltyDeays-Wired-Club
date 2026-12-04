@@ -1045,6 +1045,41 @@ export async function runComboProductsTestSuite() {
     expect(vm.currentUser.wiredPoints).toBe(balanceAfterFirstCancel, 'Points balance must not increase again');
   });
 
+  await t4Ctx.test('T4.R1.6: Single-item 50 WP/$1 rate & Juigalpa shipping fee (<= C$ 600 -> +C$ 30 on DELIVERY, C$ 0 on PICKUP)', async () => {
+    const vm = new CustomerViewModel();
+    const user = new UserModel({
+      uid: 'CLIENT-SHIP-TEST',
+      displayName: 'Shipping & WP Rate Tester',
+      phone: '88880010',
+      wiredPoints: 500
+    });
+    vm.currentUser = user;
+    await FirestoreService.saveUser(user.toJSON());
+
+    const lowPriceProd = new RewardModel({
+      id: 'prod-under-600',
+      title: 'Mousepad Económico',
+      rewardType: 'PARTIAL_DISCOUNT',
+      priceUsd: 10.00, // C$ 370 <= 600
+      priceNio: 370,
+      maxDiscountPct: 20, // maxDiscountUsd = 2.00 -> 100 WP (50 WP/$1)
+      stock: 5,
+      status: 'ACTIVE'
+    });
+    vm.catalog = [lowPriceProd];
+    await FirestoreService.saveReward(lowPriceProd.toJSON());
+
+    const vDelivery = await vm.redeemReward('prod-under-600', 100, { deliveryMethod: 'DELIVERY' });
+    expect(vDelivery.deliveryMethod).toBe('DELIVERY', 'Voucher must persist deliveryMethod DELIVERY');
+    expect(vDelivery.shippingFeeNio).toBe(30, 'Products <= C$ 600 with DELIVERY must charge +C$ 30');
+    expect(vDelivery.cashToPayUsd).toBe(8.81, 'Cash due must include $0.81 USD (C$ 30) shipping fee');
+
+    const vPickup = await vm.redeemReward('prod-under-600', 100, { deliveryMethod: 'PICKUP' });
+    expect(vPickup.deliveryMethod).toBe('PICKUP', 'Voucher must persist deliveryMethod PICKUP');
+    expect(vPickup.shippingFeeNio).toBe(0, 'PICKUP must have C$ 0 shipping fee');
+    expect(vPickup.cashToPayUsd).toBe(8.00, 'PICKUP cash due must not include shipping fee');
+  });
+
   summaries.push(t4Ctx.summary());
 
   // =========================================================================

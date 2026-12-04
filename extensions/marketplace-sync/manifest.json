@@ -14,7 +14,7 @@
     "rule_resources": [
       {
         "id": "ruleset_fb_headers",
-        "enabled": true,
+        "enabled": false,
         "path": "rules.json"
       }
     ]
@@ -39,7 +39,8 @@
   "content_scripts": [
     {
       "matches": [
-        "https://www.facebook.com/*"
+        "https://www.facebook.com/*",
+        "https://web.facebook.com/*"
       ],
       "js": [
         "content-script.js"

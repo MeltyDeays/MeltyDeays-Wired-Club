@@ -11,6 +11,7 @@
     },
     "condition": {
       "urlFilter": "||fbcdn.net",
+      "initiatorDomains": ["facebook.com"],
       "resourceTypes": ["image", "xmlhttprequest", "other"]
     }
   },
@@ -26,6 +27,7 @@
     },
     "condition": {
       "urlFilter": "||facebook.com",
+      "initiatorDomains": ["facebook.com"],
       "resourceTypes": ["image", "xmlhttprequest", "other"]
     }
   }

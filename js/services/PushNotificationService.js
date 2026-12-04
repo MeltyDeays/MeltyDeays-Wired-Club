@@ -63,7 +63,7 @@ export const PushNotificationService = {
       return false;
     }
 
-    const defaultIcon = "https://images.unsplash.com/photo-1615663245857-ac93bb7c39e7?auto=format&fit=crop&w=192&q=80";
+    const defaultIcon = "./assets/icons/icon-192.png";
     const notificationTitle = title || "⚡ MeltyDeays · The Wired Club";
     const options = {
       body: body || "¡Hay novedades en el catálogo de The Wired Club!",

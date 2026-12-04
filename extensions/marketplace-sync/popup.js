@@ -8,6 +8,15 @@ function log(msg) {
   }
 }
 
+function escapeHtml(str) {
+  return String(str ?? "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+}
+
 // ==========================================
 // CONTROL DE ENTORNO AISLADO (PROD VS SANDBOX)
 // ==========================================
@@ -18,10 +27,11 @@ function updateEnvUI(env) {
   const isProd = env === "PROD";
 
   if (pill) {
-    pill.textContent = isProd ? "🟢 PRODUCCIÓN" : "🟡 SANDBOX DEV";
-    pill.style.background = isProd ? "rgba(16,185,129,0.2)" : "rgba(245,158,11,0.2)";
-    pill.style.color = isProd ? "#34d399" : "#fbbf24";
-    pill.style.borderColor = isProd ? "#059669" : "#d97706";
+    pill.style.display = isProd ? "none" : "inline-flex";
+    pill.textContent = "🟡 SANDBOX DEV";
+    pill.style.background = "rgba(245,158,11,0.2)";
+    pill.style.color = "#fbbf24";
+    pill.style.borderColor = "#d97706";
   }
 
   if (btnProd) {
@@ -39,17 +49,479 @@ function updateEnvUI(env) {
   }
 }
 
-chrome.runtime.sendMessage({ action: "GET_SYNC_ENV" }, (res) => {
-  if (res && res.success) {
-    updateEnvUI(res.env);
+let extensionEnabled = false;
+
+function checkStaleListingsWarning(listings) {
+  const warnEl = document.getElementById("stale-listings-warning");
+  if (!warnEl) return;
+  if (!extensionEnabled || !Array.isArray(listings)) {
+    warnEl.style.display = "none";
+    return;
+  }
+  const staleCount = listings.filter(l => isRelistEligibleItem(l) && l.daysElapsed !== null && l.daysElapsed !== undefined && l.daysElapsed >= 14).length;
+  if (staleCount > 0) {
+    warnEl.textContent = `⚠️ ${staleCount} publicación(es) con ≥ 14 días en tu último escaneo. Revisa la pestaña Renovar.`;
+    warnEl.style.display = "block";
+  } else {
+    warnEl.style.display = "none";
+  }
+}
+
+function renderBatchProgress(batch) {
+  const container = document.getElementById("batch-progress-bar-container");
+  const label = document.getElementById("batch-progress-label");
+  const fill = document.getElementById("batch-progress-fill");
+  if (!container) return;
+
+  if (!batch || batch.status !== "PROCESSING" || !Array.isArray(batch.queue) || batch.queue.length === 0) {
+    container.style.display = "none";
+    return;
+  }
+
+  const total = batch.queue.length;
+  const done = Math.min(batch.currentIndex || 0, total);
+  const stepMap = {
+    CREATING: "Publicando en FB...",
+    CONFIRMING_TWIN: "Confirmando ID nuevo...",
+    DELETING_OLD: "Eliminando anuncio viejo (anti-duplicados)...",
+    COMPLETED: "Completado"
+  };
+  const stepText = stepMap[batch.step] || "Procesando...";
+  if (label) {
+    label.textContent = `${done} de ${total} publicados · ${stepText}`;
+  }
+  if (fill) {
+    fill.style.width = `${Math.min(100, Math.round(((done + 0.25) / total) * 100))}%`;
+  }
+  container.style.display = "flex";
+}
+
+function updatePowerUI(enabled) {
+  extensionEnabled = Boolean(enabled);
+  const btnPower = document.getElementById("btn-power-toggle");
+  const lblPower = document.getElementById("power-toggle-label");
+  const banner = document.getElementById("power-off-banner");
+  const summaryEl = document.getElementById("catalog-stats-summary");
+
+  if (btnPower) {
+    btnPower.classList?.toggle?.("is-on", extensionEnabled);
+    btnPower.classList?.toggle?.("is-off", !extensionEnabled);
+    btnPower.title = extensionEnabled
+      ? "Extensión encendida (modo manual). Clic para apagar."
+      : "Extensión apagada. Clic para encender.";
+  }
+  if (lblPower) {
+    lblPower.textContent = extensionEnabled ? "ACTIVA" : "APAGADA";
+  }
+  if (banner) {
+    banner.style.display = extensionEnabled ? "none" : "block";
+  }
+
+  document.querySelectorAll(".cockpit-bar, .haibane-tabs-bar, .tab-panel").forEach((el) => {
+    el?.classList?.toggle?.("controls-disabled", !extensionEnabled);
+  });
+
+  if (!extensionEnabled && summaryEl) {
+    summaryEl.textContent = "En pausa (apagada)";
+  }
+  if (!extensionEnabled) {
+    const warnEl = document.getElementById("stale-listings-warning");
+    if (warnEl) warnEl.style.display = "none";
+  }
+}
+
+function requireExtensionPower() {
+  if (extensionEnabled) return true;
+  log("⚫ Extensión apagada. Enciéndela arriba para usar Haibane Sync en Facebook.");
+  return false;
+}
+
+document.getElementById("btn-settings-toggle")?.addEventListener("click", () => {
+  const pop = document.getElementById("settings-popover");
+  if (!pop) return;
+  pop.style.display = pop.style.display === "flex" ? "none" : "flex";
+});
+
+document.getElementById("btn-stop-batch-popup")?.addEventListener("click", () => {
+  chrome.runtime?.sendMessage?.({ action: "CANCEL_BATCH_RELIST" }, () => {
+    renderBatchProgress(null);
+    log("⏹ Lote detenido manualmente.");
+  });
+});
+
+document.getElementById("btn-power-toggle")?.addEventListener("click", () => {
+  const nextState = !extensionEnabled;
+  chrome.runtime?.sendMessage?.({ action: "SET_EXTENSION_POWER", enabled: nextState }, (res) => {
+    const confirmed = res && res.success ? Boolean(res.enabled) : nextState;
+    updatePowerUI(confirmed);
+    if (confirmed) {
+      chrome.runtime?.sendMessage?.({ action: "GET_SYNC_ENV" }, (envRes) => {
+        updateEnvUI(envRes?.success ? envRes.env : "PROD");
+        loadAndRenderCatalog();
+      });
+      chrome.storage?.local?.get(["lastScannedMarketplaceListings"], (d) => {
+        checkStaleListingsWarning(d?.lastScannedMarketplaceListings);
+      });
+      log("🟢 Haibane Sync encendida (modo manual: solo actúa cuando pulses un botón).");
+    } else {
+      renderBatchProgress(null);
+      log("⚫ Haibane Sync apagada. No leerá ni abrirá nada en Facebook.");
+    }
+  });
+});
+
+chrome.runtime?.sendMessage?.({ action: "GET_EXTENSION_POWER" }, (powerRes) => {
+  const isOn = Boolean(powerRes && powerRes.success && powerRes.enabled);
+  updatePowerUI(isOn);
+  if (isOn) {
+    chrome.runtime?.sendMessage?.({ action: "GET_SYNC_ENV" }, (res) => {
+      if (res && res.success) {
+        updateEnvUI(res.env);
+      } else {
+        updateEnvUI("PROD");
+      }
+      loadAndRenderCatalog();
+    });
+    chrome.storage?.local?.get(["activeRelistBatch", "lastScannedMarketplaceListings"], (d) => {
+      renderBatchProgress(d?.activeRelistBatch);
+      checkStaleListingsWarning(d?.lastScannedMarketplaceListings);
+    });
   } else {
     updateEnvUI("PROD");
+    log("⚫ Extensión apagada. Enciéndela arriba cuando quieras publicar en Facebook.");
   }
+});
+
+let cachedWebStoreProducts = [];
+
+// ==========================================
+// DEDUPLICACIÓN DE CATÁLOGO & MODEL COLLISION
+// ==========================================
+function normalizeTitle(str) {
+  return (str || "")
+    .toLowerCase()
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .replace(/[^a-z0-9]/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+const STOPWORDS = new Set([
+  "para", "con", "del", "las", "los", "una", "uno", "por", "que", "nuevo", "nueva",
+  "caja", "en", "de", "el", "la", "y", "o", "un", "edicion", "edition", "original",
+  "oficial", "garantia", "retirar", "tienda", "gaming", "gamer", "bestia",
+  "sellado", "sellada", "envio", "envios", "gratis", "entrega", "inmediata",
+  "juigalpa", "chontales", "managua", "oferta", "super", "ganga", "promo",
+  "promocion", "calidad", "remate", "barato", "precio", "disponible", "stock",
+  "agotado", "agotada", "temporalmente", "inalambrico", "inalambricos", "inalambrica", "inalambricas",
+  "bluetooth", "portatil", "portatiles"
+]);
+
+const NON_MODEL_PREFIXES = new Set([
+  "lote", "combo", "pack", "set", "caja", "top", "paso", "opcion",
+  "parte", "item", "articulo", "numero", "no", "nro", "dia", "dias",
+  "mes", "meses", "ano", "anos", "hora", "horas", "cuota", "cuotas",
+  "par", "pares", "pieza", "piezas"
+]);
+
+function getDistinctiveTokens(title) {
+  const norm = normalizeTitle(title);
+  return norm.split(/\s+/).filter(w => (w.length >= 2 || /\d/.test(w)) && !STOPWORDS.has(w));
+}
+
+function extractModelCodes(tokens) {
+  const models = [];
+  if (!Array.isArray(tokens)) return models;
+
+  // 1. Modelos adheridos e invertidos en tokens individuales (ej: x5, k552, t14, 1000xm4, wh1000xm4, s23)
+  for (const t of tokens) {
+    const m = t.match(/^([a-z0-9]*[a-z]+)(\d+)$/);
+    if (m) {
+      const prefix = m[1];
+      const num = m[2];
+      if (!NON_MODEL_PREFIXES.has(prefix) && prefix.length <= 12) {
+        models.push({ full: t, prefix, num });
+      }
+    }
+  }
+
+  // 2. Modelos separados por espacio: palabra/letra seguida de número puro (ej: 'flip' + '5', 'iphone' + '15', 's' + '23')
+  for (let i = 0; i < tokens.length - 1; i++) {
+    const cur = tokens[i];
+    const next = tokens[i + 1];
+    if (/^[a-z0-9]*[a-z]+$/.test(cur) && /^\d+$/.test(next)) {
+      if (!NON_MODEL_PREFIXES.has(cur) && cur.length <= 12) {
+        models.push({
+          full: cur + next,
+          prefix: cur,
+          num: next
+        });
+      }
+    }
+  }
+
+  return models;
+}
+
+function computeProductMatchScore(titleA, titleB) {
+  const normA = normalizeTitle(titleA);
+  const normB = normalizeTitle(titleB);
+  if (!normA || !normB) return 0;
+  if (normA === normB) return 1.0;
+
+  const tokensA = getDistinctiveTokens(titleA);
+  const tokensB = getDistinctiveTokens(titleB);
+  if (tokensA.length === 0 || tokensB.length === 0) return 0;
+
+  const modelsA = extractModelCodes(tokensA);
+  const modelsB = extractModelCodes(tokensB);
+  for (const mA of modelsA) {
+    for (const mB of modelsB) {
+      if (mA.prefix === mB.prefix && mA.num !== mB.num) {
+        return 0; // Conflicto de modelo estricto (ej: X5 vs X6, Flip 5 vs Flip 6, XM4 vs XM5)
+      }
+    }
+  }
+
+  const setA = new Set(tokensA);
+  const setB = new Set(tokensB);
+
+  // Conflicto explícito de variantes de color (ej: Rojos vs Negros)
+  const COLOR_WORDS = new Set(["negro", "negra", "negros", "negras", "blanco", "blanca", "blancos", "blancas", "rojo", "roja", "rojos", "rojas", "azul", "azules", "verde", "verdes", "rosa", "rosado", "morado", "gris", "plateado", "dorado", "amarillo"]);
+  const colorsA = tokensA.filter(t => COLOR_WORDS.has(t));
+  const colorsB = tokensB.filter(t => COLOR_WORDS.has(t));
+  if (colorsA.length > 0 && colorsB.length > 0) {
+    const setBColors = new Set(colorsB);
+    if (!colorsA.some(c => setBColors.has(c))) {
+      return 0; // Conflicto de variante de color estricto
+    }
+  }
+
+  // Conflicto de tipo Combo vs Accesorio individual
+  const isComboA = setA.has("combo");
+  const isComboB = setB.has("combo");
+  if (isComboA !== isComboB) {
+    return 0; // Un combo no se fusiona con un componente individual
+  }
+
+  let common = 0;
+  for (const t of setA) {
+    if (setB.has(t)) common++;
+  }
+
+  const minTokens = Math.min(setA.size, setB.size);
+  const maxTokens = Math.max(setA.size, setB.size);
+  const unionLen = new Set([...setA, ...setB]).size;
+
+  let overlap = 0;
+  if (minTokens >= 2) {
+    overlap = common / minTokens;
+  } else if (minTokens === 1 && maxTokens === 1 && common === 1) {
+    overlap = 1.0;
+  }
+
+  const jaccard = unionLen > 0 ? (common / unionLen) : 0;
+
+  const sharedModel = modelsA.some(mA => modelsB.some(mB => mA.full === mB.full));
+  const modelBoost = sharedModel && common >= 2 ? 0.92 : 0;
+
+  return Math.max(overlap, jaccard, modelBoost);
+}
+
+function getProductQualityScore(p) {
+  let score = 0;
+  if (p.facebookListingId) score += 1000;
+  if (p.status === "ACTIVE") score += 100;
+  const stockNum = typeof p.stock === "object" ? Number(p.stock?.integerValue ?? 0) : Number(p.stock ?? 1);
+  if (stockNum > 0) score += 50;
+  if (Array.isArray(p.images) && p.images.length > 0) score += 20;
+  else if (p.imageUrl || p.image) score += 10;
+  if (p.priceNio || p.priceUsd) score += 10;
+  if (p.id && !p.id.startsWith("REW-DEMO-") && !p.id.startsWith("temp_")) score += 5;
+  if (p.title) score += Math.min(p.title.length * 0.1, 5);
+  return score;
+}
+
+export function deduplicateCatalogProducts(products) {
+  if (!Array.isArray(products) || products.length === 0) return [];
+
+  const clusters = [];
+
+  for (const p of products) {
+    const matchingClusterIndices = [];
+    for (let i = 0; i < clusters.length; i++) {
+      const cluster = clusters[i];
+      const matches = cluster.some(item => {
+        if (p.id && item.id && p.id === item.id) return true;
+        if (p.facebookListingId && item.facebookListingId && String(p.facebookListingId) === String(item.facebookListingId)) {
+          return true;
+        }
+        const score = computeProductMatchScore(p.title || p.name || "", item.title || item.name || "");
+        return score >= 0.85;
+      });
+      if (matches) matchingClusterIndices.push(i);
+    }
+
+    if (matchingClusterIndices.length === 0) {
+      clusters.push([p]);
+    } else if (matchingClusterIndices.length === 1) {
+      clusters[matchingClusterIndices[0]].push(p);
+    } else {
+      const merged = [p];
+      for (let i = matchingClusterIndices.length - 1; i >= 0; i--) {
+        const idx = matchingClusterIndices[i];
+        merged.push(...clusters[idx]);
+        clusters.splice(idx, 1);
+      }
+      clusters.push(merged);
+    }
+  }
+
+  return clusters.map(cluster => {
+    cluster.sort((a, b) => getProductQualityScore(b) - getProductQualityScore(a));
+    const winner = { ...cluster[0] };
+
+    for (let i = 1; i < cluster.length; i++) {
+      const other = cluster[i];
+      if (!winner.facebookListingId && other.facebookListingId) {
+        winner.facebookListingId = other.facebookListingId;
+      }
+      if (!winner.facebookListingUrl && other.facebookListingUrl) {
+        winner.facebookListingUrl = other.facebookListingUrl;
+      }
+      if ((!winner.images || winner.images.length === 0) && Array.isArray(other.images) && other.images.length > 0) {
+        winner.images = other.images;
+      }
+      if (!winner.imageUrl && (other.imageUrl || other.image)) {
+        winner.imageUrl = other.imageUrl || other.image;
+      }
+      if (winner.priceNio === undefined && other.priceNio !== undefined) {
+        winner.priceNio = other.priceNio;
+      }
+      if (winner.priceUsd === undefined && other.priceUsd !== undefined) {
+        winner.priceUsd = other.priceUsd;
+      }
+    }
+    return winner;
+  });
+}
+
+function loadAndRenderCatalog() {
+  const summaryEl = document.getElementById("catalog-stats-summary");
+  const badgeOrphans = document.getElementById("badge-orphan-count");
+  const selectEl = document.getElementById("sel-web-product");
+
+  chrome.runtime.sendMessage({ action: "GET_CATALOG_PRODUCTS" }, (res) => {
+    if (chrome.runtime.lastError || !res || !res.success) {
+      if (summaryEl) summaryEl.textContent = "Catálogo no disponible";
+      return;
+    }
+
+    const rawProducts = Array.isArray(res.products) ? res.products : [];
+    cachedWebStoreProducts = deduplicateCatalogProducts(rawProducts);
+    const total = cachedWebStoreProducts.length;
+    const twins = cachedWebStoreProducts.filter(p => p.facebookListingId).length;
+    // Huérfanos: Sin facebookListingId, estado ACTIVE y stock > 0
+    const orphans = cachedWebStoreProducts.filter(p => {
+      const isSold = p.status === "SOLD_OUT";
+      const stockNum = typeof p.stock === "object" ? Number(p.stock?.integerValue ?? 0) : Number(p.stock ?? 1);
+      return !p.facebookListingId && !isSold && p.status === "ACTIVE" && stockNum > 0;
+    });
+
+    if (summaryEl) {
+      summaryEl.textContent = `${total} web · ${twins} gemelos`;
+    }
+    if (badgeOrphans) {
+      badgeOrphans.textContent = `${orphans.length} sin publicar en FB`;
+      badgeOrphans.style.background = orphans.length > 0 ? "rgba(16,185,129,0.2)" : "rgba(100,116,139,0.2)";
+      badgeOrphans.style.color = orphans.length > 0 ? "#34d399" : "#94a3b8";
+    }
+
+    if (selectEl) {
+      if (cachedWebStoreProducts.length === 0) {
+        selectEl.innerHTML = `<option value="">No hay productos disponibles</option>`;
+        renderTwinsHealthTrafficLight();
+        return;
+      }
+
+      // Ordenar: Sin publicar en FB activos primero
+      const sorted = [...cachedWebStoreProducts].sort((a, b) => {
+        const aStock = typeof a.stock === "object" ? Number(a.stock?.integerValue ?? 0) : Number(a.stock ?? 1);
+        const bStock = typeof b.stock === "object" ? Number(b.stock?.integerValue ?? 0) : Number(b.stock ?? 1);
+        const aOrphan = !a.facebookListingId && a.status === "ACTIVE" && a.status !== "SOLD_OUT" && aStock > 0 ? 0 : 1;
+        const bOrphan = !b.facebookListingId && b.status === "ACTIVE" && b.status !== "SOLD_OUT" && bStock > 0 ? 0 : 1;
+        return aOrphan - bOrphan;
+      });
+
+      selectEl.innerHTML = sorted.map(p => {
+        const stockNum = typeof p.stock === "object" ? Number(p.stock?.integerValue ?? 0) : Number(p.stock ?? 1);
+        const isOrphan = !p.facebookListingId && p.status === "ACTIVE" && p.status !== "SOLD_OUT" && stockNum > 0;
+        const price = p.priceNio ? `C$ ${p.priceNio}` : `$${p.priceUsd || 0}`;
+        const prefix = isOrphan ? "⚡ [Sin publicar en FB] " : (p.facebookListingId ? "✓ [Gemelo FB] " : (p.status === "SOLD_OUT" || stockNum <= 0 ? "✕ [Agotado] " : "• "));
+        return `<option value="${escapeHtml(p.id)}">${prefix}${escapeHtml(p.title)} (${price})</option>`;
+      }).join("");
+    }
+    renderTwinsHealthTrafficLight();
+    if (Array.isArray(activeScannedListings) && activeScannedListings.length > 0) {
+      const prevCount = activeScannedListings.length;
+      renderManualRelistListings(activeScannedListings);
+      if (activeScannedListings.length !== prevCount) {
+        chrome.storage?.local?.set({ lastScannedMarketplaceListings: activeScannedListings });
+      }
+    }
+  });
+}
+
+// Botón: Publicar producto seleccionado en Facebook (1-Clic)
+document.getElementById("btn-autopublish-web")?.addEventListener("click", () => {
+  if (!requireExtensionPower()) return;
+  const selectEl = document.getElementById("sel-web-product");
+  const productId = selectEl ? selectEl.value : "";
+  if (!productId) {
+    log("⚠️ Selecciona un producto para publicar.");
+    return;
+  }
+  const prod = cachedWebStoreProducts.find(p => p.id === productId);
+  log(`🚀 Abriendo creador asistido para "${prod?.title || productId}"...`);
+  chrome.runtime.sendMessage({ action: "OPEN_FB_CREATE_TAB", productId }, (res) => {
+    if (res && res.success) {
+      log("✓ Asistente de publicación abierto en Facebook.");
+    }
+  });
+});
+
+// Botón: Publicar todos los productos huérfanos en lote
+document.getElementById("btn-batch-publish-orphans")?.addEventListener("click", () => {
+  if (!requireExtensionPower()) return;
+  const orphans = cachedWebStoreProducts.filter(p => {
+    const isSold = p.status === "SOLD_OUT";
+    const stockNum = typeof p.stock === "object" ? Number(p.stock?.integerValue ?? 0) : Number(p.stock ?? 1);
+    return !p.facebookListingId && !isSold && p.status === "ACTIVE" && stockNum > 0;
+  });
+  if (orphans.length === 0) {
+    log("✓ ¡Al día! Todos los productos activos de la tienda ya están en Facebook.");
+    return;
+  }
+  const queue = orphans.map(p => ({
+    productId: p.id,
+    oldListingId: "",
+    title: p.title,
+    thumb: p.imageUrl || p.image || "",
+    preferRealPhotos: false
+  }));
+  log(`🚀 Iniciando lote de publicación para ${queue.length} productos...`);
+  chrome.runtime.sendMessage({ action: "START_BATCH_RELIST", queue }, (res) => {
+    if (res && res.success) {
+      log(`✓ Lote de ${queue.length} productos iniciado en segundo plano.`);
+    }
+  });
 });
 
 document.getElementById("btn-env-prod")?.addEventListener("click", () => {
   chrome.runtime.sendMessage({ action: "SET_SYNC_ENV", env: "PROD" }, () => {
     updateEnvUI("PROD");
+    loadAndRenderCatalog();
     log("🟢 Entorno conmutado a PRODUCCIÓN (rewards_catalog).");
     try {
       chrome.tabs.query({ active: true, currentWindow: true }, (tabs) => {
@@ -64,6 +536,7 @@ document.getElementById("btn-env-prod")?.addEventListener("click", () => {
 document.getElementById("btn-env-dev")?.addEventListener("click", () => {
   chrome.runtime.sendMessage({ action: "SET_SYNC_ENV", env: "DEV" }, () => {
     updateEnvUI("DEV");
+    loadAndRenderCatalog();
     log("🟡 Entorno conmutado a SANDBOX DEV (dev_rewards_catalog).");
     try {
       chrome.tabs.query({ active: true, currentWindow: true }, (tabs) => {
@@ -126,6 +599,7 @@ function sendTabMessageWithAutoReconnect(tabId, message, onResponse) {
 
 // Botón: Enlazar Gemelos con Tienda Web (Anti-Duplicados)
 document.getElementById("btn-link-twins")?.addEventListener("click", async () => {
+  if (!requireExtensionPower()) return;
   log("🔍 Buscando tus publicaciones en Facebook para enlazarlas con la web...");
   try {
     const tabs = await chrome.tabs.query({ active: true, currentWindow: true });
@@ -133,6 +607,7 @@ document.getElementById("btn-link-twins")?.addEventListener("click", async () =>
     if (currentTab && currentTab.url && currentTab.url.includes("facebook.com/marketplace")) {
       sendTabMessageWithAutoReconnect(currentTab.id, { action: "LINK_TWINS" }, (res) => {
         log(res?.message || "✓ Enlace de gemelos completado con éxito.");
+        setTimeout(loadAndRenderCatalog, 800);
       });
     } else {
       log("⚠️ Abre facebook.com/marketplace/you/selling para conectar tus productos.");
@@ -144,6 +619,7 @@ document.getElementById("btn-link-twins")?.addEventListener("click", async () =>
 
 // Botón: Comprobar Precios y Vendidos (Auditoría)
 document.getElementById("btn-audit")?.addEventListener("click", async () => {
+  if (!requireExtensionPower()) return;
   log("🔍 Revisando publicaciones en Facebook para detectar precios y ventas...");
   try {
     const tabs = await chrome.tabs.query({ active: true, currentWindow: true });
@@ -151,6 +627,7 @@ document.getElementById("btn-audit")?.addEventListener("click", async () => {
     if (currentTab && currentTab.url && currentTab.url.includes("facebook.com/marketplace")) {
       sendTabMessageWithAutoReconnect(currentTab.id, { action: "AUDIT_LISTINGS" }, (res) => {
         log(res?.message || "✓ Auditoría finalizada correctamente.");
+        setTimeout(loadAndRenderCatalog, 800);
       });
     } else {
       log("⚠️ Abre facebook.com/marketplace/you/selling para revisar tus productos.");
@@ -397,13 +874,20 @@ function renderGroupsChecklist(groups, selected = [], mode = currentGroupMode) {
   });
 }
 
-// Escuchar actualizaciones de grupos en segundo plano
+// Escuchar actualizaciones de grupos, lote activo y reporte de gemelos en segundo plano
 chrome.storage?.onChanged?.addListener((changes, areaName) => {
-  if (areaName === "local" && changes.scannedFacebookGroups) {
+  if (areaName !== "local") return;
+  if (changes.scannedFacebookGroups) {
     chrome.storage.local.get(["selectedGroupNames"], (d) => {
       renderGroupsChecklist(changes.scannedFacebookGroups.newValue || [], d?.selectedGroupNames || [], currentGroupMode);
       log(`✓ Se actualizaron ${(changes.scannedFacebookGroups.newValue || []).length} grupos desde Facebook.`);
     });
+  }
+  if (changes.activeRelistBatch) {
+    renderBatchProgress(changes.activeRelistBatch.newValue);
+  }
+  if (changes.lastTwinSyncReport) {
+    renderTwinSyncReport(changes.lastTwinSyncReport.newValue);
   }
 });
 
@@ -545,12 +1029,12 @@ document.getElementById("btn-scan-groups")?.addEventListener("click", async () =
   }
 });
 
-// Guardar y ejecutar auto-relist
+// Guardar y ejecutar auto-relist (solo disparo manual, nunca automático en segundo plano)
 document.getElementById("btn-run-relist-now")?.addEventListener("click", async () => {
-  const chkRelist = document.getElementById("chk-relist-auto");
+  if (!requireExtensionPower()) return;
   const numDays = document.getElementById("num-relist-days");
   const relistDays = parseInt(numDays?.value, 10) || 7;
-  const relistAuto = chkRelist ? chkRelist.checked : true;
+  const relistAuto = false;
 
   chrome.storage?.local?.set({ relistDays, relistAuto }, () => {
     log(`🔍 Buscando publicaciones con más de ${relistDays} días sin venderse para renovar...`);
@@ -580,6 +1064,7 @@ document.getElementById("btn-run-relist-now")?.addEventListener("click", async (
 
 // Disparar compartir en grupos inmediatamente
 document.getElementById("btn-share-groups-now")?.addEventListener("click", async () => {
+  if (!requireExtensionPower()) return;
   log("🔍 Buscando la pantalla de compartir grupos en Facebook...");
   try {
     const tabs = await chrome.tabs.query({ active: true, currentWindow: true });
@@ -616,6 +1101,185 @@ document.getElementById("btn-share-groups-now")?.addEventListener("click", async
  */
 
 let activeScannedListings = [];
+let activeRelistFilter = "all";
+
+export function isRelistEligibleItem(item) {
+  if (!item || typeof item !== "object") return false;
+  const statusRaw = String(item.listingStatus || item.status || "").trim().toLowerCase();
+  if (
+    statusRaw === "agotado" ||
+    statusRaw === "agotada" ||
+    statusRaw === "vendido" ||
+    statusRaw === "vendida" ||
+    statusRaw === "pendiente" ||
+    statusRaw === "borrador" ||
+    statusRaw === "caducado" ||
+    statusRaw === "caducada" ||
+    statusRaw === "sold" ||
+    statusRaw === "sold_out" ||
+    statusRaw === "out of stock" ||
+    statusRaw === "pending" ||
+    statusRaw === "draft" ||
+    statusRaw === "expired" ||
+    /agotad|vendid|pendient|borrador|caducad|sold_out|out of stock|\bsold\b|\bpending\b|\bdraft\b/i.test(statusRaw)
+  ) {
+    return false;
+  }
+  if (item.twinStatus === "SOLD_OUT") return false;
+  if (item.twinStock !== undefined && item.twinStock !== null && String(item.twinStock).trim() !== "") {
+    const twinStockNum = Number(item.twinStock);
+    if (Number.isFinite(twinStockNum) && twinStockNum <= 0) return false;
+  }
+  if (item.stock !== undefined && item.stock !== null && String(item.stock).trim() !== "") {
+    const rawStock = typeof item.stock === "object" ? item.stock?.integerValue : item.stock;
+    if (rawStock !== undefined && rawStock !== null && String(rawStock).trim() !== "") {
+      const stockNum = Number(rawStock);
+      if (Number.isFinite(stockNum) && stockNum <= 0) return false;
+    }
+  }
+  if (item.priceLine && /agotad|vendid|pendient/i.test(String(item.priceLine))) return false;
+  if (item.textContent && /marcar como disponible|mark as available/i.test(String(item.textContent))) return false;
+  return true;
+}
+
+export function filterRelistItems(listings, filterKey = "all") {
+  if (!Array.isArray(listings)) return [];
+  const eligible = listings.filter(isRelistEligibleItem);
+  switch (filterKey) {
+    case "7d":
+      return eligible.filter(l => l.daysElapsed !== null && l.daysElapsed !== undefined && l.daysElapsed >= 7);
+    case "14d":
+      return eligible.filter(l => l.daysElapsed !== null && l.daysElapsed !== undefined && l.daysElapsed >= 14);
+    case "20d":
+      return eligible.filter(l => l.daysElapsed !== null && l.daysElapsed !== undefined && l.daysElapsed >= 20);
+    case "stagnant":
+      return eligible.filter(l => (l.clicksCount ?? 0) < 5);
+    case "duplicate_blocked":
+      return eligible.filter(l => Boolean(l.isDuplicateRejected));
+    case "sold_out":
+      return [];
+    case "all":
+    default:
+      return eligible;
+  }
+}
+
+function renderTwinSyncReport(report) {
+  const banner = document.getElementById("twin-sync-report-banner");
+  const textEl = document.getElementById("twin-sync-report-text");
+  const retryBtn = document.getElementById("btn-retry-pending-twins");
+  if (!banner || !textEl) return;
+
+  if (!report || !report.totalCount) {
+    banner.style.display = "none";
+    return;
+  }
+  const failedCount = Array.isArray(report.failedItems) ? report.failedItems.length : 0;
+  textEl.textContent = failedCount > 0
+    ? `⚠️ ${report.linkedCount}/${report.totalCount} gemelos vinculados (${failedCount} por reintentar)`
+    : `✓ ${report.linkedCount}/${report.totalCount} gemelos vinculados`;
+  if (retryBtn) {
+    retryBtn.style.display = failedCount > 0 ? "inline-flex" : "none";
+  }
+  banner.style.display = "flex";
+}
+
+function renderTwinsHealthTrafficLight() {
+  const syncedEl = document.getElementById("count-twins-synced");
+  const webOnlyEl = document.getElementById("count-twins-web-only");
+  const fbOnlyEl = document.getElementById("count-twins-fb-only");
+  const listEl = document.getElementById("fb-unlinked-list");
+
+  const synced = cachedWebStoreProducts.filter(p => p.facebookListingId);
+  const webOnly = cachedWebStoreProducts.filter(p => {
+    const isSold = p.status === "SOLD_OUT";
+    const stockNum = typeof p.stock === "object" ? Number(p.stock?.integerValue ?? 0) : Number(p.stock ?? 1);
+    return !p.facebookListingId && !isSold && p.status === "ACTIVE" && stockNum > 0;
+  });
+  const linkedFbIds = new Set(
+    cachedWebStoreProducts
+      .map(p => (p && p.facebookListingId ? String(p.facebookListingId) : ""))
+      .filter(Boolean)
+  );
+  const fbOnly = activeScannedListings.filter(l => {
+    if (!l) return false;
+    if (l.twinId || l.isTwinLinked) return false;
+    if (l.fbListingId && linkedFbIds.has(String(l.fbListingId))) return false;
+    return true;
+  });
+
+  if (syncedEl) syncedEl.textContent = String(synced.length);
+  if (webOnlyEl) webOnlyEl.textContent = String(webOnly.length);
+  if (fbOnlyEl) fbOnlyEl.textContent = String(fbOnly.length);
+
+  if (!listEl) return;
+  if (activeScannedListings.length === 0) {
+    listEl.innerHTML = `<div class="empty-state">Escanea tus publicaciones en FB para ver enlaces pendientes.</div>`;
+    return;
+  }
+  if (fbOnly.length === 0) {
+    listEl.innerHTML = `<div class="empty-state" style="color: #34d399;">✓ Todos los anuncios escaneados en FB tienen gemelo web.</div>`;
+    return;
+  }
+
+  const webOptions = webOnly.map(p => `<option value="${escapeHtml(p.id)}">${escapeHtml(p.title)}</option>`).join("");
+
+  listEl.innerHTML = fbOnly.map((item, idx) => `
+    <div style="display: flex; flex-direction: column; gap: 3px; background: #090d16; border: 1px solid #1e293b; border-radius: 5px; padding: 5px;">
+      <div style="display: flex; align-items: center; justify-content: space-between; gap: 4px;">
+        <span style="font-size: 9px; font-weight: 700; color: #fca5a5; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;" title="${escapeHtml(item.fbTitle)}">🔴 ${escapeHtml(item.fbTitle)}</span>
+        <span style="font-size: 8px; color: #64748b; flex-shrink: 0;">#${escapeHtml(item.fbListingId || "N/A")}</span>
+      </div>
+      ${webOnly.length > 0 && item.fbListingId ? `
+        <div style="display: flex; gap: 4px;">
+          <select class="custom-select sel-manual-twin-target" data-fb-idx="${idx}" style="flex: 1; padding: 3px 5px; font-size: 8.5px;">
+            <option value="">Selecciona producto 🟡 Solo en Web...</option>
+            ${webOptions}
+          </select>
+          <button type="button" class="btn btn-purple btn-manual-link-twin" data-fb-idx="${idx}" data-fb-id="${escapeHtml(item.fbListingId)}" style="padding: 3px 6px; font-size: 8.5px; flex-shrink: 0;">🔗 Enlazar</button>
+        </div>
+      ` : `<span style="font-size: 8px; color: #64748b;">${!item.fbListingId ? "Sin ID FB visible (abre la tarjeta o escanea en /selling)" : "No hay productos 🟡 Solo en Web disponibles"}</span>`}
+    </div>
+  `).join("");
+
+  listEl.querySelectorAll(".btn-manual-link-twin").forEach(btn => {
+    btn.addEventListener("click", () => {
+      if (!requireExtensionPower()) return;
+      const fbIdx = parseInt(btn.dataset.fbIdx, 10);
+      const fbListingId = btn.dataset.fbId;
+      const select = listEl.querySelector(`.sel-manual-twin-target[data-fb-idx="${fbIdx}"]`);
+      const productId = select?.value;
+      if (!productId || !fbListingId) {
+        log("⚠️ Selecciona un producto de la web para enlazarlo.");
+        return;
+      }
+      btn.disabled = true;
+      chrome.runtime?.sendMessage?.({
+        action: "LINK_PRODUCT_TO_FB",
+        productId,
+        fbListingId,
+        fbUrl: `https://www.facebook.com/marketplace/item/${fbListingId}/`
+      }, (res) => {
+        btn.disabled = false;
+        if (res && res.success) {
+          const item = fbOnly[fbIdx];
+          if (item) {
+            item.twinId = productId;
+            item.isTwinLinked = true;
+          }
+          const webProd = cachedWebStoreProducts.find(p => String(p.id) === String(productId));
+          if (webProd) webProd.facebookListingId = fbListingId;
+          chrome.storage?.local?.set({ lastScannedMarketplaceListings: activeScannedListings });
+          log(`✓ Enlace manual 1-a-1 guardado (#${fbListingId}).`);
+          loadAndRenderCatalog();
+          renderManualRelistListings(activeScannedListings);
+        } else {
+          log(`⚠️ Error en enlace manual: ${res?.error || "Desconocido"}`);
+        }
+      });
+    });
+  });
+}
 
 function updateManualRelistCounter() {
   const container = document.getElementById("manual-relist-container");
@@ -627,15 +1291,56 @@ function updateManualRelistCounter() {
 
 function renderManualRelistListings(listings) {
   const container = document.getElementById("manual-relist-container");
-  if (!container) return;
+  const webById = new Map();
+  const webByFbId = new Map();
+  if (Array.isArray(cachedWebStoreProducts)) {
+    for (const p of cachedWebStoreProducts) {
+      if (p?.id) webById.set(String(p.id), p);
+      if (p?.facebookListingId) webByFbId.set(String(p.facebookListingId), p);
+    }
+  }
+  const syncedListings = (Array.isArray(listings) ? listings : []).map(item => {
+    if (!item || typeof item !== "object") return item;
+    const twin = (item.twinId && webById.get(String(item.twinId))) ||
+                 (item.fbListingId && webByFbId.get(String(item.fbListingId))) ||
+                 null;
+    if (!twin) return item;
+    const twinStock = twin.stock !== undefined && twin.stock !== null
+      ? (typeof twin.stock === "object" ? Number(twin.stock?.integerValue) : Number(twin.stock))
+      : item.twinStock;
+    return {
+      ...item,
+      twinStatus: twin.status || item.twinStatus || null,
+      twinStock: Number.isFinite(twinStock) ? twinStock : item.twinStock
+    };
+  });
+  const eligibleListings = syncedListings.filter(isRelistEligibleItem);
+  if (activeRelistFilter === "sold_out") activeRelistFilter = "all";
+  if (!container) {
+    activeScannedListings = eligibleListings;
+    return;
+  }
 
-  activeScannedListings = Array.isArray(listings) ? listings : [];
+  activeScannedListings = eligibleListings;
+  checkStaleListingsWarning(activeScannedListings);
+  renderTwinsHealthTrafficLight();
 
   if (activeScannedListings.length === 0) {
     container.innerHTML = `
       <div style="color: #64748b; font-size: 9.5px; text-align: center; padding: 10px; line-height: 1.4;">
-        No se detectaron publicaciones activas en pantalla.<br>
+        No se detectaron publicaciones disponibles en stock en pantalla.<br>
         <span style="color: #38bdf8;">Abre tu panel de ventas (/marketplace/you/selling) y pulsa "Escanear en FB".</span>
+      </div>
+    `;
+    updateManualRelistCounter();
+    return;
+  }
+
+  const filteredListings = filterRelistItems(activeScannedListings, activeRelistFilter);
+  if (filteredListings.length === 0) {
+    container.innerHTML = `
+      <div style="color: #94a3b8; font-size: 9px; text-align: center; padding: 10px;">
+        Ninguna publicación coincide con el filtro activo.
       </div>
     `;
     updateManualRelistCounter();
@@ -649,9 +1354,13 @@ function renderManualRelistListings(listings) {
   });
 
   const chkPreferReal = document.getElementById("chk-prefer-real-photos");
-  const preferWebHd = chkPreferReal ? chkPreferReal.checked : true;
+  const selPhotoSource = document.getElementById("sel-relist-photo-source");
+  const preferWebHd = selPhotoSource
+    ? selPhotoSource.value === "web_hd"
+    : (chkPreferReal ? chkPreferReal.checked : true);
 
-  container.innerHTML = activeScannedListings.map((item, idx) => {
+  container.innerHTML = filteredListings.map((item) => {
+    const idx = activeScannedListings.indexOf(item);
     const isLinked = Boolean(item.twinId || item.isTwinLinked);
     const displayPrice = item.priceLine || (item.twinPriceNio ? `C$ ${item.twinPriceNio}` : "-");
     // Prioridad a la imagen del catálogo web oficial en HD
@@ -659,6 +1368,8 @@ function renderManualRelistListings(listings) {
       ? (item.webThumb || item.thumb || item.fbThumb || "") 
       : (item.fbThumb || item.thumb || item.webThumb || "");
     const isChecked = !previouslyUnchecked.has(idx);
+    const daysText = item.daysElapsed !== null && item.daysElapsed !== undefined ? `${item.daysElapsed}d` : "?";
+    const clicksText = `${item.clicksCount ?? 0} clics`;
 
     return `
       <div style="display: flex; align-items: center; justify-content: space-between; gap: 6px; background: #090d16; border: 1px solid #1e293b; border-radius: 4px; padding: 4px 6px;">
@@ -666,20 +1377,18 @@ function renderManualRelistListings(listings) {
           <input type="checkbox" id="chk-relist-${idx}" class="chk-relist-item" data-idx="${idx}" ${isChecked ? "checked" : ""} style="accent-color: #0284c7; cursor: pointer; transform: scale(1.05);" />
           <div style="width: 28px; height: 28px; border-radius: 4px; overflow: hidden; background: #020617; border: 1px solid #334155; flex-shrink: 0; display: flex; align-items: center; justify-content: center; position: relative;">
             ${thumbUrl ? `
-              <img src="${thumbUrl}" alt="${item.fbTitle}" class="relist-thumb-img" style="width: 100%; height: 100%; object-fit: cover;" />
+              <img src="${escapeHtml(thumbUrl)}" alt="${escapeHtml(item.fbTitle)}" referrerpolicy="no-referrer" class="relist-thumb-img" style="width: 100%; height: 100%; object-fit: cover;" />
               <span class="relist-thumb-fallback" style="display: none; font-size: 11px;">📦</span>
             ` : `<span style="font-size: 11px;">📦</span>`}
           </div>
           <div style="min-width: 0; flex: 1;">
-            <div style="font-size: 10px; font-weight: 700; color: #f1f5f9; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;" title="${item.fbTitle}">
-              ${item.fbTitle || 'Publicación sin título'}
+            <div style="font-size: 10px; font-weight: 700; color: #f1f5f9; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;" title="${escapeHtml(item.fbTitle)}">
+              ${escapeHtml(item.fbTitle || 'Publicación sin título')}
             </div>
-            <div style="display: flex; align-items: center; gap: 4px; font-size: 9px; margin-top: 1px; flex-wrap: wrap;">
-              <span style="color: #38bdf8; font-family: monospace; font-weight: 700;">${displayPrice}</span>
-              ${isLinked
-                ? `<span style="font-size: 8px; background: rgba(16,185,129,0.2); color: #34d399; padding: 0 4px; border-radius: 3px; border: 1px solid rgba(16,185,129,0.3);">✓ Gemelo Web</span>`
-                : `<span style="font-size: 8px; background: rgba(245,158,11,0.2); color: #fbbf24; padding: 0 4px; border-radius: 3px; border: 1px solid rgba(245,158,11,0.3);">⚠️ Solo en FB</span>`
-              }
+            <div style="display: flex; align-items: center; gap: 4px; font-size: 8.5px; margin-top: 1px; flex-wrap: wrap;">
+              <span style="color: #38bdf8; font-family: monospace; font-weight: 700;">${escapeHtml(displayPrice)}</span>
+              <span style="font-size: 8px; background: rgba(30,41,59,0.8); color: #cbd5e1; padding: 0 4px; border-radius: 3px;">🕒 ${daysText} · 👁 ${clicksText} · ${isLinked ? '✓ Gemelo' : '⚠️ Solo FB'}</span>
+              ${item.isDuplicateRejected ? `<span style="font-size: 8px; background: rgba(239,68,68,0.2); color: #fca5a5; padding: 0 4px; border-radius: 3px; border: 1px solid rgba(239,68,68,0.4);">⚠️ Duplicado</span>` : ''}
             </div>
           </div>
         </div>
@@ -735,18 +1444,80 @@ function renderManualRelistListings(listings) {
   updateManualRelistCounter();
 }
 
+// Filtros rápidos 1-clic en pestaña Renovar
+document.querySelectorAll("#relist-filter-pills .filter-pill-btn")?.forEach(btn => {
+  btn.addEventListener("click", () => {
+    activeRelistFilter = btn.dataset.filter || "all";
+    document.querySelectorAll("#relist-filter-pills .filter-pill-btn").forEach(b => {
+      b.classList.toggle("active", b === btn);
+    });
+    renderManualRelistListings(activeScannedListings);
+  });
+});
+
+// Botón: Exportar publicaciones visibles a la Web (movido del widget flotante)
+document.getElementById("btn-popup-export-web")?.addEventListener("click", async () => {
+  if (!requireExtensionPower()) return;
+  log("⚡ Exportando publicaciones visibles en Marketplace hacia la web...");
+  try {
+    const tabs = await chrome.tabs.query({ active: true, currentWindow: true });
+    const currentTab = tabs[0];
+    if (currentTab && currentTab.url && currentTab.url.includes("facebook.com/marketplace")) {
+      sendTabMessageWithAutoReconnect(currentTab.id, { action: "EXPORT_LISTINGS_TO_WEB_FROM_PAGE" }, (res) => {
+        log(res?.message || "✓ Exportación enviada a la tienda web.");
+      });
+    } else {
+      log("⚠️ Abre facebook.com/marketplace para exportar tus publicaciones.");
+    }
+  } catch (err) {
+    log(`❌ Error: ${err.message}`);
+  }
+});
+
+// Botón: Reintentar vinculación de gemelos pendientes
+document.getElementById("btn-retry-pending-twins")?.addEventListener("click", async () => {
+  if (!requireExtensionPower()) return;
+  log("🔄 Reintentando vinculación de gemelos pendientes...");
+  try {
+    const tabs = await chrome.tabs.query({ active: true, currentWindow: true });
+    const currentTab = tabs[0];
+    if (currentTab && currentTab.url && currentTab.url.includes("facebook.com/marketplace/you/selling")) {
+      sendTabMessageWithAutoReconnect(currentTab.id, { action: "RETRY_PENDING_TWIN_LINKS" }, (res) => {
+        if (res?.report) renderTwinSyncReport(res.report);
+        loadAndRenderCatalog();
+        log("✓ Reintento de vinculación ejecutado.");
+      });
+    } else {
+      log("⚠️ Abre /marketplace/you/selling para reintentar la vinculación.");
+    }
+  } catch (err) {
+    log(`❌ Error: ${err.message}`);
+  }
+});
+
 // Botón: Escanear publicaciones en pantalla de Facebook
 document.getElementById("btn-scan-relist-listings")?.addEventListener("click", async () => {
+  if (!requireExtensionPower()) return;
   log("🔍 Escaneando tus publicaciones en Facebook Marketplace...");
   try {
     const tabs = await chrome.tabs.query({ active: true, currentWindow: true });
     const currentTab = tabs[0];
     if (currentTab && currentTab.url && currentTab.url.includes("facebook.com")) {
       sendTabMessageWithAutoReconnect(currentTab.id, { action: "SCAN_MY_LISTINGS" }, (res) => {
-        if (res && res.success && Array.isArray(res.listings) && res.listings.length > 0) {
-          renderManualRelistListings(res.listings);
-          chrome.storage?.local?.set({ lastScannedMarketplaceListings: res.listings });
-          log(`✓ ${res.listings.length} publicaciones encontradas en pantalla listas para renovar.`);
+        if (res && res.success && Array.isArray(res.listings)) {
+          const eligibleListings = res.listings.filter(isRelistEligibleItem);
+          renderManualRelistListings(eligibleListings);
+          chrome.storage?.local?.set({ lastScannedMarketplaceListings: eligibleListings });
+          if (eligibleListings.length > 0) {
+            log(`✓ ${eligibleListings.length} publicaciones disponibles en stock listas para renovar.`);
+          } else if (res.listings.length > 0) {
+            log("⚠️ Solo se detectaron publicaciones agotadas, vendidas o pendientes (excluidas de Re-publicar).");
+          } else if (!currentTab.url.includes("/marketplace/you/selling")) {
+            log("Abriendo 'Tus publicaciones' en Facebook (/marketplace/you/selling)...");
+            chrome.tabs.update(currentTab.id, { url: "https://www.facebook.com/marketplace/you/selling", active: true });
+          } else {
+            log("⚠️ No se detectaron productos disponibles en pantalla. Baja un poco en la página y vuelve a pulsar Escanear.");
+          }
         } else {
           // Si no está en /marketplace/you/selling, ofrecer redirigir
           if (!currentTab.url.includes("/marketplace/you/selling")) {
@@ -781,6 +1552,7 @@ document.getElementById("btn-relist-select-none")?.addEventListener("click", () 
 
 // Botón: Ejecutar renovación manual de las publicaciones seleccionadas
 document.getElementById("btn-execute-manual-relist")?.addEventListener("click", async () => {
+  if (!requireExtensionPower()) return;
   const container = document.getElementById("manual-relist-container");
   if (!container) return;
 
@@ -793,10 +1565,13 @@ document.getElementById("btn-execute-manual-relist")?.addEventListener("click", 
   const selectedItems = checkedBoxes.map(chk => {
     const idx = parseInt(chk.dataset.idx, 10);
     return activeScannedListings[idx];
-  }).filter(Boolean);
+  }).filter(item => item && isRelistEligibleItem(item));
 
   const chkPreferReal = document.getElementById("chk-prefer-real-photos");
-  const preferWebHd = chkPreferReal ? chkPreferReal.checked : true;
+  const selPhotoSource = document.getElementById("sel-relist-photo-source");
+  const preferWebHd = selPhotoSource
+    ? selPhotoSource.value === "web_hd"
+    : (chkPreferReal ? chkPreferReal.checked : true);
 
   const queue = selectedItems.map(item => {
     const targetId = item.twinId || (item.fbListingId ? `fb_${item.fbListingId}` : null);
@@ -810,7 +1585,9 @@ document.getElementById("btn-execute-manual-relist")?.addEventListener("click", 
       title: item.fbTitle || "",
       thumb: chosenThumb,
       preferRealPhotos: !preferWebHd,
-      overridePrice: cleanPriceDigits || ""
+      overridePrice: cleanPriceDigits || "",
+      deleteFirst: true,
+      isDuplicateRejected: Boolean(item.isDuplicateRejected)
     };
   }).filter(x => !!x.productId);
 
@@ -827,15 +1604,29 @@ document.getElementById("btn-execute-manual-relist")?.addEventListener("click", 
     queue: queue
   }, (res) => {
     if (res && res.success) {
-      log(`✓ Lote iniciado en segundo plano. Procesando 1 de ${queue.length} publicaciones. Cada una se publicará con IA y su versión vieja se eliminará automáticamente.`);
+      log(`✓ Lote iniciado: 1 de ${queue.length}. Eliminará el anuncio viejo/duplicado primero y luego publicará el nuevo fresco.`);
     } else {
       log(`⚠️ Error iniciando lote: ${res?.error || "Desconocido"}`);
     }
   });
 });
 
-// Reactividad: alternar miniaturas al cambiar el checkbox de fotos reales
-document.getElementById("chk-prefer-real-photos")?.addEventListener("change", () => {
+// Reactividad bidireccional entre selector de fuente de imágenes y checkbox HD
+document.getElementById("sel-relist-photo-source")?.addEventListener("change", (e) => {
+  const chkPreferReal = document.getElementById("chk-prefer-real-photos");
+  if (chkPreferReal) {
+    chkPreferReal.checked = e.target.value === "web_hd";
+  }
+  if (activeScannedListings.length > 0) {
+    renderManualRelistListings(activeScannedListings);
+  }
+});
+
+document.getElementById("chk-prefer-real-photos")?.addEventListener("change", (e) => {
+  const selPhotoSource = document.getElementById("sel-relist-photo-source");
+  if (selPhotoSource) {
+    selPhotoSource.value = e.target.checked ? "web_hd" : "fb_same";
+  }
   if (activeScannedListings.length > 0) {
     renderManualRelistListings(activeScannedListings);
   }
@@ -843,6 +1634,7 @@ document.getElementById("chk-prefer-real-photos")?.addEventListener("change", ()
 
 // Botón: Limpieza masiva de duplicados antiguos en pantalla
 document.getElementById("btn-clean-old-duplicates")?.addEventListener("click", async () => {
+  if (!requireExtensionPower()) return;
   log("🧹 Escaneando y eliminando publicaciones antiguas duplicadas...");
   const tabs = await chrome.tabs.query({ active: true, currentWindow: true });
   const currentTab = tabs[0];
@@ -860,10 +1652,142 @@ document.getElementById("btn-clean-old-duplicates")?.addEventListener("click", a
   }
 });
 
-// Cargar publicaciones previamente escaneadas de caché local si existen
-chrome.storage?.local?.get(["lastScannedMarketplaceListings"], (d) => {
+// Cargar publicaciones previamente escaneadas, reporte de gemelos y estado de lote si existen
+chrome.storage?.local?.get(["lastScannedMarketplaceListings", "lastTwinSyncReport", "activeRelistBatch"], (d) => {
   if (Array.isArray(d?.lastScannedMarketplaceListings) && d.lastScannedMarketplaceListings.length > 0) {
-    renderManualRelistListings(d.lastScannedMarketplaceListings);
+    const cleaned = d.lastScannedMarketplaceListings.filter(isRelistEligibleItem);
+    if (cleaned.length !== d.lastScannedMarketplaceListings.length) {
+      chrome.storage?.local?.set({ lastScannedMarketplaceListings: cleaned });
+    }
+    renderManualRelistListings(cleaned);
+  }
+  if (d?.lastTwinSyncReport) {
+    renderTwinSyncReport(d.lastTwinSyncReport);
+  }
+  if (d?.activeRelistBatch) {
+    renderBatchProgress(d.activeRelistBatch);
   }
 });
+
+// Reactividad en tiempo real: Actualizar catálogo ante enlace de gemelos o cambios
+chrome.runtime?.onMessage?.addListener((msg) => {
+  if (msg.action === "CATALOG_UPDATED" || msg.action === "TWIN_LINKED") {
+    loadAndRenderCatalog();
+    if (msg.twinSyncReport) renderTwinSyncReport(msg.twinSyncReport);
+  }
+});
+
+// ==========================================
+// SISTEMA DE PESTAÑAS HAIBANE
+// ==========================================
+function setupHaibaneTabs() {
+  const tabBtns = document.querySelectorAll(".haibane-tab-btn");
+  const tabPanels = document.querySelectorAll(".tab-panel");
+
+  function switchTab(tabId) {
+    tabBtns.forEach(btn => {
+      btn.classList.toggle("active", btn.dataset.tab === tabId);
+    });
+    tabPanels.forEach(panel => {
+      panel.style.display = panel.id === tabId ? "flex" : "none";
+      if (panel.id === tabId) {
+        panel.style.flexDirection = "column";
+      }
+    });
+    try {
+      localStorage.setItem("haibane_active_tab", tabId);
+    } catch (_) {}
+  }
+
+  tabBtns.forEach(btn => {
+    btn.addEventListener("click", () => {
+      if (btn.dataset.tab) {
+        switchTab(btn.dataset.tab);
+      }
+    });
+  });
+
+  // Restaurar última pestaña activa
+  try {
+    const saved = localStorage.getItem("haibane_active_tab");
+    if (saved && document.getElementById(saved)) {
+      switchTab(saved);
+    }
+  } catch (_) {}
+}
+
+setupHaibaneTabs();
+
+// ==========================================
+// AUTO-RENOVACIÓN RÁPIDA DE VISIBILIDAD (BUMP 1-CLIC)
+// ==========================================
+document.getElementById("btn-count-auto-renew")?.addEventListener("click", async () => {
+  if (!requireExtensionPower()) return;
+  const includeRelist = Boolean(document.getElementById("chk-auto-renew-relist-also")?.checked);
+  const countLbl = document.getElementById("lbl-auto-renew-count");
+  if (countLbl) countLbl.textContent = "Contando disponibles...";
+  try {
+    const tabs = await chrome.tabs.query({ active: true, currentWindow: true });
+    const currentTab = tabs[0];
+    if (currentTab && currentTab.url && currentTab.url.includes("/marketplace/you/selling")) {
+      sendTabMessageWithAutoReconnect(currentTab.id, { action: "COUNT_RENEWABLE_LISTINGS", includeRelist }, (res) => {
+        if (res && res.success) {
+          if (countLbl) countLbl.textContent = `Listas para renovar: ${res.availableCount ?? 0}`;
+          log(`⚡ Detectadas ${res.availableCount ?? 0} publicaciones disponibles para renovar.`);
+        } else {
+          if (countLbl) countLbl.textContent = "Listas para renovar: --";
+          log(`⚠️ ${res?.error || "No se pudo contar disponibles."}`);
+        }
+      });
+    } else {
+      if (countLbl) countLbl.textContent = "Listas para renovar: --";
+      log("⚠️ Abre /marketplace/you/selling para contar las publicaciones renovables.");
+    }
+  } catch (err) {
+    log(`❌ Error: ${err.message}`);
+  }
+});
+
+document.getElementById("btn-auto-renew-native")?.addEventListener("click", async () => {
+  if (!requireExtensionPower()) return;
+  const includeRelist = Boolean(document.getElementById("chk-auto-renew-relist-also")?.checked);
+  const countLbl = document.getElementById("lbl-auto-renew-count");
+  log("⚡ Iniciando auto-renovación rápida de visibilidad en Facebook Marketplace...");
+  try {
+    const tabs = await chrome.tabs.query({ active: true, currentWindow: true });
+    const currentTab = tabs[0];
+    if (currentTab && currentTab.url && currentTab.url.includes("facebook.com")) {
+      if (!currentTab.url.includes("/marketplace/you/selling")) {
+        log("Redirigiendo a 'Tus publicaciones' en Facebook (/marketplace/you/selling)...");
+        chrome.tabs.update(currentTab.id, { url: "https://www.facebook.com/marketplace/you/selling", active: true });
+        log("Cuando cargue la página, vuelve a pulsar 'Auto-Renovar' para activar todos los botones.");
+        return;
+      }
+
+      sendTabMessageWithAutoReconnect(currentTab.id, { action: "AUTO_RENEW_FB_LISTINGS", includeRelist }, (res) => {
+        if (res && res.success) {
+          if (countLbl && res.availableCount !== undefined) {
+            countLbl.textContent = `Listas para renovar: ${res.availableCount}`;
+          }
+          if (res.count > 0) {
+            log(`🎉 ¡Éxito! Se renovaron ${res.count} publicaciones automáticamente en Facebook.`);
+            setTimeout(() => {
+              document.getElementById("btn-scan-relist-listings")?.click();
+            }, 1500);
+          } else {
+            log(res.message || "✓ No hay publicaciones pendientes de renovar en Facebook en este momento.");
+          }
+        } else {
+          log(`⚠️ ${res?.error || "Error al auto-renovar publicaciones"}`);
+        }
+      });
+    } else {
+      log("Abriendo 'Tus publicaciones' en Facebook Marketplace...");
+      chrome.tabs.create({ url: "https://www.facebook.com/marketplace/you/selling", active: true });
+    }
+  } catch (err) {
+    log(`❌ Error: ${err.message}`);
+  }
+});
+
 

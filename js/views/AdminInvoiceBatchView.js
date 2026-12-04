@@ -2405,15 +2405,27 @@ export function executeTokenOptQr() {
 export function executeTokenOptLainCard() {
   if (!selectedTokenForActions) return;
   const token = selectedTokenForActions;
+  const isDigital = Boolean(token.invoiceData) || String(token.batchId || "").startsWith("SINGLE-INV-");
   let idx = 0;
-  if (token.invoiceData && typeof token.invoiceData.selectedLainDesignIdx === "number") {
-    idx = token.invoiceData.selectedLainDesignIdx;
-  } else if (token.invoiceFolio) {
+  if (isDigital) {
+    const designs = InvoiceTemplateService.getDigitalExclusiveDesignsList() || [];
+    const total = designs.length || 20;
+    if (token.invoiceData && token.invoiceData.selectedLainDesignIdx !== undefined && token.invoiceData.selectedLainDesignIdx !== null) {
+      idx = ((Number(token.invoiceData.selectedLainDesignIdx) | 0) % total + total) % total;
+    } else if (token.invoiceFolio) {
+      const num = parseInt(String(token.invoiceFolio).replace(/\D/g, ""), 10);
+      if (!isNaN(num)) idx = num % total;
+    }
+    closeModal("modal-token-actions");
+    openLainPreviewModal(idx, true);
+    return;
+  }
+  if (token.invoiceFolio) {
     const num = parseInt(String(token.invoiceFolio).replace(/\D/g, ""), 10);
     if (!isNaN(num)) idx = num % 74;
   }
   closeModal("modal-token-actions");
-  openLainPreviewModal(idx);
+  openLainPreviewModal(idx, false);
 }
 
 export function executeTokenOptCopyLink() {
@@ -2691,13 +2703,24 @@ export function randomizeLainTemplate() {
   setActiveLainTemplate(rnd);
 }
 
-export function openLainPreviewModal(idx) {
-  const templates = getLainTemplates();
-  const safeIdx = Math.max(0, Math.min((templates.length || 74) - 1, Number(idx) | 0));
+let currentPreviewIsDigital = false;
+let currentDigitalPreviewIdx = 0;
+
+export function openLainPreviewModal(idx, isDigital = false) {
+  currentPreviewIsDigital = Boolean(isDigital);
+  const templates = currentPreviewIsDigital
+    ? (InvoiceTemplateService.getDigitalExclusiveDesignsList() || [])
+    : getLainTemplates();
+  const totalCount = templates.length || (currentPreviewIsDigital ? 20 : 74);
+  const safeIdx = Math.max(0, Math.min(totalCount - 1, Number(idx) | 0));
   const t = templates[safeIdx];
   if (!t) return;
 
-  setActiveLainTemplate(safeIdx);
+  if (currentPreviewIsDigital) {
+    currentDigitalPreviewIdx = safeIdx;
+  } else {
+    setActiveLainTemplate(safeIdx);
+  }
 
   const modal = document.getElementById("modal-lain-preview");
   if (!modal) return;
@@ -2717,12 +2740,14 @@ export function openLainPreviewModal(idx) {
   const quoteEl = document.getElementById("lain-preview-quote");
 
   if (badgeSeries) {
-    badgeSeries.textContent = t.series || "COLECCIÓN LAIN";
-    badgeSeries.style.background = (t.series && t.series.includes("SERIE 3")) ? "#b45309" : ((t.series && t.series.includes("SERIE 2")) ? "#4338ca" : "#0f172a");
+    badgeSeries.textContent = currentPreviewIsDigital ? "EXCLUSIVO FACTURA DIGITAL" : (t.series || "COLECCIÓN LAIN");
+    badgeSeries.style.background = currentPreviewIsDigital
+      ? "#0284c7"
+      : ((t.series && t.series.includes("SERIE 3")) ? "#b45309" : ((t.series && t.series.includes("SERIE 2")) ? "#4338ca" : "#0f172a"));
   }
   if (badgeLayer) badgeLayer.textContent = t.layer;
-  if (badgeSn) badgeSn.textContent = t.sn || ("MD-LAIN-9807-" + String(safeIdx + 1).padStart(3, "0"));
-  if (counter) counter.textContent = `${safeIdx + 1} / ${templates.length || 74}`;
+  if (badgeSn) badgeSn.textContent = t.sn || ((currentPreviewIsDigital ? "MD-DIGITAL-LAIN-" : "MD-LAIN-9807-") + String(safeIdx + 1).padStart(3, "0"));
+  if (counter) counter.textContent = `${safeIdx + 1} / ${totalCount}`;
 
   if (boxHeader) boxHeader.textContent = `● ${t.layer}`;
   if (boxProtocol) boxProtocol.textContent = t.protocol ? `PROTOCOL: ${t.protocol}` : "";
@@ -2743,23 +2768,38 @@ export function openLainPreviewModal(idx) {
     quoteEl.textContent = t.quote ? `"${t.quote.replace(/^"|"$/g, '')}"` : "—";
   }
 
+  const selectBtn = document.getElementById("btn-lain-preview-select");
+  if (selectBtn) {
+    selectBtn.style.display = currentPreviewIsDigital ? "none" : "inline-flex";
+  }
+
   modal.style.display = "flex";
 }
 
 export function previewNextLainTemplate() {
+  if (currentPreviewIsDigital) {
+    const total = (InvoiceTemplateService.getDigitalExclusiveDesignsList() || []).length || 20;
+    openLainPreviewModal((currentDigitalPreviewIdx + 1) % total, true);
+    return;
+  }
   const allowed = getAllowedLainIndices();
   const currentIdx = typeof window !== "undefined" && window.activeLainTemplateIdx !== undefined && window.activeLainTemplateIdx !== null ? window.activeLainTemplateIdx : 0;
   const curPos = allowed.indexOf(currentIdx);
   const nextPos = (curPos + 1 + allowed.length) % allowed.length;
-  openLainPreviewModal(allowed[nextPos]);
+  openLainPreviewModal(allowed[nextPos], false);
 }
 
 export function previewPrevLainTemplate() {
+  if (currentPreviewIsDigital) {
+    const total = (InvoiceTemplateService.getDigitalExclusiveDesignsList() || []).length || 20;
+    openLainPreviewModal((currentDigitalPreviewIdx - 1 + total) % total, true);
+    return;
+  }
   const allowed = getAllowedLainIndices();
   const currentIdx = typeof window !== "undefined" && window.activeLainTemplateIdx !== undefined && window.activeLainTemplateIdx !== null ? window.activeLainTemplateIdx : 0;
   const curPos = allowed.indexOf(currentIdx);
   const prevPos = (curPos - 1 + allowed.length) % allowed.length;
-  openLainPreviewModal(allowed[prevPos]);
+  openLainPreviewModal(allowed[prevPos], false);
 }
 
 export function confirmLainPreviewSelection() {

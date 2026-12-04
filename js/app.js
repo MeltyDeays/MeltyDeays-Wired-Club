@@ -44,6 +44,7 @@ import {
   toggleLightboxZoom,
   confirmRedeem,
   selectComboRedeemOption,
+  onDeliveryMethodChange,
   updateConfirmCalculation,
   onPointsSliderChange,
   onPointsNumChange,
@@ -80,17 +81,20 @@ import {
   // 5. Drawer de Perfil Móvil y Notificaciones
   openMobileProfileDrawer,
   closeMobileProfileDrawer,
+  openMobileNotifications,
   saveProfileDisplayName,
   applyDrawerCurrency,
   toggleBannerPresetPicker,
   toggleAvatarPresetPicker,
   selectBannerPreset,
   selectAvatarPreset,
+  resetAvatarToDefault,
   handleAvatarFileInput,
   handleBannerFileInput,
   executeProfilePinUpdate,
   toggleProfilePinForm,
   toggleProfileNotifications,
+  toggleProfileLogoutConfirm,
   cancelProfilePinUpdate,
   enableProfileNameEditing,
   cancelProfileNameEditing,
@@ -98,7 +102,8 @@ import {
   markAllNotificationsRead,
   requestChromePushPermission,
   testChromePushNotification,
-  renderProfileDrawer
+  renderProfileDrawer,
+  renderProfileSection
 } from "./views/customer/index.js";
 import {
   initCustomerPreOrderModalView,
@@ -289,7 +294,7 @@ export function showToast(message, type = "info", options = {}) {
 }
 
 export function switchTab(tabId) {
-  ["catalog", "vouchers", "ledger"].forEach(t => {
+  ["catalog", "vouchers", "ledger", "profile"].forEach(t => {
     const btn = document.getElementById("tab-btn-" + t);
     const content = document.getElementById("tab-content-" + t);
     if (btn) btn.classList.toggle("active", t === tabId);
@@ -297,6 +302,9 @@ export function switchTab(tabId) {
   });
   if (tabId === "vouchers" && vm && vm.currentUser) {
     vm.refreshUserData();
+  }
+  if (tabId === "profile") {
+    renderProfileSection();
   }
 }
 
@@ -454,8 +462,9 @@ function render(model) {
   // 6. Libro Mayor (Ledger)
   renderLedger(model.ledger);
 
-  // 7. Drawer de Perfil y Notificaciones
+  // 7. Drawer de Perfil, Sección Perfil y Notificaciones
   renderProfileDrawer();
+  renderProfileSection();
 }
 
 let renderScheduled = false;
@@ -491,11 +500,12 @@ document.addEventListener("DOMContentLoaded", () => {
   // Suscribirse a cambios en el ViewModel con renderizado unificado por frame
   vm.subscribe(batchedRender);
 
-  // Drawer de Perfil Móvil y Personalización
+  // Drawer de Perfil Móvil y Notificaciones
   window.openMobileProfileDrawer = openMobileProfileDrawer;
   window.closeMobileProfileDrawer = closeMobileProfileDrawer;
   window.openClientProfileDrawer = openMobileProfileDrawer;
   window.closeClientProfileDrawer = closeMobileProfileDrawer;
+  window.openMobileNotifications = openMobileNotifications;
   window.saveProfileDisplayName = saveProfileDisplayName;
   window.enableProfileNameEditing = enableProfileNameEditing;
   window.cancelProfileNameEditing = cancelProfileNameEditing;
@@ -504,17 +514,20 @@ document.addEventListener("DOMContentLoaded", () => {
   window.toggleAvatarPresetPicker = toggleAvatarPresetPicker;
   window.selectBannerPreset = selectBannerPreset;
   window.selectAvatarPreset = selectAvatarPreset;
+  window.resetAvatarToDefault = resetAvatarToDefault;
   window.handleAvatarFileInput = handleAvatarFileInput;
   window.handleBannerFileInput = handleBannerFileInput;
   window.executeProfilePinUpdate = executeProfilePinUpdate;
   window.toggleProfilePinForm = toggleProfilePinForm;
   window.toggleProfileNotifications = toggleProfileNotifications;
+  window.toggleProfileLogoutConfirm = toggleProfileLogoutConfirm;
   window.cancelProfilePinUpdate = cancelProfilePinUpdate;
   window.handleNotificationClick = handleNotificationClick;
   window.markAllNotificationsRead = markAllNotificationsRead;
   window.requestChromePushPermission = requestChromePushPermission;
   window.testChromePushNotification = testChromePushNotification;
   window.renderProfileDrawer = renderProfileDrawer;
+  window.renderProfileSection = renderProfileSection;
 
   // Vincular funciones a window para eventos HTML onclick
   window.openAuthModal = openAuthModal;
@@ -539,6 +552,7 @@ document.addEventListener("DOMContentLoaded", () => {
 
   window.confirmRedeem = confirmRedeem;
   window.selectComboRedeemOption = selectComboRedeemOption;
+  window.onDeliveryMethodChange = onDeliveryMethodChange;
   window.toggleRewardSpecs = toggleRewardSpecs;
   window.toggleModalProductSpecs = toggleModalProductSpecs;
   window.openProductSpecsModal = openProductSpecsModal;
@@ -635,10 +649,10 @@ document.addEventListener("DOMContentLoaded", () => {
   // Badge visual en entorno de pruebas (SANDBOX)
   injectEnvironmentBadge();
 
-  // Prevenir gestos accidentales sin bloquear el hilo compositor del scroll nativo
-  document.addEventListener("gesturestart", (e) => e.preventDefault(), { passive: true });
-  document.addEventListener("gesturechange", (e) => e.preventDefault(), { passive: true });
-  document.addEventListener("gestureend", (e) => e.preventDefault(), { passive: true });
+  // Prevenir gestos accidentales permitiendo cancelación explícita
+  document.addEventListener("gesturestart", (e) => e.preventDefault(), { passive: false });
+  document.addEventListener("gesturechange", (e) => e.preventDefault(), { passive: false });
+  document.addEventListener("gestureend", (e) => e.preventDefault(), { passive: false });
 });
 
 export {

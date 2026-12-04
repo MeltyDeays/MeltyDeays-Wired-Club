@@ -2,7 +2,7 @@
 import { AdminViewModel } from "./viewmodels/AdminViewModel.js";
 import { InvoiceTemplateService } from "./services/InvoiceTemplateService.js";
 import { FirestoreService } from "./services/FirestoreService.js";
-import { injectEnvironmentBadge, isProduction } from "./config/env.js";
+import { injectEnvironmentBadge, isProduction, getStorageKey } from "./config/env.js";
 import { parseProductDescription, isExpiredFbUrl } from "./models/RewardModel.js";
 import { validateCommunityText } from "./utils/ProfanityFilter.js";
 import {
@@ -55,6 +55,12 @@ import {
   addSingleInvoiceItemRow,
   removeSingleInvoiceItemRow,
   addCatalogProductToSingleInvoice,
+  toggleSingleInvoiceCatalogPicker,
+  filterSingleInvoiceCatalogList,
+  toggleCatalogProductInSingleInvoice,
+  clearSingleInvoiceCatalogSelection,
+  updateSingleInvoiceLainDesignPreview,
+  stepSingleInvoiceLainDesign,
   calcSingleInvoiceTotals,
   toggleSingleInvoicePointsFields,
   autoCalculateSingleInvoicePoints,
@@ -1731,6 +1737,12 @@ document.addEventListener("DOMContentLoaded", () => {
   window.addSingleInvoiceItemRow = addSingleInvoiceItemRow;
   window.removeSingleInvoiceItemRow = removeSingleInvoiceItemRow;
   window.addCatalogProductToSingleInvoice = addCatalogProductToSingleInvoice;
+  window.toggleSingleInvoiceCatalogPicker = toggleSingleInvoiceCatalogPicker;
+  window.filterSingleInvoiceCatalogList = filterSingleInvoiceCatalogList;
+  window.toggleCatalogProductInSingleInvoice = toggleCatalogProductInSingleInvoice;
+  window.clearSingleInvoiceCatalogSelection = clearSingleInvoiceCatalogSelection;
+  window.updateSingleInvoiceLainDesignPreview = updateSingleInvoiceLainDesignPreview;
+  window.stepSingleInvoiceLainDesign = stepSingleInvoiceLainDesign;
   window.calcSingleInvoiceTotals = calcSingleInvoiceTotals;
   window.toggleSingleInvoicePointsFields = toggleSingleInvoicePointsFields;
   window.autoCalculateSingleInvoicePoints = autoCalculateSingleInvoicePoints;
@@ -1774,7 +1786,7 @@ document.addEventListener("DOMContentLoaded", () => {
 
   // Sincronización entre pestañas del navegador en tiempo real
   window.addEventListener("storage", (e) => {
-    if (e.key === "wired_club_mvvm_db_v1" && vm && vm.isAuthenticated) {
+    if (e.key === getStorageKey("wired_club_mvvm_db_v2") && vm && vm.isAuthenticated) {
       vm.refreshData();
     }
   });

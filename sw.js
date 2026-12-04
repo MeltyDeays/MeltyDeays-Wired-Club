@@ -1,15 +1,31 @@
-// Service Worker Oficial PWA & Web Push de MeltyDeays Wired Club (v2.9.88)
-const CACHE_NAME = 'wired-club-v2.9.91';
+// Service Worker Oficial PWA & Web Push de MeltyDeays Wired Club (v2.9.99)
+const CACHE_NAME = 'wired-club-v2.9.99';
 
 const PRECACHE_ASSETS = [
   './',
   './index.html',
   './admin.html',
+  './faq.html',
+  './privacidad.html',
+  './terminos.html',
+  './favicon.svg',
   './manifest.webmanifest',
   './styles.css',
   './css/core.css',
   './css/client.css',
+  './css/admin.css',
   './css/responsive.css',
+  './css/modals/index.css',
+  './css/modals/base.css',
+  './css/modals/auth.css',
+  './css/modals/voucher.css',
+  './css/modals/confirm-redeem.css',
+  './css/modals/lightbox.css',
+  './css/modals/preorder.css',
+  './css/modals/admin.css',
+  './css/modals/invoice.css',
+  './css/modals/users.css',
+  './css/modals/print-sheet.css',
   './assets/icons/icon-192.png',
   './assets/icons/icon-512.png',
   './assets/icons/icon.svg',
@@ -69,10 +85,10 @@ self.addEventListener('fetch', (event) => {
         return networkResponse;
       })
       .catch(() => {
-        return caches.match(event.request).then((cachedResponse) => {
+        return caches.match(event.request, { ignoreSearch: true }).then((cachedResponse) => {
           if (cachedResponse) return cachedResponse;
           if (event.request.mode === 'navigate') {
-            return caches.match('./index.html').then((r) => r || new Response('', { status: 404 }));
+            return caches.match('./index.html', { ignoreSearch: true }).then((r) => r || new Response('', { status: 404 }));
           }
           return new Response('', { status: 408, statusText: 'Offline' });
         });

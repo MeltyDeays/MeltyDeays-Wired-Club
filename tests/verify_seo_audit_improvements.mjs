@@ -143,6 +143,13 @@ export async function runSeoAuditTestSuite(ctx) {
         const regex = new RegExp(`\\b${kw}\\b`, 'i');
         assert.strictEqual(regex.test(pageHtml), true, `${file} debe contener la palabra clave "${kw}" en su cuerpo`);
       }
+      if (file === 'terminos.html') {
+        assert.strictEqual(
+          /Juigalpa[\s\S]*600[\s\S]*30/i.test(text),
+          true,
+          'terminos.html debe especificar envío en Juigalpa con umbral C$ 600 y recargo de C$ 30'
+        );
+      }
     }
   });
 

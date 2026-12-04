@@ -7,6 +7,7 @@ import { TokenModel } from "../models/TokenModel.js";
 import { getStorageKey } from "../config/env.js";
 import { NicaraguanCedulaValidator } from "../utils/NicaraguanCedulaValidator.js";
 import { DeviceFingerprint } from "../utils/DeviceFingerprint.js";
+import { roundToCleanNio } from "../utils/PriceNormalizer.js";
 
 export class CustomerViewModel {
   constructor() {
@@ -522,6 +523,15 @@ export class CustomerViewModel {
     if (!reward.isAvailable()) throw new Error("Producto temporalmente agotado.");
 
     // Detectar si es Combo Flexible
+    const deliveryMethod = String(options.deliveryMethod || "PICKUP").toUpperCase() === "DELIVERY" ? "DELIVERY" : "PICKUP";
+    const computeShippingFee = (basePriceUsd, explicitNio) => {
+      if (deliveryMethod !== "DELIVERY" || !(basePriceUsd > 0)) return 0;
+      const costNio = (explicitNio != null && Number(explicitNio) > 0)
+        ? Number(explicitNio)
+        : roundToCleanNio(basePriceUsd * (this.usdToNioRate || 37.0));
+      return costNio <= 600 ? 30 : 0;
+    };
+
     if (reward.isCombo && reward.isCombo()) {
       const comboItems = reward.getComboItems();
       const selectionMode = options.selectionMode || (options.selectedItemId ? "SINGLE_ITEM" : "FULL_COMBO");
@@ -547,7 +557,10 @@ export class CustomerViewModel {
           ? (reward.maxDiscountUsd / maxCapPoints)
           : 0;
         const discountUsd = Number(Math.min(reward.maxDiscountUsd || 0, pointsSpent * usdPerPoint).toFixed(2));
-        const cashToPayUsd = Math.max(0, Number(((reward.priceUsd || 0) - discountUsd).toFixed(2)));
+        const baseCashUsd = Math.max(0, Number(((reward.priceUsd || 0) - discountUsd).toFixed(2)));
+        const shippingFeeNio = computeShippingFee(reward.priceUsd || 0, reward.priceNio);
+        const shippingFeeUsd = shippingFeeNio > 0 ? Number((shippingFeeNio / (this.usdToNioRate || 37.0)).toFixed(2)) : 0;
+        const cashToPayUsd = Number((baseCashUsd + shippingFeeUsd).toFixed(2));
 
         if (pointsSpent > 0) {
           this.currentUser.deductPoints(pointsSpent);
@@ -585,6 +598,8 @@ export class CustomerViewModel {
           priceUsd: reward.priceUsd || 0,
           discountUsd: discountUsd,
           cashToPayUsd: cashToPayUsd,
+          deliveryMethod: deliveryMethod,
+          shippingFeeNio: shippingFeeNio,
           comboItems: itemsSnapshot,
           comboOrigin: comboOrigin,
           expiresAt: (cashToPayUsd > 0)
@@ -641,7 +656,7 @@ export class CustomerViewModel {
       const itemPrice = Number(selectedItem.residualPriceUsd !== undefined ? selectedItem.residualPriceUsd : (selectedItem.priceUsd || 0));
       const itemMaxDiscPct = Number(selectedItem.residualMaxDiscountPct || 0);
       const itemMaxDiscUsd = Number((itemPrice * (itemMaxDiscPct / 100)).toFixed(2));
-      const itemPointsCap = Math.round(itemMaxDiscUsd * 10);
+      const itemPointsCap = Math.round(itemMaxDiscUsd * 50);
       const userPoints = Math.max(0, this.currentUser.wiredPoints || 0);
       const maxUsable = Math.min(userPoints, itemPointsCap);
 
@@ -657,7 +672,10 @@ export class CustomerViewModel {
         ? (itemMaxDiscUsd / itemPointsCap)
         : 0;
       const discountUsd = Number(Math.min(itemMaxDiscUsd, pointsSpent * usdPerPoint).toFixed(2));
-      const cashToPayUsd = Math.max(0, Number((itemPrice - discountUsd).toFixed(2)));
+      const baseCashUsd = Math.max(0, Number((itemPrice - discountUsd).toFixed(2)));
+      const shippingFeeNio = computeShippingFee(itemPrice, selectedItem.residualPriceNio);
+      const shippingFeeUsd = shippingFeeNio > 0 ? Number((shippingFeeNio / (this.usdToNioRate || 37.0)).toFixed(2)) : 0;
+      const cashToPayUsd = Number((baseCashUsd + shippingFeeUsd).toFixed(2));
 
       if (pointsSpent > 0) {
         this.currentUser.deductPoints(pointsSpent);
@@ -698,6 +716,8 @@ export class CustomerViewModel {
           priceUsd: itemPrice,
           discountUsd: discountUsd,
           cashToPayUsd: cashToPayUsd,
+          deliveryMethod: deliveryMethod,
+          shippingFeeNio: shippingFeeNio,
           comboOrigin: comboOrigin,
           purchasedItem: { ...selectedItem },
           expiresAt: (cashToPayUsd > 0)
@@ -718,7 +738,7 @@ export class CustomerViewModel {
         reward.priceUsd = newComboPrice;
         reward.maxDiscountPct = reward.maxDiscountPct || savingsPct;
         reward.maxDiscountUsd = Number((reward.priceUsd * (reward.maxDiscountPct / 100)).toFixed(2));
-        reward.pointsCost = Math.round(reward.maxDiscountUsd * 10);
+        reward.pointsCost = Math.round(reward.maxDiscountUsd * 50);
         reward.stock = 1;
         reward.status = "ACTIVE";
         reward.updatedAt = new Date().toISOString();
@@ -760,6 +780,8 @@ export class CustomerViewModel {
           priceUsd: itemPrice,
           discountUsd: discountUsd,
           cashToPayUsd: cashToPayUsd,
+          deliveryMethod: deliveryMethod,
+          shippingFeeNio: shippingFeeNio,
           comboOrigin: comboOrigin,
           purchasedItem: { ...selectedItem },
           expiresAt: (cashToPayUsd > 0)
@@ -779,7 +801,7 @@ export class CustomerViewModel {
         const compPriceUsd = Number(companionItem.residualPriceUsd !== undefined ? companionItem.residualPriceUsd : (companionItem.priceUsd || 0));
         const compMaxDiscPct = Number(companionItem.residualMaxDiscountPct || 10);
         const compMaxDiscUsd = Number((compPriceUsd * (compMaxDiscPct / 100)).toFixed(2));
-        const compPointsCost = Math.round(compMaxDiscUsd * 10);
+        const compPointsCost = Math.round(compMaxDiscUsd * 50);
         const compCashToPayUsd = Number((compPriceUsd - compMaxDiscUsd).toFixed(2));
 
         const standaloneReward = new RewardModel({
@@ -886,6 +908,10 @@ export class CustomerViewModel {
       cashToPayUsd = 0;
     }
 
+    const shippingFeeNio = isPartial ? computeShippingFee(reward.priceUsd || 0, reward.priceNio) : 0;
+    const shippingFeeUsd = shippingFeeNio > 0 ? Number((shippingFeeNio / (this.usdToNioRate || 37.0)).toFixed(2)) : 0;
+    cashToPayUsd = Number((cashToPayUsd + shippingFeeUsd).toFixed(2));
+
     // Descontar puntos únicamente si se gastaron
     if (pointsSpent > 0) {
       this.currentUser.deductPoints(pointsSpent);
@@ -903,6 +929,8 @@ export class CustomerViewModel {
       priceUsd: reward.priceUsd || 0,
       discountUsd: discountUsd,
       cashToPayUsd: cashToPayUsd,
+      deliveryMethod: isPartial ? deliveryMethod : "PICKUP",
+      shippingFeeNio: shippingFeeNio,
       expiresAt: (cashToPayUsd > 0)
         ? new Date(Date.now() + 3 * 24 * 60 * 60 * 1000).toISOString()
         : null
@@ -1027,7 +1055,7 @@ export class CustomerViewModel {
         const itemPrice = Number(returnedItem?.residualPriceUsd !== undefined ? returnedItem.residualPriceUsd : (voucher.priceUsd || 0));
         const itemMaxDiscPct = Number(returnedItem?.residualMaxDiscountPct || 10);
         const itemMaxDiscUsd = Number((itemPrice * (itemMaxDiscPct / 100)).toFixed(2));
-        const itemPointsCost = Math.round(itemMaxDiscUsd * 10);
+        const itemPointsCost = Math.round(itemMaxDiscUsd * 50);
         const newStandaloneId = "REW-STANDALONE-" + (returnedItem?.id || origin.purchasedItemId || "ITEM") + "-" + Math.random().toString(36).substring(2, 6).toUpperCase();
 
         const newReward = new RewardModel({
@@ -1076,7 +1104,7 @@ export class CustomerViewModel {
             const savingsPct = savings.savingsPct > 0 ? savings.savingsPct : 20;
             combo.priceUsd = Number((sumUsd * (1 - savingsPct / 100)).toFixed(2));
             combo.maxDiscountUsd = Number((combo.priceUsd * ((combo.maxDiscountPct || 20) / 100)).toFixed(2));
-            combo.pointsCost = Math.round(combo.maxDiscountUsd * 10);
+            combo.pointsCost = Math.round(combo.maxDiscountUsd * 50);
             combo.stock = 1;
             combo.status = "ACTIVE";
             combo.updatedAt = new Date().toISOString();
@@ -1099,7 +1127,7 @@ export class CustomerViewModel {
           priceUsd: itemPrice,
           maxDiscountPct: itemMaxDiscPct,
           maxDiscountUsd: itemMaxDiscUsd,
-          pointsCost: Math.round(itemMaxDiscUsd * 10),
+          pointsCost: Math.round(itemMaxDiscUsd * 50),
           cashToPayUsd: Number((itemPrice - itemMaxDiscUsd).toFixed(2)),
           stock: 1,
           initialStock: 1,

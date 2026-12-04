@@ -218,6 +218,11 @@ export function renderVouchersTable(vouchers) {
             <div style="font-size:0.68rem; font-family:var(--font-mono); color:#92400e; margin-top:2px;">
               ${isPaid ? '✅ Pagado en efectivo' : `💵 A cobrar: $${(v.cashToPayUsd || 0).toFixed(2)} USD`}
             </div>
+            ${v.deliveryMethod === "DELIVERY" ? `
+              <div style="font-size:0.64rem; font-family:var(--font-mono); color:#0369a1; font-weight:700; margin-top:1px;">
+                🛵 Envío Juigalpa ${Number(v.shippingFeeNio || 0) > 0 ? `(+C$ ${Number(v.shippingFeeNio)} envío incl.)` : '(Envío gratis)'}
+              </div>
+            ` : ''}
           ` : ''}
         </td>
         <td>
@@ -283,7 +288,12 @@ export function openMarkPaidModal(voucherCode) {
   if (codeEl) codeEl.textContent = voucher.voucherCode;
 
   const prodEl = document.getElementById("modal-paid-product");
-  if (prodEl) prodEl.textContent = voucher.rewardTitle || "Artículo";
+  if (prodEl) {
+    const delivNote = voucher.deliveryMethod === "DELIVERY"
+      ? ` · 🛵 Envío Juigalpa ${Number(voucher.shippingFeeNio || 0) > 0 ? `(+C$ ${Number(voucher.shippingFeeNio)})` : '(Gratis)'}`
+      : "";
+    prodEl.textContent = (voucher.rewardTitle || "Artículo") + delivNote;
+  }
 
   const clientEl = document.getElementById("modal-paid-client");
   if (clientEl) clientEl.textContent = clientName;
@@ -400,7 +410,12 @@ export function openDeliverVoucherModal(voucherCode) {
   const codeEl = document.getElementById("modal-deliver-code");
   if (codeEl) codeEl.textContent = voucher.voucherCode;
   const prodEl = document.getElementById("modal-deliver-product");
-  if (prodEl) prodEl.textContent = voucher.rewardTitle || "Artículo";
+  if (prodEl) {
+    const delivNote = voucher.deliveryMethod === "DELIVERY"
+      ? ` · 🛵 Envío Juigalpa ${Number(voucher.shippingFeeNio || 0) > 0 ? `(+C$ ${Number(voucher.shippingFeeNio)})` : '(Gratis)'}`
+      : "";
+    prodEl.textContent = (voucher.rewardTitle || "Artículo") + delivNote;
+  }
   const clientEl = document.getElementById("modal-deliver-client");
   if (clientEl) clientEl.textContent = clientName;
   const contactEl = document.getElementById("modal-deliver-contact");

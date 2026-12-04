@@ -4,6 +4,7 @@
 import { parseProductDescription, isExpiredFbUrl } from "../../models/RewardModel.js";
 import { FirestoreService } from "../../services/FirestoreService.js";
 import { validateCommunityText, hasProfanity, cleanProfanity } from "../../utils/ProfanityFilter.js";
+import { roundToCleanNio } from "../../utils/PriceNormalizer.js";
 
 let vm = null;
 let showToast = () => {};
@@ -2054,6 +2055,7 @@ export function initCustomerCatalogView(deps) {
 let selectedRewardId = null;
 let selectedPointsToApply = 0;
 let currentRedeemReward = null;
+let selectedDeliveryMethod = "PICKUP";
 
 let catalogSearchQuery = "";
 let catalogCategoryFilter = "ALL";
@@ -3008,6 +3010,11 @@ export function confirmRedeem(rewardId) {
   selectedRewardId = rewardId;
   currentRedeemReward = reward;
   selectedComboOption = "FULL_COMBO";
+  selectedDeliveryMethod = "PICKUP";
+  const pickupRadio = document.getElementById("confirm-delivery-pickup");
+  const deliveryRadio = document.getElementById("confirm-delivery-juigalpa");
+  if (pickupRadio) pickupRadio.checked = true;
+  if (deliveryRadio) deliveryRadio.checked = false;
 
   // Llenar datos de la recompensa
   const titleEl = document.getElementById("confirm-reward-title");
@@ -3273,7 +3280,7 @@ export function selectComboRedeemOption(optionId) {
       targetPrice = Number(selItem.residualPriceUsd !== undefined ? selItem.residualPriceUsd : (selItem.priceUsd || 0));
       targetMaxPct = Number(selItem.residualMaxDiscountPct || 0);
       targetMaxDiscUsd = Number((targetPrice * (targetMaxPct / 100)).toFixed(2));
-      targetMaxCapPts = Math.round(targetMaxDiscUsd * 10);
+      targetMaxCapPts = Math.round(targetMaxDiscUsd * 50);
     }
   }
 
@@ -3313,6 +3320,15 @@ export function selectComboRedeemOption(optionId) {
   updateConfirmCalculation();
 }
 
+export function onDeliveryMethodChange(method) {
+  selectedDeliveryMethod = String(method || "PICKUP").toUpperCase() === "DELIVERY" ? "DELIVERY" : "PICKUP";
+  const pickupRadio = document.getElementById("confirm-delivery-pickup");
+  const deliveryRadio = document.getElementById("confirm-delivery-juigalpa");
+  if (pickupRadio) pickupRadio.checked = (selectedDeliveryMethod === "PICKUP");
+  if (deliveryRadio) deliveryRadio.checked = (selectedDeliveryMethod === "DELIVERY");
+  updateConfirmCalculation();
+}
+
 export function updateConfirmCalculation() {
   if (!currentRedeemReward) return;
   const reward = currentRedeemReward;
@@ -3333,7 +3349,7 @@ export function updateConfirmCalculation() {
       targetPrice = Number(selItem.residualPriceUsd !== undefined ? selItem.residualPriceUsd : (selItem.priceUsd || 0));
       targetMaxPct = Number(selItem.residualMaxDiscountPct || 0);
       targetMaxDiscUsd = Number((targetPrice * (targetMaxPct / 100)).toFixed(2));
-      targetMaxCapPts = Math.round(targetMaxDiscUsd * 10);
+      targetMaxCapPts = Math.round(targetMaxDiscUsd * 50);
     }
   }
 
@@ -3441,7 +3457,71 @@ export function updateConfirmCalculation() {
       }
     }
 
-    if (typeCash) typeCash.innerHTML = formatDualPrice(cashToPayUsd);
+    if (typeCash) {
+      let productCostNio = 0;
+      if (isCombo && selectedComboOption !== "FULL_COMBO") {
+        const comboItems = typeof reward.getComboItems === "function" ? reward.getComboItems() : (reward.comboData?.items || []);
+        const selItem = comboItems.find(it => String(it.id) === String(selectedComboOption));
+        productCostNio = (selItem && selItem.residualPriceNio != null && Number(selItem.residualPriceNio) > 0)
+          ? Number(selItem.residualPriceNio)
+          : roundToCleanNio(targetPrice * USD_TO_NIO_RATE);
+      } else {
+        productCostNio = (reward.priceNio != null && Number(reward.priceNio) > 0)
+          ? Number(reward.priceNio)
+          : roundToCleanNio(targetPrice * USD_TO_NIO_RATE);
+      }
+
+      const shippingNoticeEl = document.getElementById("confirm-shipping-notice");
+      const deliverySelEl = document.getElementById("confirm-delivery-selector");
+      const pickupLabelEl = document.getElementById("delivery-opt-pickup-label");
+      const deliveryLabelEl = document.getElementById("delivery-opt-delivery-label");
+      const deliveryJuigalpaTextEl = document.getElementById("confirm-delivery-juigalpa-text");
+      const cashLabelEl = document.getElementById("confirm-cash-label");
+      const cashSublabelEl = document.getElementById("confirm-cash-sublabel");
+
+      const isEligibleForShippingFee = targetPrice > 0 && productCostNio <= 600;
+      const isDelivery = selectedDeliveryMethod === "DELIVERY";
+      const appliesShippingFee = isDelivery && isEligibleForShippingFee;
+      const shippingFeeNio = appliesShippingFee ? 30 : 0;
+
+      if (deliverySelEl) deliverySelEl.style.display = targetPrice > 0 ? "grid" : "none";
+      if (pickupLabelEl) pickupLabelEl.classList.toggle("active", !isDelivery);
+      if (deliveryLabelEl) deliveryLabelEl.classList.toggle("active", isDelivery);
+      if (deliveryJuigalpaTextEl) {
+        deliveryJuigalpaTextEl.textContent = isEligibleForShippingFee
+          ? "🛵 Envío Juigalpa (+C$ 30)"
+          : "🛵 Envío Juigalpa (Gratis)";
+      }
+      if (cashLabelEl) {
+        cashLabelEl.textContent = isDelivery
+          ? (appliesShippingFee ? "Total a pagar (con envío):" : "Total a pagar (envío gratis):")
+          : "Pagas en mostrador:";
+      }
+      if (cashSublabelEl) {
+        cashSublabelEl.textContent = isDelivery
+          ? "Contra entrega local en Juigalpa o transferencia"
+          : "En efectivo o transferencia";
+      }
+
+      if (shippingNoticeEl) {
+        shippingNoticeEl.style.display = appliesShippingFee ? "flex" : "none";
+      }
+
+      const baseCashNio = (cashToPayUsd === targetPrice && productCostNio > 0)
+        ? productCostNio
+        : Math.round(cashToPayUsd * USD_TO_NIO_RATE);
+      const totalCashNio = baseCashNio + shippingFeeNio;
+      const totalCashUsd = Number((cashToPayUsd + (shippingFeeNio / USD_TO_NIO_RATE)).toFixed(2));
+
+      if (appliesShippingFee) {
+        typeCash.innerHTML = formatDualPrice(totalCashUsd, totalCashNio);
+        typeCash.dataset.shippingFeeNio = "30";
+      } else {
+        typeCash.innerHTML = formatDualPrice(cashToPayUsd);
+        typeCash.dataset.shippingFeeNio = "0";
+      }
+      typeCash.dataset.deliveryMethod = selectedDeliveryMethod;
+    }
 
     if (typeMaxDisc) {
       const maxDiscUsd = Number(targetMaxDiscUsd) || 0;
@@ -3461,8 +3541,11 @@ export function updateConfirmCalculation() {
 
     const doRedeemBtn = document.getElementById("btn-do-redeem");
     if (doRedeemBtn) {
+      const hasShippingFee = typeCash && typeCash.dataset.shippingFeeNio === "30";
+      const displayBtnUsd = hasShippingFee ? Number((cashToPayUsd + (30 / USD_TO_NIO_RATE)).toFixed(2)) : cashToPayUsd;
+      const displayBtnNio = hasShippingFee ? (Math.round(cashToPayUsd * USD_TO_NIO_RATE) + 30) : null;
       if (isFlatPrice || deductPts === 0) {
-        doRedeemBtn.textContent = `🛒 GENERAR VALE DE COMPRA (${formatPrice(cashToPayUsd)})`;
+        doRedeemBtn.textContent = `🛒 GENERAR VALE DE COMPRA (${formatPrice(displayBtnUsd, displayBtnNio)})`;
         doRedeemBtn.style.background = "linear-gradient(135deg, #0284c7, #0369a1)";
       } else {
         doRedeemBtn.textContent = `🏷️ CANJEAR VALE DE DESCUENTO (${formattedPct}% = -${formatPrice(discountUsd)})`;
@@ -3473,6 +3556,10 @@ export function updateConfirmCalculation() {
     deductPts = reward.pointsCost || 0;
     discountUsd = reward.priceUsd || 0;
     cashToPayUsd = 0;
+    const deliverySelEl = document.getElementById("confirm-delivery-selector");
+    if (deliverySelEl) deliverySelEl.style.display = "none";
+    const shippingNoticeEl = document.getElementById("confirm-shipping-notice");
+    if (shippingNoticeEl) shippingNoticeEl.style.display = "none";
     const doRedeemBtn = document.getElementById("btn-do-redeem");
     if (doRedeemBtn) {
       doRedeemBtn.textContent = `⚡ AUTORIZAR CANJE WIRED`;
@@ -3513,7 +3600,7 @@ export function onPointsNumChange(val) {
       if (selItem) {
         const itPrice = Number(selItem.residualPriceUsd !== undefined ? selItem.residualPriceUsd : (selItem.priceUsd || 0));
         const itPct = Number(selItem.residualMaxDiscountPct || 0);
-        maxCapPts = Math.round(itPrice * (itPct / 100) * 10);
+        maxCapPts = Math.round(itPrice * (itPct / 100) * 50);
       }
     }
   }
@@ -3537,7 +3624,7 @@ export function setPointsPreset(mode) {
       if (selItem) {
         const itPrice = Number(selItem.residualPriceUsd !== undefined ? selItem.residualPriceUsd : (selItem.priceUsd || 0));
         const itPct = Number(selItem.residualMaxDiscountPct || 0);
-        maxCapPts = Math.round(itPrice * (itPct / 100) * 10);
+        maxCapPts = Math.round(itPrice * (itPct / 100) * 50);
       }
     }
   }
@@ -3561,9 +3648,12 @@ export function closeRedeemModal(options = {}) {
   selectedRewardId = null;
   currentRedeemReward = null;
   selectedComboOption = "FULL_COMBO";
+  selectedDeliveryMethod = "PICKUP";
   selectedPointsToApply = 0;
   const comboWrap = document.getElementById("confirm-combo-selector-wrap");
   if (comboWrap) comboWrap.style.display = "none";
+  const shippingNoticeEl = document.getElementById("confirm-shipping-notice");
+  if (shippingNoticeEl) shippingNoticeEl.style.display = "none";
   const comboList = document.getElementById("confirm-combo-options-list");
   if (comboList) {
     comboList.scrollTop = 0;
@@ -3599,11 +3689,11 @@ export async function executeRedeem() {
     let res;
     if (currentRedeemReward && (typeof currentRedeemReward.isCombo === "function" ? currentRedeemReward.isCombo() : (currentRedeemReward.rewardType === "COMBO"))) {
       const redeemOpts = selectedComboOption === "FULL_COMBO"
-        ? { selectionMode: "FULL_COMBO" }
-        : { selectionMode: "SINGLE_ITEM", selectedItemId: selectedComboOption };
+        ? { selectionMode: "FULL_COMBO", deliveryMethod: selectedDeliveryMethod }
+        : { selectionMode: "SINGLE_ITEM", selectedItemId: selectedComboOption, deliveryMethod: selectedDeliveryMethod };
       res = await vm.redeemReward(selectedRewardId, selectedPointsToApply, redeemOpts);
     } else {
-      res = await vm.redeemReward(selectedRewardId, selectedPointsToApply);
+      res = await vm.redeemReward(selectedRewardId, selectedPointsToApply, { deliveryMethod: selectedDeliveryMethod });
     }
     const voucher = res.voucher || res;
     const cost = res.cost !== undefined ? res.cost : (voucher ? voucher.pointsSpent : 0);

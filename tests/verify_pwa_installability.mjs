@@ -47,6 +47,10 @@ assert.ok(swContent.includes("addEventListener('install'"), "sw.js debe tener li
 assert.ok(swContent.includes("addEventListener('activate'"), "sw.js debe tener listener activate");
 assert.ok(swContent.includes("caches.open"), "sw.js debe interactuar con CacheStorage");
 assert.ok(swContent.includes("addEventListener('push'"), "sw.js debe preservar Web Push notifications");
+assert.ok(swContent.includes("./faq.html") && swContent.includes("./privacidad.html") && swContent.includes("./favicon.svg"), "sw.js debe precachear páginas internas y favicon");
+assert.ok(swContent.includes("./css/modals/confirm-redeem.css") && swContent.includes("ignoreSearch: true"), "sw.js debe precachear modales y tolerar query strings");
+JSON.parse(fs.readFileSync("firebase.json", "utf-8"));
+JSON.parse(fs.readFileSync("firestore.indexes.json", "utf-8"));
 console.log("  ✓ Service Worker adaptado para PWA y offline caching manteniendo Web Push.");
 
 // 4. Auditoría de HTML Shells (index.html y admin.html)

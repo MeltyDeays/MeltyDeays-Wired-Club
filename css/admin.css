@@ -3198,4 +3198,42 @@
     gap: 0.4rem !important;
   }
 }
+
+/* ========================================================
+   R2: RENOVACIÓN EJECUTIVA ADMIN NOC EN PC (>= 1280px)
+   ======================================================== */
+@media (min-width: 1280px) {
+  .noc-stats-grid {
+    grid-template-columns: repeat(6, minmax(0, 1fr));
+    gap: 0.9rem;
+  }
+
+  .noc-dashboard-card {
+    padding: 1.35rem 1.6rem;
+    margin-bottom: 1.75rem;
+  }
+
+  .admin-nav-tabs {
+    gap: 0.6rem;
+    padding-bottom: 0.75rem;
+  }
+
+  .admin-tab-btn {
+    padding: 0.62rem 1.15rem;
+    font-size: 0.82rem;
+  }
+
+  .admin-section {
+    padding: 1.85rem 2rem;
+  }
+}
+
+.admin-table tbody tr:nth-child(even) td {
+  background-color: #f8fafc;
+}
+
+.admin-table tbody tr:hover td {
+  background-color: #eff6ff;
+}
+
 

@@ -15,7 +15,7 @@
   <meta property="og:url" content="https://meltydeays-wired-club.vercel.app/">
   <meta property="og:title" content="The Wired Club · MeltyDeays (Portal de Fidelización)">
   <meta property="og:description" content="Acumula Wired Points por cada compra de tecnología, gadgets y gaming hardware en MeltyDeays y canjea recompensas oficiales.">
-  <meta property="og:image" content="https://meltydeays-wired-club.vercel.app/assets/icons/icon-512x512.png">
+  <meta property="og:image" content="https://meltydeays-wired-club.vercel.app/assets/icons/icon-512.png">
   <meta property="og:site_name" content="The Wired Club · MeltyDeays">
   <meta property="og:locale" content="es_NI">
 
@@ -23,7 +23,7 @@
   <meta name="twitter:card" content="summary_large_image">
   <meta name="twitter:title" content="The Wired Club · MeltyDeays (Portal de Fidelización)">
   <meta name="twitter:description" content="Acumula Wired Points por cada compra de tecnología, gadgets y gaming hardware en MeltyDeays y canjea recompensas oficiales.">
-  <meta name="twitter:image" content="https://meltydeays-wired-club.vercel.app/assets/icons/icon-512x512.png">
+  <meta name="twitter:image" content="https://meltydeays-wired-club.vercel.app/assets/icons/icon-512.png">
 
   <!-- Datos Estructurados Schema.org (JSON-LD) -->
   <script type="application/ld+json">
@@ -43,8 +43,8 @@
         "@id": "https://meltydeays-wired-club.vercel.app/#organization",
         "name": "MeltyDeays",
         "url": "https://meltydeays-wired-club.vercel.app/",
-        "logo": "https://meltydeays-wired-club.vercel.app/assets/icons/icon-512x512.png",
-        "image": "https://meltydeays-wired-club.vercel.app/assets/icons/icon-512x512.png",
+        "logo": "https://meltydeays-wired-club.vercel.app/assets/icons/icon-512.png",
+        "image": "https://meltydeays-wired-club.vercel.app/assets/icons/icon-512.png",
         "telephone": "+505-5843-8412",
         "priceRange": "$$",
         "address": {
@@ -94,7 +94,7 @@
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
   <meta name="application-name" content="Wired Club">
-  <link rel="stylesheet" href="./styles.css?v=2.9.53">
+  <link rel="stylesheet" href="./styles.css?v=2.9.99">
   
   <!-- Auto-registro PWA Service Worker -->
   <script>
@@ -199,6 +199,15 @@
         + Reclamar Factura
       </button>
 
+      <!-- Campanita Móvil de Notificaciones -->
+      <button type="button" class="btn-mobile-notif-bell" id="btn-mobile-notif-bell" onclick="openMobileNotifications()" title="Notificaciones del Club" aria-label="Abrir notificaciones">
+        <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">
+          <path d="M18 8a6 6 0 0 0-12 0c0 7-3 9-3 9h18s-3-2-3-9"></path>
+          <path d="M13.73 21a2 2 0 0 1-3.46 0"></path>
+        </svg>
+        <span class="drawer-notif-badge-indicator" id="mobile-bell-notif-badge" style="display:none;">0</span>
+      </button>
+
       <!-- Botón Hamburguesa Móvil -->
       <button type="button" class="btn-mobile-hamburger" id="btn-mobile-menu-toggle" onclick="openMobileProfileDrawer()" title="Abrir Menú de Socio y Ajustes">
         <span class="hamburger-box">
@@ -214,12 +223,6 @@
   <!-- CONTENEDOR PRINCIPAL CLIENTE -->
   <main class="main-container">
 
-    <!-- ENCABEZADO PRINCIPAL SEMÁNTICO SEO & ACCESIBILIDAD -->
-    <header class="portal-hero-header">
-      <h1 class="portal-hero-title">The Wired Club · MeltyDeays (Portal de Fidelización)</h1>
-      <p class="portal-hero-subtitle">Bienvenido a <strong>The Wired Club</strong>, el <strong>portal de fidelización</strong> oficial de <strong>MeltyDeays</strong> en Juigalpa, Nicaragua. Acumula Wired Points por cada compra de tecnología, gadgets y gaming hardware y canjea recompensas y descuentos exclusivos.</p>
-    </header>
-    
     <!-- BANNER DE RECLAMO POR ESCANEO DE FACTURA -->
     <div id="claim-banner" class="claim-banner" style="display: none; position: relative;">
       <button type="button" class="claim-banner-close" onclick="dismissClaimBanner()" aria-label="Cerrar notificación" style="position: absolute; top: 8px; right: 12px; background: none; border: none; font-size: 1.4rem; line-height: 1; cursor: pointer; color: var(--accent); font-weight: 900; z-index: 5;" title="Cerrar notificación">&times;</button>
@@ -232,53 +235,68 @@
       </div>
     </div>
 
-    <!-- PASE DE SOCIO ESTILO TARJETA COLECCIONABLE REVERSO FACTURA -->
-    <div class="cyberpass-wrapper">
-      <div class="lain-card">
-        <div class="tech-corner top-left">+</div>
-        <div class="tech-corner top-right">+</div>
-        <div class="tech-corner bottom-left">+</div>
-        <div class="tech-corner bottom-right">+</div>
-
-        <div class="lain-header">
-          <div>
-            <span class="badge-navi">MELTYDEAYS · CLUB</span>
-            <span class="badge-layer" id="client-tier-badge">NAVI_GUEST</span>
-          </div>
-          <div class="lain-os-tag">COPLAND OS 21.0 // REWARD NODE</div>
+    <!-- CABECERA SUPERIOR EQUILIBRADA (HERO + CYBERPASS EN 2 COLUMNAS EN PC) -->
+    <div class="portal-top-grid">
+      <!-- ENCABEZADO PRINCIPAL SEMÁNTICO SEO & ACCESIBILIDAD -->
+      <header class="portal-hero-header">
+        <span class="hero-kicker-pill">JUIGALPA · THE WIRED CLUB</span>
+        <h1 class="portal-hero-title">The Wired Club · MeltyDeays (Portal de Fidelización)</h1>
+        <p class="portal-hero-subtitle">Bienvenido a <strong>The Wired Club</strong>, el <strong>portal de fidelización</strong> oficial de <strong>MeltyDeays</strong> en Juigalpa, Nicaragua. Acumula Wired Points por cada compra de tecnología, gadgets y gaming hardware y canjea recompensas y descuentos exclusivos.</p>
+        <div class="hero-quick-meta">
+          <span class="hero-meta-chip">🪙 50 WP = $1.00 USD</span>
+          <span class="hero-meta-chip">🛵 Envío gratis &gt; C$ 600</span>
+          <span class="hero-meta-chip">🏪 Retiro en mostrador sin costo</span>
         </div>
+      </header>
 
-        <div class="lain-content-row">
-          <div class="lain-points-col">
-            <div class="lain-points-label">WIRED POINTS ACUMULADOS</div>
-            <div class="lain-points-value">
-              <span id="client-balance-val">0</span>
-              <span class="lain-points-unit">WP</span>
+      <!-- PASE DE SOCIO ESTILO TARJETA COLECCIONABLE REVERSO FACTURA -->
+      <div class="cyberpass-wrapper">
+        <div class="lain-card">
+          <div class="tech-corner top-left">+</div>
+          <div class="tech-corner top-right">+</div>
+          <div class="tech-corner bottom-left">+</div>
+          <div class="tech-corner bottom-right">+</div>
+
+          <div class="lain-header">
+            <div>
+              <span class="badge-navi">MELTYDEAYS · CLUB</span>
+              <span class="badge-layer" id="client-tier-badge">NAVI_GUEST</span>
             </div>
-            <div class="lain-exchange-rate">
-              <span class="pulse-dot"></span>
-              <span>50 WP = $1.00 USD EN RECOMPENSAS</span>
-              <span class="lain-rate-divider">·</span>
-              <span style="color:#047857; font-weight:800;">VALOR APROX: <span id="client-usd-equiv" class="fw-heavy">$0.00 USD</span></span>
+            <div class="lain-os-tag">COPLAND OS 21.0 // REWARD NODE</div>
+          </div>
+
+          <div class="lain-content-row">
+            <div class="lain-points-col">
+              <div class="lain-points-label">WIRED POINTS ACUMULADOS</div>
+              <div class="lain-points-value">
+                <span id="client-balance-val">0</span>
+                <span class="lain-points-unit">WP</span>
+              </div>
+              <div class="lain-exchange-rate">
+                <span class="pulse-dot"></span>
+                <span>50 WP = $1.00 USD EN RECOMPENSAS</span>
+                <span class="lain-rate-divider">·</span>
+                <span style="color:#047857; font-weight:800;">VALOR APROX: <span id="client-usd-equiv" class="fw-heavy">$0.00 USD</span></span>
+              </div>
+            </div>
+
+            <div class="lain-qr-col">
+              <div class="lain-qr-canvas-box" id="member-qr-canvas"></div>
+              <div class="lain-qr-caption">ESCANEAR EN CAJA</div>
             </div>
           </div>
 
-          <div class="lain-qr-col">
-            <div class="lain-qr-canvas-box" id="member-qr-canvas"></div>
-            <div class="lain-qr-caption">ESCANEAR EN CAJA</div>
+          <div class="lain-footer-row">
+            <div class="lain-client-info">
+              <span id="client-display-name" class="fw-bold">Socio Invitado</span> · <span id="client-phone-display">Inicia sesión con tu WhatsApp</span>
+            </div>
+            <div class="lain-serial-code" id="pass-member-id" onclick="copyMemberCode()" style="cursor: pointer; user-select: all;" title="Haz clic para copiar tu código de socio">● MC-INVITADO 📋</div>
           </div>
-        </div>
-
-        <div class="lain-footer-row">
-          <div class="lain-client-info">
-            <span id="client-display-name" class="fw-bold">Socio Invitado</span> · <span id="client-phone-display">Inicia sesión con tu WhatsApp</span>
-          </div>
-          <div class="lain-serial-code" id="pass-member-id" onclick="copyMemberCode()" style="cursor: pointer; user-select: all;" title="Haz clic para copiar tu código de socio">● MC-INVITADO 📋</div>
         </div>
       </div>
     </div>
 
-    <!-- BOTONES DE PESTAÑAS (CATÁLOGO / VALES / HISTORIAL) -->
+    <!-- BOTONES DE PESTAÑAS (CATÁLOGO / VALES / HISTORIAL / PERFIL) -->
     <div class="tab-controls-wrapper">
       <div class="tab-controls">
         <button id="tab-btn-catalog" class="tab-btn active" onclick="switchTab('catalog')">
@@ -289,6 +307,9 @@
         </button>
         <button id="tab-btn-ledger" class="tab-btn" onclick="switchTab('ledger')">
           📊 Historial de Puntos
+        </button>
+        <button id="tab-btn-profile" class="tab-btn" onclick="switchTab('profile')">
+          👤 Mi Perfil
         </button>
       </div>
     </div>
@@ -336,6 +357,12 @@
     <section id="tab-content-ledger" style="display: none;" aria-labelledby="heading-ledger-section">
       <h2 id="heading-ledger-section" class="sr-only">Historial y Movimientos de Wired Points</h2>
       <div id="ledger-container"></div>
+    </section>
+
+    <!-- PESTAÑA 4: APARTADO INDEPENDIENTE DE PERFIL Y SEGURIDAD -->
+    <section id="tab-content-profile" style="display: none;" aria-labelledby="heading-profile-section">
+      <h2 id="heading-profile-section" class="sr-only">Mi Perfil de Socio, Avatar y Seguridad</h2>
+      <div id="profile-page-body"></div>
     </section>
 
   </main>
@@ -586,10 +613,26 @@
                 </div>
               </div>
 
+              <div id="confirm-delivery-selector" class="confirm-delivery-selector" role="radiogroup" aria-label="Modalidad de entrega">
+                <label class="delivery-opt-pill active" id="delivery-opt-pickup-label">
+                  <input type="radio" name="confirm-delivery-method" id="confirm-delivery-pickup" value="PICKUP" checked onchange="onDeliveryMethodChange(this.value)" aria-label="Retiro en mostrador sin costo">
+                  <span>🏪 Mostrador (C$ 0)</span>
+                </label>
+                <label class="delivery-opt-pill" id="delivery-opt-delivery-label">
+                  <input type="radio" name="confirm-delivery-method" id="confirm-delivery-juigalpa" value="DELIVERY" onchange="onDeliveryMethodChange(this.value)" aria-label="Envío local en Juigalpa">
+                  <span id="confirm-delivery-juigalpa-text">🛵 Envío Juigalpa</span>
+                </label>
+              </div>
+
+              <div id="confirm-shipping-notice" class="confirm-shipping-notice" style="display: none;">
+                <span class="shipping-notice-pill">+ C$ 30 EXTRAS DE ENVÍO</span>
+                <span class="shipping-notice-text">Envío local en Juigalpa para productos ≤ C$ 600</span>
+              </div>
+
               <div class="confirm-callout-row receipt-total-row">
                 <div class="receipt-total-label-wrap">
-                  <span class="receipt-total-title">Pagas en mostrador:</span>
-                  <span class="receipt-total-sub">En efectivo o transferencia</span>
+                  <span class="receipt-total-title" id="confirm-cash-label">Pagas en mostrador:</span>
+                  <span class="receipt-total-sub" id="confirm-cash-sublabel">En efectivo o transferencia</span>
                 </div>
                 <span id="confirm-type-cash" class="confirm-callout-val receipt-cash-total" style="font-weight: 900;">$0.00 USD</span>
               </div>
@@ -1050,6 +1093,6 @@
   <div id="toast-container" class="toast-container"></div>
 
   <!-- CONTROLADOR MVVM -->
-  <script type="module" src="./js/app.js?v=2.9.54"></script>
+  <script type="module" src="./js/app.js?v=2.9.99"></script>
 </body>
 </html>

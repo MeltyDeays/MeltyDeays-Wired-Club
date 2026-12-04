@@ -38,8 +38,8 @@ console.log('✅ 3. extensions/marketplace-sync/popup.js verificado.');
 // 4. Verificar cache busters en admin.html e index.html
 const adminHtml = fs.readFileSync(path.join(root, 'admin.html'), 'utf8');
 const indexHtml = fs.readFileSync(path.join(root, 'index.html'), 'utf8');
-assert(adminHtml.includes('v=2.9.41'), 'admin.html debe tener cache buster v=2.9.41');
-assert(indexHtml.includes('v=2.9.41'), 'index.html debe tener cache buster v=2.9.41');
+assert(/v=2\.9\.\d+/.test(adminHtml), 'admin.html debe tener cache buster v=2.9.x');
+assert(/v=2\.9\.\d+/.test(indexHtml), 'index.html debe tener cache buster v=2.9.x');
 console.log('✅ 4. Cache-busters v=2.9.41 verificados.');
 
 console.log('\n🎉 TODAS LAS VERIFICACIONES DEL MOTOR DE AUTO-COMPARTIR EN GRUPOS PASARON (4/4).');

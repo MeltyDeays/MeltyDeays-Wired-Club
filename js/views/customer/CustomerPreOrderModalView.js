@@ -16,6 +16,7 @@
  */
 
 import { NicaraguanCedulaValidator } from "../../utils/NicaraguanCedulaValidator.js";
+import { getStorageKey } from "../../config/env.js";
 
 let deps = {
   vm: null,
@@ -530,7 +531,7 @@ export async function submitPreOrderReservation() {
 
       // Persistir voucher en almacenamiento local espejo
       try {
-        const dbKey = "wired_club_mvvm_db_v2";
+        const dbKey = getStorageKey("wired_club_mvvm_db_v2");
         if (typeof localStorage !== "undefined") {
           const db = JSON.parse(localStorage.getItem(dbKey) || "{}");
           if (!db.vouchers) db.vouchers = {};

@@ -3,7 +3,7 @@
 const FB_PROFILE_ID = "100071051942718";
 const FB_PROFILE_URL = `https://www.facebook.com/marketplace/profile/${FB_PROFILE_ID}/`;
 const FIRESTORE_PROJECT_ID = "lain-wired-club";
-const FIRESTORE_API_KEY = "AIzaSyCzoNf4_dMiwcb_H9Ob_kQ-bvRCn97Pyig";
+const FIRESTORE_API_KEY = process.env.FIREBASE_API_KEY || process.env.FIRESTORE_API_KEY || "AIzaSyCzoNf4_dMiwcb_H9Ob_kQ-bvRCn97Pyig";
 const BASE_FIRESTORE_URL = `https://firestore.googleapis.com/v1/projects/${FIRESTORE_PROJECT_ID}/databases/(default)/documents`;
 
 const EXCHANGE_RATE_NIO = 37.0;
@@ -89,9 +89,8 @@ function parseMarketplacePrice(text) {
  * - Moneda explícita: Si 'currency' es "USD" o contiene "$" (sin "C$").
  * - Inferencia por categoría técnica: Laptops, GPUs RTX, Intel Core Ultra y hardware de alto valor
  *   con montos >= 250 se reconocen automáticamente en DÓLARES (USD), no en córdobas.
- * - Periféricos estándar:
- *   [0, 200] => USD
- *   >= 201 => Córdobas (NIO)
+ * - Periféricos estándar y artículos sin moneda USD explícita:
+ *   Se procesan por defecto en Córdobas (NIO) y se convierten a USD (tasa 37.0).
  */
 function normalizePriceByThreshold(rawValue, currency = "", title = "", description = "") {
   let val = 0;
@@ -279,7 +278,7 @@ function parseFirestoreValue(valObj) {
 }
 
 // Obtener productos actuales de Firestore
-async function fetchCurrentWebProducts(collectionName = "rewards") {
+async function fetchCurrentWebProducts(collectionName = "rewards_catalog") {
   const url = `${BASE_FIRESTORE_URL}/${collectionName}?key=${FIRESTORE_API_KEY}&pageSize=100`;
   try {
     const res = await fetch(url);
@@ -441,7 +440,7 @@ Responde ÚNICAMENTE en JSON con la estructura:
           "Authorization": `Bearer ${groqKey}`
         },
       body: JSON.stringify({
-        model: "openai/gpt-oss-120b",
+        model: "llama-3.3-70b-versatile",
         temperature: 0.1,
         response_format: { type: "json_object" },
         messages: [{ role: "user", content: prompt }]
@@ -503,7 +502,7 @@ REGLAS ESTRICTAS DE LIMPIEZA:
           "Authorization": `Bearer ${groqKey}`
         },
         body: JSON.stringify({
-          model: "openai/gpt-oss-120b",
+          model: "llama-3.3-70b-versatile",
           temperature: 0.2,
           messages: [
             { role: "system", content: systemPrompt },
@@ -532,7 +531,7 @@ REGLAS ESTRICTAS DE LIMPIEZA:
 }
 
 // Crear producto nuevo en Firestore cuando se detecta subida desde celular
-async function createNewProductInFirestore(fbListing, collectionName = "rewards") {
+async function createNewProductInFirestore(fbListing, collectionName = "rewards_catalog") {
   const norm = normalizePriceByThreshold(fbListing.rawPrice || fbListing.priceUsd, fbListing.currency, fbListing.title, fbListing.description);
   const priceUsd = norm.priceUsd;
   const priceNio = norm.priceNio;
@@ -741,11 +740,36 @@ module.exports = async function handler(req, res) {
     return res.status(200).end();
   }
 
+  // Protección opcional por secreto para Cron (GET) y orígenes externos (POST),
+  // manteniendo compatibilidad con AdminInvoiceBatchView.js y extensions/marketplace-sync.
+  const authHeader = String(req.headers?.authorization || "");
+  if (req.method === "GET" && process.env.CRON_SECRET) {
+    if (authHeader !== `Bearer ${process.env.CRON_SECRET}`) {
+      return res.status(401).json({ success: false, error: "Unauthorized cron trigger" });
+    }
+  }
+  if (req.method === "POST" && process.env.SYNC_SECRET) {
+    const origin = String(req.headers?.origin || "");
+    const isTrustedClient =
+      origin.startsWith("https://meltydeays-wired-club.vercel.app") ||
+      origin.startsWith("http://localhost") ||
+      origin.startsWith("http://127.0.0.1") ||
+      origin.startsWith("chrome-extension://");
+    if (!isTrustedClient && authHeader !== `Bearer ${process.env.SYNC_SECRET}`) {
+      return res.status(401).json({ success: false, error: "Unauthorized sync request" });
+    }
+  }
+
   const startTime = Date.now();
   console.log(`[Vercel Sync] Iniciando ciclo de sincronización para perfil ${FB_PROFILE_ID}...`);
 
   try {
-    const collection = req.query.collection || "rewards_catalog";
+    const rawCollection = String(req.query?.collection || "rewards_catalog").trim();
+    const ALLOWED_COLLECTIONS = new Set(["rewards_catalog", "dev_rewards_catalog"]);
+    if (!ALLOWED_COLLECTIONS.has(rawCollection)) {
+      return res.status(400).json({ success: false, error: "Colección no permitida" });
+    }
+    const collection = rawCollection;
     const webProducts = await fetchCurrentWebProducts(collection);
     
     // Si la petición trae listings en el body (push directo de webhook o extensión), usarlos; sino scrape

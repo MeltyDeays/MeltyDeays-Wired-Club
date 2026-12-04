@@ -2,25 +2,93 @@
 console.log("✦ Haibane Marketplace Sync activo en la pestaña.");
 
 function isExtensionValid() {
-  return typeof chrome !== "undefined" && Boolean(chrome.runtime && chrome.runtime.id);
+  try {
+    return typeof chrome !== "undefined" && chrome !== null && Boolean(chrome.runtime && chrome.runtime.id);
+  } catch {
+    return false;
+  }
 }
 
 function safeSendMessage(message, callback) {
-  if (!isExtensionValid()) return;
   try {
+    if (!isExtensionValid()) {
+      if (typeof callback === "function") {
+        callback({ success: false, error: "Contexto de extensión no disponible" });
+      }
+      return;
+    }
     chrome.runtime.sendMessage(message, (response) => {
-      const err = chrome.runtime.lastError;
-      if (err) return;
-      if (typeof callback === "function") callback(response);
+      const err = chrome.runtime?.lastError;
+      if (err) {
+        console.warn("[Haibane Sync] safeSendMessage lastError:", err.message);
+        if (typeof callback === "function") {
+          callback({ success: false, error: err.message || "Fallo de conexión" });
+        }
+        return;
+      }
+      if (typeof callback === "function") {
+        callback(response !== undefined ? response : { success: false, error: "Respuesta vacía del Service Worker" });
+      }
     });
   } catch (e) {
-    // Contexto de extensión invalidado por recarga
+    console.warn("[Haibane Sync] safeSendMessage excepción:", e?.message);
+    if (typeof callback === "function") {
+      callback({ success: false, error: e?.message || "Excepción de conexión" });
+    }
   }
+}
+
+/**
+ * Envía un mensaje con temporizador de seguridad de 5000ms mediante Promise.race
+ * garantizando que ninguna llamada de red colgada bloquee el bucle de sincronización.
+ */
+function safeSendMessageWithTimeout(message, timeoutMs = 5000) {
+  let timerId;
+  const messagePromise = new Promise((resolve) => {
+    safeSendMessage(message, resolve);
+  });
+  const timeoutPromise = new Promise((resolve) => {
+    timerId = setTimeout(() => {
+      console.warn(`[Haibane Sync] Timeout de seguridad (${timeoutMs}ms) excedido para acción:`, message?.action);
+      resolve({ success: false, error: `Timeout de conexión (${timeoutMs}ms)` });
+    }, timeoutMs);
+  });
+
+  return Promise.race([messagePromise, timeoutPromise]).finally(() => {
+    clearTimeout(timerId);
+  });
 }
 
 let cachedWebProducts = [];
 let activeSyncEnv = "PROD";
 let activeSyncCollection = "rewards_catalog";
+let extensionPowerEnabled = false;
+let urlWatcherInterval = null;
+let activeWidgetResizeHandler = null;
+
+function teardownHaibaneUIAndTimers() {
+  if (activeGroupSharingObserver) {
+    activeGroupSharingObserver.disconnect();
+    activeGroupSharingObserver = null;
+  }
+  if (urlWatcherInterval) {
+    clearInterval(urlWatcherInterval);
+    urlWatcherInterval = null;
+  }
+  if (activeWidgetResizeHandler && typeof window !== "undefined") {
+    window.removeEventListener("resize", activeWidgetResizeHandler);
+    activeWidgetResizeHandler = null;
+  }
+  [
+    "haibane-sync-widget",
+    "haibane-sync-pill",
+    "haibane-floating-toast",
+    "haibane-publish-hud",
+    "haibane-group-sharer-banner"
+  ].forEach((id) => {
+    document.getElementById(id)?.remove();
+  });
+}
 
 // Helper para React Controlled Inputs
 function setNativeInputValue(element, value) {
@@ -56,12 +124,58 @@ function normalizeTitle(str) {
 const STOPWORDS = new Set([
   "para", "con", "del", "las", "los", "una", "uno", "por", "que", "nuevo", "nueva",
   "caja", "en", "de", "el", "la", "y", "o", "un", "edicion", "edition", "original",
-  "oficial", "garantia", "retirar", "tienda", "gaming", "gamer", "bestia"
+  "oficial", "garantia", "retirar", "tienda", "gaming", "gamer", "bestia",
+  "sellado", "sellada", "envio", "envios", "gratis", "entrega", "inmediata",
+  "juigalpa", "chontales", "managua", "oferta", "super", "ganga", "promo",
+  "promocion", "calidad", "remate", "barato", "precio", "disponible", "stock",
+  "agotado", "agotada", "temporalmente", "inalambrico", "inalambricos", "inalambrica", "inalambricas",
+  "bluetooth", "portatil", "portatiles"
+]);
+
+const NON_MODEL_PREFIXES = new Set([
+  "lote", "combo", "pack", "set", "caja", "top", "paso", "opcion",
+  "parte", "item", "articulo", "numero", "no", "nro", "dia", "dias",
+  "mes", "meses", "ano", "anos", "hora", "horas", "cuota", "cuotas",
+  "par", "pares", "pieza", "piezas"
 ]);
 
 function getDistinctiveTokens(title) {
   const norm = normalizeTitle(title);
-  return norm.split(/\s+/).filter(w => w.length >= 2 && !STOPWORDS.has(w));
+  return norm.split(/\s+/).filter(w => (w.length >= 2 || /\d/.test(w)) && !STOPWORDS.has(w));
+}
+
+function extractModelCodes(tokens) {
+  const models = [];
+  if (!Array.isArray(tokens)) return models;
+
+  // 1. Modelos adheridos e invertidos en tokens individuales (ej: x5, k552, t14, 1000xm4, wh1000xm4, s23)
+  for (const t of tokens) {
+    const m = t.match(/^([a-z0-9]*[a-z]+)(\d+)$/);
+    if (m) {
+      const prefix = m[1];
+      const num = m[2];
+      if (!NON_MODEL_PREFIXES.has(prefix) && prefix.length <= 12) {
+        models.push({ full: t, prefix, num });
+      }
+    }
+  }
+
+  // 2. Modelos separados por espacio: palabra/letra seguida de número puro (ej: 'flip' + '5', 'iphone' + '15', 's' + '23')
+  for (let i = 0; i < tokens.length - 1; i++) {
+    const cur = tokens[i];
+    const next = tokens[i + 1];
+    if (/^[a-z0-9]*[a-z]+$/.test(cur) && /^\d+$/.test(next)) {
+      if (!NON_MODEL_PREFIXES.has(cur) && cur.length <= 12) {
+        models.push({
+          full: cur + next,
+          prefix: cur,
+          num: next
+        });
+      }
+    }
+  }
+
+  return models;
 }
 
 /**
@@ -72,28 +186,64 @@ function computeProductMatchScore(titleA, titleB) {
   const normB = normalizeTitle(titleB);
   if (!normA || !normB) return 0;
   if (normA === normB) return 1.0;
-  if (normA.includes(normB) || normB.includes(normA)) return 0.95;
 
   const tokensA = getDistinctiveTokens(titleA);
   const tokensB = getDistinctiveTokens(titleB);
   if (tokensA.length === 0 || tokensB.length === 0) return 0;
 
+  const modelsA = extractModelCodes(tokensA);
+  const modelsB = extractModelCodes(tokensB);
+  for (const mA of modelsA) {
+    for (const mB of modelsB) {
+      if (mA.prefix === mB.prefix && mA.num !== mB.num) {
+        return 0; // Conflicto de modelo estricto (ej: X5 vs X6, Flip 5 vs Flip 6, XM4 vs XM5)
+      }
+    }
+  }
+
+  const setA = new Set(tokensA);
   const setB = new Set(tokensB);
+
+  // Conflicto explícito de variantes de color (ej: Rojos vs Negros)
+  const COLOR_WORDS = new Set(["negro", "negra", "negros", "negras", "blanco", "blanca", "blancos", "blancas", "rojo", "roja", "rojos", "rojas", "azul", "azules", "verde", "verdes", "rosa", "rosado", "morado", "gris", "plateado", "dorado", "amarillo"]);
+  const colorsA = tokensA.filter(t => COLOR_WORDS.has(t));
+  const colorsB = tokensB.filter(t => COLOR_WORDS.has(t));
+  if (colorsA.length > 0 && colorsB.length > 0) {
+    const setBColors = new Set(colorsB);
+    if (!colorsA.some(c => setBColors.has(c))) {
+      return 0; // Conflicto de variante de color estricto
+    }
+  }
+
+  // Conflicto de tipo Combo vs Accesorio individual
+  const isComboA = setA.has("combo");
+  const isComboB = setB.has("combo");
+  if (isComboA !== isComboB) {
+    return 0; // Un combo no se fusiona con un componente individual
+  }
+
   let common = 0;
-  for (const t of tokensA) {
+  for (const t of setA) {
     if (setB.has(t)) common++;
   }
 
-  const minLen = Math.min(tokensA.length, tokensB.length);
-  const overlap = minLen > 0 ? (common / minLen) : 0;
-  const unionLen = new Set([...tokensA, ...tokensB]).size;
+  const minTokens = Math.min(setA.size, setB.size);
+  const maxTokens = Math.max(setA.size, setB.size);
+  const unionLen = new Set([...setA, ...setB]).size;
+
+  let overlap = 0;
+  if (minTokens >= 2) {
+    overlap = common / minTokens;
+  } else if (minTokens === 1 && maxTokens === 1 && common === 1) {
+    overlap = 1.0;
+  }
+
   const jaccard = unionLen > 0 ? (common / unionLen) : 0;
 
-  const strongTokensA = tokensA.filter(t => /\d/.test(t) || t.length >= 5);
-  const strongCommon = strongTokensA.filter(t => setB.has(t)).length;
-  const hasStrongMatch = strongCommon >= 2 || (strongTokensA.length > 0 && strongCommon === strongTokensA.length);
+  const sharedModel = modelsA.some(mA => modelsB.some(mB => mA.full === mB.full));
+  const modelBoost = sharedModel && common >= 2 ? 0.92 : 0;
 
-  return Math.max(overlap, jaccard, hasStrongMatch ? 0.85 : 0);
+  return Math.max(overlap, jaccard, modelBoost);
 }
 
 function computeTitleSimilarity(strA, strB) {
@@ -160,28 +310,39 @@ function parsePriceFromText(text) {
  * Consulta la lista de productos del catálogo web desde Firestore
  */
 function loadCatalogProducts(callback) {
-  safeSendMessage({ action: "GET_CATALOG_PRODUCTS" }, (response) => {
-    if (response && response.success) {
-      cachedWebProducts = response.products || [];
-      activeSyncEnv = response.env || "PROD";
-      activeSyncCollection = response.collection || "rewards_catalog";
-      const info = document.getElementById("haibane-sync-info");
-      const badge = document.getElementById("haibane-env-badge");
-      if (badge) {
-        const isProd = activeSyncEnv === "PROD";
-        badge.textContent = isProd ? "PROD" : "SANDBOX";
-        badge.style.background = isProd ? "rgba(16,185,129,0.2)" : "rgba(245,158,11,0.2)";
-        badge.style.color = isProd ? "#34d399" : "#fbbf24";
-        badge.style.borderColor = isProd ? "#059669" : "#d97706";
-        badge.title = `Conectado a Firestore: ${activeSyncCollection}`;
+  return new Promise((resolve) => {
+    let settled = false;
+    const finish = (prods) => {
+      if (settled) return;
+      settled = true;
+      resolve(prods);
+    };
+    const timer = setTimeout(() => finish(cachedWebProducts), 6000);
+    safeSendMessage({ action: "GET_CATALOG_PRODUCTS" }, (response) => {
+      clearTimeout(timer);
+      if (response && response.success) {
+        cachedWebProducts = response.products || [];
+        activeSyncEnv = response.env || "PROD";
+        activeSyncCollection = response.collection || "rewards_catalog";
+        const info = document.getElementById("haibane-sync-info");
+        const badge = document.getElementById("haibane-env-badge");
+        if (badge) {
+          const isProd = activeSyncEnv === "PROD";
+          badge.textContent = isProd ? "PROD" : "SANDBOX";
+          badge.style.background = isProd ? "rgba(16,185,129,0.2)" : "rgba(245,158,11,0.2)";
+          badge.style.color = isProd ? "#34d399" : "#fbbf24";
+          badge.style.borderColor = isProd ? "#059669" : "#d97706";
+          badge.title = `Conectado a Firestore: ${activeSyncCollection}`;
+        }
+        if (info) {
+          const linkedCount = cachedWebProducts.filter(p => p.facebookListingId).length;
+          info.textContent = `[${activeSyncEnv}] ${cachedWebProducts.length} prod. web (${linkedCount} gemelos).`;
+        }
+        console.log(`✦ [Haibane ${activeSyncEnv}] ${cachedWebProducts.length} productos sincronizados desde ${activeSyncCollection}.`);
+        if (typeof callback === "function") callback(cachedWebProducts);
       }
-      if (info) {
-        const linkedCount = cachedWebProducts.filter(p => p.facebookListingId).length;
-        info.textContent = `[${activeSyncEnv}] ${cachedWebProducts.length} prod. web (${linkedCount} gemelos).`;
-      }
-      console.log(`✦ [Haibane ${activeSyncEnv}] ${cachedWebProducts.length} productos sincronizados desde ${activeSyncCollection}.`);
-      if (typeof callback === "function") callback(cachedWebProducts);
-    }
+      finish(cachedWebProducts);
+    });
   });
 }
 
@@ -241,7 +402,23 @@ function isNoiseLine(line) {
     l.includes("vendedores") ||
     l.includes("mantén") ||
     l.includes("manten") ||
-    l.includes("buscar en")
+    l.includes("buscar en") ||
+    l.includes("no se publicó") ||
+    l.includes("no se publico") ||
+    l.includes("parece un duplicado") ||
+    l.includes("elimínala y vuelve") ||
+    l.includes("eliminala y vuelve") ||
+    l.includes("requieren atención") ||
+    l.includes("requieren atencion") ||
+    l.includes("requiere atención") ||
+    l.includes("requiere atencion") ||
+    l.includes("necesita atención") ||
+    l.includes("necesita atencion") ||
+    l.includes("publicación rechazada") ||
+    l.includes("publicacion rechazada") ||
+    l.includes("delete and try again") ||
+    l.includes("looks like a duplicate") ||
+    l.includes("wasn't published")
   );
 }
 
@@ -254,10 +431,14 @@ function isListingAvailable(textContent, lines) {
     return false;
   }
 
-  // 2. Si alguna línea de estado indica vendido o agotado
+  // 2. Si alguna línea o segmento de estado indica vendido, agotado o pendiente
+  const statusRe = /^(vendid[oa]|agotad[oa]|pendiente|borrador|caducad[oa]|sold|out of stock|pending|draft|expired|marcado como vendid[oa]|marcado como agotad[oa]|marcado como pendiente|marked as sold|marked as out of stock|marked as pending)$/i;
   for (const line of lines) {
     const l = line.toLowerCase().trim();
-    if (/^(vendido|agotado|sold|out of stock)(\s*·|\s*$)/i.test(l)) {
+    if (/^(vendid[oa]|agotad[oa]|pendiente|borrador|caducad[oa]|sold|out of stock|pending|draft|expired|marcado como vendid[oa]|marcado como agotad[oa]|marcado como pendiente|marked as sold|marked as out of stock|marked as pending)(\s*·|\s*$)/i.test(l)) {
+      return false;
+    }
+    if (l.includes("·") && l.split("·").some(seg => statusRe.test(seg.trim()))) {
       return false;
     }
     if (l === "vendido fuera de facebook" || l === "vendido en facebook") {
@@ -265,17 +446,21 @@ function isListingAvailable(textContent, lines) {
     }
   }
 
-  // 3. Confirmar que tenga indicador de disponible/activo o que tenga botón para marcarlo como vendido/agotado
+  // 3. Confirmar que tenga indicador de disponible/activo o que tenga botón para marcarlo como vendido/agotado o esté en revisión
   const hasAvailableIndicator = lines.some(line => {
     const l = line.toLowerCase().trim();
     return /^(disponible|activo|en stock|in stock|active|available)(\s*·|\s*$)/i.test(l) ||
            l.includes("marcar como agotado") ||
            l.includes("marcar como vendido") ||
            l.includes("mark as sold") ||
-           l.includes("mark as out of stock");
+           l.includes("mark as out of stock") ||
+           l.includes("revisando") ||
+           l.includes("en revisión") ||
+           l.includes("en revision") ||
+           l.includes("under review");
   });
 
-  return hasAvailableIndicator;
+  return hasAvailableIndicator || isListingDuplicateRejected(textContent);
 }
 
 /**
@@ -304,9 +489,13 @@ function isListingSold(textContent, lines) {
   }
 
   // 2. Líneas explícitas de estado de venta consumada (descartando botones de acción)
+  const soldSegRe = /^(vendid[oa]|agotad[oa]|sold|out of stock|marcado como vendid[oa]|marcado como agotad[oa]|marked as sold|marked as out of stock)$/i;
   for (const line of lines) {
     const l = line.toLowerCase().trim();
-    if (/^(vendido|agotado|sold|out of stock)(\s*·|\s*$)/i.test(l) && !l.includes("marcar como")) {
+    if (/^(vendid[oa]|agotad[oa]|sold|out of stock)(\s*·|\s*$)/i.test(l) && !l.includes("marcar como")) {
+      return true;
+    }
+    if (l.includes("·") && !l.includes("marcar como") && l.split("·").some(seg => soldSegRe.test(seg.trim()))) {
       return true;
     }
     if (l === "vendido fuera de facebook" || l === "vendido en facebook" || l === "marcado como vendido" || l === "marcado como agotado") {
@@ -397,7 +586,251 @@ function extractFacebookProductImageUrl(container, preferredImg = null) {
   return "";
 }
 
-function getScannableListings(allowDuplicates = false) {
+function isDragMovement(dx, dy, threshold = 5) {
+  return Math.hypot(Number(dx) || 0, Number(dy) || 0) > threshold;
+}
+
+function clampWidgetPosition(x, y, elWidth, elHeight, viewportW, viewportH, margin = 8) {
+  const w = Number(elWidth) || 40;
+  const h = Number(elHeight) || 40;
+  const vw = Number(viewportW) || 1280;
+  const vh = Number(viewportH) || 720;
+  const maxX = Math.max(margin, vw - w - margin);
+  const maxY = Math.max(margin, vh - h - margin);
+  return {
+    x: Math.min(Math.max(margin, Number(x) || 0), maxX),
+    y: Math.min(Math.max(margin, Number(y) || 0), maxY)
+  };
+}
+
+function isListingPending(textContent, lines = []) {
+  if (!textContent) return false;
+  const safeLines = Array.isArray(lines) && lines.length > 0
+    ? lines
+    : String(textContent).split("\n").map(l => l.trim()).filter(Boolean);
+  const pendingSegRe = /^(pendiente|pending|marcado como pendiente|marked as pending)$/i;
+  for (const line of safeLines) {
+    const l = line.toLowerCase().trim();
+    if (l.includes("marcar como pendiente") || l.includes("mark as pending")) continue;
+    if (/^(pendiente|pending|marcado como pendiente|marked as pending)(\s*·|\s*$)/i.test(l)) {
+      return true;
+    }
+    if (l.includes("·") && l.split("·").some(seg => pendingSegRe.test(seg.trim()))) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function isListingDuplicateRejected(textContent) {
+  return /no\s+se\s+public[oó]\s+porque\s+parece\s+un\s+duplicado|parece\s+un\s+duplicado|elim[ií]nala\s+y\s+vuelve\s+a\s+intentarlo|looks\s+like\s+a\s+duplicate|wasn't\s+published.*duplicate/i.test(String(textContent || ""));
+}
+
+function parseMarketplaceListingMeta(textContent, lines = [], now = new Date()) {
+  const rawText = String(textContent || "");
+  const safeLines = Array.isArray(lines) && lines.length > 0
+    ? lines
+    : rawText.split("\n").map(l => l.trim()).filter(Boolean);
+
+  const isDuplicateRejected = isListingDuplicateRejected(rawText);
+  const listingStatus = isListingSold(rawText, safeLines)
+    ? "Agotado"
+    : (isListingPending(rawText, safeLines) ? "Pendiente" : "Disponible");
+
+  let clicksCount = 0;
+  const clicksMatch = rawText.match(/(\d+)\s*(?:clics?|clicks?)(?:\s+en\s+la\s+publicaci[oó]n)?/i);
+  if (clicksMatch && clicksMatch[1]) {
+    clicksCount = parseInt(clicksMatch[1], 10) || 0;
+  }
+
+  let publishedDateLabel = null;
+  let daysElapsed = null;
+
+  const dateMatch = rawText.match(/(?:publicado|listed)\s+(?:el\s+|on\s+)?(\d{1,2})[\/\-](\d{1,2})(?:[\/\-](\d{2,4}))?/i);
+  if (dateMatch) {
+    const day = parseInt(dateMatch[1], 10);
+    const month = parseInt(dateMatch[2], 10);
+    let year = now.getFullYear();
+    if (dateMatch[3]) {
+      const parsedYear = parseInt(dateMatch[3], 10);
+      year = dateMatch[3].length === 2 ? 2000 + parsedYear : parsedYear;
+    } else {
+      const candidate = new Date(year, month - 1, day);
+      if (candidate.getTime() - now.getTime() > 86400000) {
+        year -= 1;
+      }
+    }
+    const pubDate = new Date(year, month - 1, day);
+    if (pubDate.getMonth() === month - 1 && pubDate.getDate() === day) {
+      const todayUtc = Date.UTC(now.getFullYear(), now.getMonth(), now.getDate());
+      const pubUtc = Date.UTC(pubDate.getFullYear(), pubDate.getMonth(), pubDate.getDate());
+      daysElapsed = Math.max(0, Math.floor((todayUtc - pubUtc) / 86400000));
+      publishedDateLabel = `${String(day).padStart(2, "0")}/${String(month).padStart(2, "0")}`;
+    }
+  } else {
+    const agoMatch = rawText.match(/(?:publicado\s+hace|listed)\s+(\d+)\s*(?:d[ií]as?|days?)/i);
+    if (agoMatch && agoMatch[1]) {
+      daysElapsed = parseInt(agoMatch[1], 10);
+    } else if (/(?:publicado|listed)\s+(?:hoy|today)/i.test(rawText)) {
+      daysElapsed = 0;
+    } else if (/(?:publicado|listed)\s+(?:ayer|yesterday)/i.test(rawText)) {
+      daysElapsed = 1;
+    }
+  }
+
+  return { publishedDateLabel, daysElapsed, listingStatus, clicksCount, isDuplicateRejected };
+}
+
+function isListingEligibleForRelist(l) {
+  if (!l || typeof l !== "object") return false;
+  const status = String(l.listingStatus || l.status || "").trim().toLowerCase();
+  if (
+    status === "agotado" ||
+    status === "agotada" ||
+    status === "vendido" ||
+    status === "vendida" ||
+    status === "pendiente" ||
+    status === "borrador" ||
+    status === "caducado" ||
+    status === "caducada" ||
+    status === "sold" ||
+    status === "sold_out" ||
+    status === "out of stock" ||
+    status === "pending" ||
+    status === "draft" ||
+    status === "expired" ||
+    /agotad|vendid|pendient|borrador|caducad|sold_out|out of stock|\bsold\b|\bpending\b|\bdraft\b/i.test(status)
+  ) {
+    return false;
+  }
+  if (l.twinStatus === "SOLD_OUT") return false;
+  if (l.stock !== undefined && l.stock !== null && String(l.stock).trim() !== "") {
+    const rawStock = typeof l.stock === "object" ? l.stock?.integerValue : l.stock;
+    if (rawStock !== undefined && rawStock !== null && String(rawStock).trim() !== "") {
+      const stockNum = Number(rawStock);
+      if (Number.isFinite(stockNum) && stockNum <= 0) return false;
+    }
+  }
+  if (l.twinStock !== undefined && l.twinStock !== null && String(l.twinStock).trim() !== "") {
+    const twinStockNum = Number(l.twinStock);
+    if (Number.isFinite(twinStockNum) && twinStockNum <= 0) return false;
+  }
+  if (l.priceLine && /agotad|vendid|pendient/i.test(String(l.priceLine))) return false;
+  if (l.textContent && /marcar como disponible|mark as available/i.test(String(l.textContent))) return false;
+  return true;
+}
+
+function filterMarketplaceListings(listings, filterKey = "all") {
+  if (!Array.isArray(listings)) return [];
+  const eligible = listings.filter(isListingEligibleForRelist);
+  switch (filterKey) {
+    case "7d":
+      return eligible.filter(l => l.daysElapsed !== null && l.daysElapsed !== undefined && l.daysElapsed >= 7);
+    case "14d":
+      return eligible.filter(l => l.daysElapsed !== null && l.daysElapsed !== undefined && l.daysElapsed >= 14);
+    case "20d":
+      return eligible.filter(l => l.daysElapsed !== null && l.daysElapsed !== undefined && l.daysElapsed >= 20);
+    case "stagnant":
+      return eligible.filter(l => (l.clicksCount ?? 0) < 5);
+    case "duplicate_blocked":
+      return eligible.filter(l => Boolean(l.isDuplicateRejected));
+    case "sold_out":
+      return [];
+    case "all":
+    default:
+      return eligible;
+  }
+}
+
+function canDeleteOldListing(state) {
+  if (!state || !state.oldListingId) return false;
+  if (!state.newListingId || !/^\d{8,}$/.test(String(state.newListingId))) return false;
+  if (String(state.newListingId) === String(state.oldListingId)) return false;
+  if (state.requiresFirestoreUpdate && !state.firestoreUpdated) return false;
+  return true;
+}
+
+function enqueuePendingTwinLink(queue, entry) {
+  const list = Array.isArray(queue) ? queue.map(item => ({ ...item })) : [];
+  if (!entry || !entry.productId) return list;
+  const normalizedEntry = {
+    productId: String(entry.productId),
+    title: entry.title || "",
+    collection: entry.collection || "rewards_catalog",
+    oldListingId: entry.oldListingId ? String(entry.oldListingId) : "",
+    priceNio: Number(entry.priceNio) || 0,
+    publishedAt: entry.publishedAt || Date.now()
+  };
+  const idx = list.findIndex(item => item && String(item.productId) === normalizedEntry.productId);
+  if (idx >= 0) {
+    const prev = list[idx];
+    list[idx] = {
+      ...prev,
+      ...normalizedEntry,
+      title: normalizedEntry.title || prev.title || "",
+      collection: entry.collection ? normalizedEntry.collection : (prev.collection || normalizedEntry.collection),
+      oldListingId: normalizedEntry.oldListingId || prev.oldListingId || "",
+      priceNio: normalizedEntry.priceNio > 0 ? normalizedEntry.priceNio : (Number(prev.priceNio) || 0)
+    };
+  } else {
+    list.push(normalizedEntry);
+  }
+  return list;
+}
+
+function matchPendingTwinToListing(entry, listings, usedListingIds = new Set()) {
+  if (!entry || !Array.isArray(listings) || listings.length === 0) return null;
+  const used = usedListingIds instanceof Set ? usedListingIds : new Set(usedListingIds || []);
+  const oldId = entry.oldListingId ? String(entry.oldListingId) : "";
+  const candidates = listings.filter(l => {
+    if (!l || !l.fbListingId) return false;
+    const lid = String(l.fbListingId);
+    if (used.has(lid)) return false;
+    if (oldId && lid === oldId) return false;
+    return true;
+  });
+  if (candidates.length === 0) return null;
+
+  const entryNorm = normalizeTitle(entry.title || "");
+  const entryPrice = Number(entry.priceNio) || 0;
+  const isPriceMatch = (listing) => {
+    if (!entryPrice) return true;
+    const fbPrice = parseMarketplacePrice(listing.priceLine || listing.textContent || "");
+    if (!fbPrice) return true;
+    return Math.abs(fbPrice - entryPrice) <= Math.max(20, entryPrice * 0.08);
+  };
+
+  const exactMatch = candidates.find(l => normalizeTitle(l.fbTitle || "") === entryNorm && isPriceMatch(l));
+  if (exactMatch) return exactMatch;
+
+  let bestPass2 = null;
+  let bestScore2 = 0;
+  for (const l of candidates) {
+    if (!isPriceMatch(l)) continue;
+    const s = computeProductMatchScore(entry.title || "", l.fbTitle || "");
+    if (s >= 0.70 && s > bestScore2) {
+      bestScore2 = s;
+      bestPass2 = l;
+    }
+  }
+  if (bestPass2) return bestPass2;
+
+  let bestPass3 = null;
+  let bestScore3 = 0;
+  for (const l of candidates) {
+    const s = computeProductMatchScore(entry.title || "", l.fbTitle || "");
+    if (s >= 0.55) {
+      const effective = isPriceMatch(l) ? s + 0.05 : s;
+      if (effective > bestScore3) {
+        bestScore3 = effective;
+        bestPass3 = l;
+      }
+    }
+  }
+  return bestPass3 || null;
+}
+
+function getScannableListings(allowDuplicates = false, includeSold = false) {
   const listings = [];
   const seenTitles = new Set();
   const seenIds = new Set();
@@ -409,8 +842,8 @@ function getScannableListings(allowDuplicates = false) {
 
     const rawLines = textContent.split("\n").map(l => l.trim()).filter(Boolean);
 
-    // FILTRO VITAL: Solo procesar publicaciones disponibles en stock (descartar vendidas y agotadas)
-    if (!isListingAvailable(textContent, rawLines)) {
+    // FILTRO VITAL: Solo procesar publicaciones disponibles en stock (salvo si se solicita auditar vendidas)
+    if (!includeSold && !isListingAvailable(textContent, rawLines)) {
       return null;
     }
 
@@ -423,30 +856,48 @@ function getScannableListings(allowDuplicates = false) {
     if (!fbTitle || fbTitle.length < 4) return null;
 
     const normKey = normalizeTitle(fbTitle);
-    if (!allowDuplicates && seenTitles.has(normKey)) return null;
+    const isDuplicateCard = isListingDuplicateRejected(textContent);
+    if (!allowDuplicates && !isDuplicateCard && seenTitles.has(normKey)) return null;
 
     // Buscar ID de publicación exclusivo de Marketplace
     let fbListingId = defaultId;
     if (!fbListingId) {
-      const allLinks = [container, ...Array.from(container.querySelectorAll("a[href]")), container.closest("a[href]")].filter(Boolean);
+      // Expandir búsqueda a contenedor y ancestros cercanos (hasta 3 niveles)
+      let searchScope = container;
+      for (let i = 0; i < 2; i++) {
+        if (searchScope.parentElement && searchScope.parentElement !== document.body) {
+          searchScope = searchScope.parentElement;
+        }
+      }
+
+      const allLinks = [
+        ...Array.from(container.querySelectorAll("a[href]")),
+        container.closest("a[href]"),
+        ...Array.from(searchScope.querySelectorAll("a[href]"))
+      ].filter(Boolean);
+
       for (const a of allLinks) {
-        const href = a.getAttribute?.("href") || "";
-        const m = href.match(/(?:listing_id=|marketplace\/item\/|\/item\/|\/items\/|item_id=)(\d{10,})/i);
+        const href = a.getAttribute?.("href") || a.href || "";
+        const m = href.match(/(?:listing_id|listingID|for_sale_item_id|item_id|story_fbid|target_id|edit_listing_id|edit_listing|marketplace\/item\/|\/item\/|\/items\/|post_id=)[":=\s/]+["']?(\d{10,})/i) ||
+                  href.match(/(?:marketplace\/item\/|\/item\/|\/items\/)(\d{10,})/i);
         if (m && m[1]) {
           fbListingId = m[1];
           break;
         }
       }
-      if (!fbListingId && container.innerHTML) {
-        const htmlMatch = container.innerHTML.match(/(?:listing_id=|marketplace\/item\/|\/item\/|\/items\/|item_id=)(\d{10,})/i);
+
+      if (!fbListingId && (container.innerHTML || searchScope.innerHTML)) {
+        const combinedHtml = (container.innerHTML || "") + " " + (searchScope.innerHTML || "");
+        const htmlMatch = combinedHtml.match(/(?:listing_id|listingID|for_sale_item_id|item_id|story_fbid|target_id|edit_listing_id|edit_listing|"id")[":=\s]+["']?(\d{10,})/i) ||
+                          combinedHtml.match(/(?:marketplace\/item\/|\/item\/|\/items\/)(\d{10,})/i);
         if (htmlMatch && htmlMatch[1]) {
           fbListingId = htmlMatch[1];
         }
       }
     }
 
-    // Resolver con gemelos web en Firestore si ya fue enlazado previamente
-    if (!fbListingId && Array.isArray(cachedWebProducts)) {
+    // Resolver con gemelos web en Firestore si ya fue enlazado previamente (solo en escaneo único; en duplicados podría confundir tarjeta nueva vs vieja)
+    if (!fbListingId && !allowDuplicates && !isDuplicateCard && Array.isArray(cachedWebProducts)) {
       const match = cachedWebProducts.find(p => 
         computeProductMatchScore(p.title, fbTitle) >= 0.70 ||
         (p.title && fbTitle.toLowerCase().includes(p.title.toLowerCase().slice(0, 12))) ||
@@ -457,13 +908,15 @@ function getScannableListings(allowDuplicates = false) {
       }
     }
 
-    if (!allowDuplicates) {
+    if (fbListingId && seenIds.has(fbListingId)) return null;
+    if (fbListingId) seenIds.add(fbListingId);
+    if (!allowDuplicates && !isDuplicateCard) {
       seenTitles.add(normKey);
-      if (fbListingId) seenIds.add(fbListingId);
     }
 
     const imgEl = container.querySelector("img");
     const fbImg = extractFacebookProductImageUrl(container, imgEl);
+    const meta = parseMarketplaceListingMeta(textContent, rawLines);
 
     return {
       element: container,
@@ -474,11 +927,26 @@ function getScannableListings(allowDuplicates = false) {
       lines: rawLines,
       priceLine,
       imgEl,
-      fbImg
+      fbImg,
+      publishedDateLabel: meta.publishedDateLabel,
+      daysElapsed: meta.daysElapsed,
+      listingStatus: meta.listingStatus,
+      clicksCount: meta.clicksCount,
+      isDuplicateRejected: Boolean(meta.isDuplicateRejected)
     };
   }
 
   const processedCards = new Set();
+  const isCardAlreadyProcessed = (el) => {
+    if (!el) return true;
+    if (processedCards.has(el)) return true;
+    for (const p of processedCards) {
+      if (p && ((typeof p.contains === "function" && p.contains(el)) || (typeof el.contains === "function" && el.contains(p)))) {
+        return true;
+      }
+    }
+    return false;
+  };
 
   // ESTRATEGIA 1 (INFALIBLE): Anclaje por Fotos de Producto (img)
   // Cada fila de producto en /marketplace/you/selling contiene su miniatura
@@ -496,13 +964,15 @@ function getScannableListings(allowDuplicates = false) {
     while (curr && curr !== document.body) {
       curr = curr.parentElement;
       if (!curr) break;
+      if (curr.getAttribute?.("role") === "dialog" || curr.closest?.('div[role="dialog"]')) break;
 
       const txt = curr.textContent || curr.innerText || "";
-      const hasPrice = txt.includes("$") || txt.includes("C$") || txt.includes("NIO");
-      const hasMeta = txt.includes("publicado") || txt.includes("clics") || txt.includes("marcar como") || txt.includes("promocionar") || txt.includes("disponible") || txt.includes("activo");
+      const txtLower = txt.toLowerCase();
+      const hasPrice = txt.includes("$") || txtLower.includes("c$") || txtLower.includes("nio") || txtLower.includes("vendido") || txtLower.includes("agotado") || txtLower.includes("sold");
+      const hasMeta = txtLower.includes("publicado") || txtLower.includes("clics") || txtLower.includes("marcar como") || txtLower.includes("promocionar") || txtLower.includes("disponible") || txtLower.includes("activo") || txtLower.includes("vendido") || txtLower.includes("agotado") || txtLower.includes("sold") || isListingDuplicateRejected(txtLower);
 
       if (hasPrice && hasMeta && txt.length >= 30 && txt.length < 1500) {
-        if (!processedCards.has(curr)) {
+        if (!isCardAlreadyProcessed(curr)) {
           processedCards.add(curr);
           const data = extractListingDataFromElement(curr);
           if (data) {
@@ -519,7 +989,7 @@ function getScannableListings(allowDuplicates = false) {
   // ESTRATEGIA 2: Fallback por Botones de Acción de Fila
   const actionButtons = Array.from(document.querySelectorAll('div[role="button"], button')).filter(el => {
     const txt = (el.textContent || el.innerText || el.getAttribute("aria-label") || "").trim().toLowerCase();
-    return txt.includes("marcar como") || txt.includes("mark as") || txt.includes("promocionar") || txt.includes("boost");
+    return txt.includes("marcar como") || txt.includes("mark as") || txt.includes("promocionar") || txt.includes("boost") || txt.includes("vendido") || txt.includes("agotado");
   });
 
   for (const btn of actionButtons) {
@@ -533,7 +1003,7 @@ function getScannableListings(allowDuplicates = false) {
       const hasImg = Boolean(curr.querySelector("img"));
 
       if (hasPrice && hasImg && txt.length >= 30 && txt.length < 1500) {
-        if (!processedCards.has(curr)) {
+        if (!isCardAlreadyProcessed(curr)) {
           processedCards.add(curr);
           const data = extractListingDataFromElement(curr);
           if (data) {
@@ -569,7 +1039,7 @@ function getScannableListings(allowDuplicates = false) {
     const fbListingId = idMatch ? idMatch[1] : null;
 
     const parent = a.closest('div[role="article"]') || a.closest('div[role="row"]') || a.closest('div[role="listitem"]') || a.parentElement?.parentElement || a.parentElement;
-    if (parent && !processedCards.has(parent)) {
+    if (parent && !isCardAlreadyProcessed(parent)) {
       processedCards.add(parent);
       const data = extractListingDataFromElement(parent, fbListingId);
       if (data) {
@@ -604,7 +1074,9 @@ async function triggerFacebookClick(el) {
     const cx = Math.floor(rect.left + rect.width / 2);
     const cy = Math.floor(rect.top + rect.height / 2);
 
-    const hitEl = (cx > 0 && cy > 0) ? (document.elementFromPoint(cx, cy) || el) : el;
+    const rawHitEl = (cx > 0 && cy > 0) ? (document.elementFromPoint(cx, cy) || el) : el;
+    const isSafeHit = rawHitEl === el || (typeof el.contains === "function" && el.contains(rawHitEl));
+    const hitEl = isSafeHit ? rawHitEl : el;
 
     const pointerOpts = {
       bubbles: true,
@@ -639,13 +1111,13 @@ async function triggerFacebookClick(el) {
 
     hitEl.dispatchEvent(new PointerEvent("pointerup", { ...pointerOpts, buttons: 0 }));
     hitEl.dispatchEvent(new MouseEvent("mouseup", { ...mouseOpts, buttons: 0 }));
-    hitEl.dispatchEvent(new MouseEvent("click", { ...mouseOpts, buttons: 0 }));
 
     if (typeof hitEl.click === "function") {
       hitEl.click();
-    }
-    if (hitEl !== el && typeof el.click === "function") {
+    } else if (typeof el.click === "function") {
       el.click();
+    } else {
+      hitEl.dispatchEvent(new MouseEvent("click", { ...mouseOpts, buttons: 0 }));
     }
 
     return true;
@@ -658,8 +1130,115 @@ async function triggerFacebookClick(el) {
 
 const performClickOnFacebookElement = triggerFacebookClick;
 
+function isDeleteSurveyDialog(dialogEl) {
+  if (!dialogEl) return false;
+  const txt = (dialogEl.innerText || dialogEl.textContent || "").toLowerCase();
+  return (
+    txt.includes("vendiste este art") ||
+    txt.includes("prefiero no responder") ||
+    txt.includes("did you sell") ||
+    txt.includes("rather not answer") ||
+    txt.includes("prefer not to answer")
+  );
+}
+
+function findPreferNotToAnswerOption(dialogEl) {
+  if (!dialogEl) return null;
+  const candidates = Array.from(dialogEl.querySelectorAll('div[role="radio"], input[type="radio"], label, div[role="button"], span'));
+  const exact = candidates.find(el => {
+    const inner = normalizeActionText(el.innerText || el.textContent || "");
+    const aria = normalizeActionText(el.getAttribute("aria-label") || "");
+    return (
+      inner === "prefiero no responder" ||
+      aria === "prefiero no responder" ||
+      inner === "rather not answer" ||
+      aria === "rather not answer" ||
+      inner === "prefer not to answer" ||
+      aria === "prefer not to answer"
+    );
+  });
+  if (exact) {
+    return exact.closest?.('div[role="radio"], label, div[role="button"]') || exact;
+  }
+  const partial = candidates.find(el => {
+    const inner = normalizeActionText(el.innerText || el.textContent || "");
+    const aria = normalizeActionText(el.getAttribute("aria-label") || "");
+    return inner.includes("prefiero no responder") || aria.includes("prefiero no responder") ||
+           inner.includes("rather not answer") || inner.includes("prefer not to answer");
+  });
+  return partial ? (partial.closest?.('div[role="radio"], label, div[role="button"]') || partial) : null;
+}
+
+function findSurveyNextButton(dialogEl) {
+  if (!dialogEl) return null;
+  const allBtns = Array.from(dialogEl.querySelectorAll('div[role="button"], button, [role="button"], a'));
+  return allBtns.find(b => {
+    if (isElementDisabledOrInactive(b, { ignoreTabIndex: true })) return false;
+    if (isForbiddenNavigationOrEditTarget(b)) return false;
+    const inner = normalizeActionText(b.innerText || b.textContent || "");
+    const aria = normalizeActionText(b.getAttribute("aria-label") || "");
+    if (inner.includes("cancelar") || aria.includes("cancelar") || inner.includes("cerrar") || aria.includes("cerrar") || inner.includes("publicaci")) return false;
+    return (
+      inner === "siguiente" ||
+      aria === "siguiente" ||
+      inner === "next" ||
+      aria === "next" ||
+      inner === "enviar" ||
+      aria === "enviar" ||
+      inner === "listo" ||
+      aria === "listo"
+    );
+  }) || null;
+}
+
+function isSurveyOptionSelected(el) {
+  if (!el) return false;
+  const ariaChecked = String(el.getAttribute?.("aria-checked") || "").trim().toLowerCase();
+  const ariaSelected = String(el.getAttribute?.("aria-selected") || "").trim().toLowerCase();
+  if (ariaChecked === "true" || ariaSelected === "true" || el.checked === true) return true;
+  const nestedRadio = el.querySelector?.('input[type="radio"], [role="radio"]');
+  if (nestedRadio && (nestedRadio.checked === true || String(nestedRadio.getAttribute?.("aria-checked") || "").trim().toLowerCase() === "true")) {
+    return true;
+  }
+  return false;
+}
+
+async function completeDeleteSurveyDialog(dialogEl) {
+  if (!dialogEl || !isDeleteSurveyDialog(dialogEl)) return false;
+  const opt = findPreferNotToAnswerOption(dialogEl);
+  if (opt && !isSurveyOptionSelected(opt)) {
+    await triggerFacebookClick(opt);
+    if (opt.tagName === "INPUT" || opt.querySelector?.('input[type="radio"]')) {
+      try {
+        const inputEl = opt.tagName === "INPUT" ? opt : opt.querySelector('input[type="radio"]');
+        if (inputEl && !inputEl.checked) {
+          inputEl.checked = true;
+          inputEl.dispatchEvent(new Event("change", { bubbles: true }));
+        }
+      } catch (_) {}
+    }
+    await new Promise(r => setTimeout(r, 250));
+  }
+  let mwRes = null;
+  try {
+    mwRes = await chrome.runtime?.sendMessage({ action: "EXECUTE_CONFIRM_DELETE_IN_MAIN_WORLD" });
+  } catch (_) {}
+  if (mwRes?.success && mwRes?.result?.nextClicked) {
+    return true;
+  }
+  if (typeof document !== "undefined" && document.body && typeof document.body.contains === "function" && !document.body.contains(dialogEl)) {
+    return Boolean(opt);
+  }
+  const nextBtn = findSurveyNextButton(dialogEl);
+  if (nextBtn) {
+    await triggerFacebookClick(nextBtn);
+    return true;
+  }
+  return Boolean(opt);
+}
+
 /**
- * Obtiene el diálogo modal activo de confirmación de Facebook más reciente en el DOM,
+ * Obtiene el diálogo modal activo de confirmación o encuesta de eliminación de Facebook más reciente en el DOM,
  * descartando widgets propios de la extensión.
  */
 function getActiveConfirmationDialog() {
@@ -668,7 +1247,13 @@ function getActiveConfirmationDialog() {
     if (!document.body.contains(d)) return false;
     if (d.closest('#haibane-floating-widget') || d.id === 'haibane-floating-widget' || d.classList.contains('haibane-floating-widget')) return false;
     const txt = (d.innerText || d.textContent || "").toLowerCase();
-    return (txt.includes("eliminar") || txt.includes("delete") || txt.includes("cancelar") || txt.includes("cerrar"));
+    return (
+      txt.includes("eliminar") ||
+      txt.includes("delete") ||
+      txt.includes("cancelar") ||
+      txt.includes("cerrar") ||
+      isDeleteSurveyDialog(d)
+    );
   });
   return visible[visible.length - 1] || null;
 }
@@ -719,7 +1304,29 @@ async function closeDialogSafely(dialogEl = null) {
   return !getActiveConfirmationDialog();
 }
 
-async function deleteListingFromSellingPage(targetId, targetTitle, targetCardElement = null) {
+function isSafeDeletionTarget(listing, cleanId, excludeListingId = "", targetTitle = "") {
+  if (!listing || listing.element?.getAttribute?.("data-haibane-deleted") === "true") return false;
+  const cardId = listing.fbListingId ? String(listing.fbListingId).replace(/^fb_/, "").trim() : "";
+  const targetCleanId = cleanId ? String(cleanId).replace(/^fb_/, "").trim() : "";
+  const cleanExcludeId = excludeListingId ? String(excludeListingId).replace(/^fb_/, "").trim() : "";
+
+  if (cleanExcludeId && cardId && cardId === cleanExcludeId) return false;
+  if (targetCleanId && cardId) return cardId === targetCleanId;
+
+  const normTarget = normalizeTitle(targetTitle || "");
+  const norm = normalizeTitle(listing.fbTitle || "");
+  if (norm && normTarget && norm === normTarget) return true;
+  if (targetTitle && computeTitleSimilarity(listing.fbTitle, targetTitle) >= 0.55) return true;
+  if (norm && normTarget && (norm.includes(normTarget) || normTarget.includes(norm))) return true;
+  return false;
+}
+
+async function deleteListingFromSellingPage(targetId, targetTitle, targetCardElement = null, options = {}) {
+  if (targetCardElement && typeof targetCardElement === "object" && !("nodeType" in targetCardElement) && !targetCardElement.querySelectorAll) {
+    options = targetCardElement;
+    targetCardElement = options?.targetCardElement || null;
+  }
+  const excludeListingId = options?.excludeListingId ? String(options.excludeListingId).replace(/^fb_/, "").trim() : "";
   console.log(`🗑️ Haibane: Iniciando eliminación de publicación: "${targetTitle}" (ID: ${targetId || "N/A"})...`);
 
   // Asegurarnos de que no haya un modal previo abierto de otra operación
@@ -733,18 +1340,17 @@ async function deleteListingFromSellingPage(targetId, targetTitle, targetCardEle
 
   if (!cardEl || !document.body.contains(cardEl)) {
     const allListings = getScannableListings(true);
-    const normTarget = normalizeTitle(targetTitle || "");
     const cleanId = targetId ? String(targetId).replace(/^fb_/, "").trim() : "";
 
-    const candidates = allListings.filter(l => {
-      if (l.element?.getAttribute("data-haibane-deleted") === "true") return false;
-      if (cleanId && l.fbListingId && l.fbListingId === cleanId) return true;
-      const norm = normalizeTitle(l.fbTitle);
-      if (norm && normTarget && norm === normTarget) return true;
-      if (computeTitleSimilarity(l.fbTitle, targetTitle) >= 0.55) return true;
-      if (norm && normTarget && (norm.includes(normTarget) || normTarget.includes(norm))) return true;
-      return false;
-    });
+    let candidates = allListings.filter(l => isSafeDeletionTarget(l, cleanId, excludeListingId, targetTitle));
+    let hasExactIdMatch = false;
+    if (cleanId) {
+      const exactIdMatches = candidates.filter(c => c.fbListingId && String(c.fbListingId).replace(/^fb_/, "").trim() === cleanId);
+      if (exactIdMatches.length > 0) {
+        candidates = exactIdMatches;
+        hasExactIdMatch = true;
+      }
+    }
 
     if (candidates.length === 0) {
       console.warn(`Haibane: No se encontró tarjeta para eliminar: "${targetTitle}".`);
@@ -754,6 +1360,10 @@ async function deleteListingFromSellingPage(targetId, targetTitle, targetCardEle
     // Priorizar la tarjeta ANTIGUA:
     // 1. Filtrar las que NO están en revisión (la recién publicada suele estar en revisión)
     const notInReview = candidates.filter(c => !/revisando|revisi[oó]n|under review|pendiente/i.test(c.textContent));
+    if (excludeListingId && !hasExactIdMatch && notInReview.length === 0) {
+      console.warn(`Haibane: Se bloqueó borrado porque solo se halló tarjeta en revisión sin ID antiguo confirmado ("${targetTitle}").`);
+      return { success: false, error: "Tarjeta antigua no confirmada (solo tarjeta nueva en revisión)" };
+    }
     const pool = notInReview.length > 0 ? notInReview : candidates;
 
     // 2. Facebook ordena de más nuevo (arriba) a más viejo (abajo).
@@ -765,25 +1375,13 @@ async function deleteListingFromSellingPage(targetId, targetTitle, targetCardEle
     return { success: false, error: "Elemento de tarjeta no disponible en el DOM" };
   }
 
+  await closeOpenMenusWithEscape();
+
   cardEl.scrollIntoView({ behavior: "smooth", block: "center" });
   await new Promise(r => setTimeout(r, 500));
 
-  // Localizar botón de 3 puntos (...)
-  const buttons = Array.from(cardEl.querySelectorAll('div[role="button"], button'));
-  let menuBtn = buttons.find(b => {
-    const label = (b.getAttribute("aria-label") || "").toLowerCase();
-    const hasPopup = b.getAttribute("aria-haspopup") === "menu" || b.getAttribute("aria-haspopup") === "true";
-    return hasPopup || /m[aá]s|opciones|acciones|administrar|more|actions/i.test(label);
-  });
-
-  if (!menuBtn) {
-    // Descartar botones de acción conocidos y buscar por svg o 3 puntos
-    const nonActionBtns = buttons.filter(b => {
-      const txt = (b.innerText || b.textContent || "").toLowerCase().trim();
-      return !txt.includes("agotado") && !txt.includes("vendido") && !txt.includes("promocionar") && !txt.includes("boost") && !txt.includes("disponible") && !txt.includes("compartir") && !txt.includes("share");
-    });
-    menuBtn = nonActionBtns.find(b => Boolean(b.querySelector("svg") || b.querySelector("i") || (b.innerText || "").trim() === "...")) || nonActionBtns[nonActionBtns.length - 1] || buttons[buttons.length - 1];
-  }
+  // Localizar botón de 3 puntos (...) de forma segura (sin tocar enlaces ni 'Publicar en más lugares' / 'Editar')
+  const menuBtn = findCardMenuButton(cardEl);
 
   if (!menuBtn) {
     return { success: false, error: "Botón de menú (...) no localizado en la tarjeta" };
@@ -805,21 +1403,22 @@ async function deleteListingFromSellingPage(targetId, targetTitle, targetCardEle
       'div[data-pagelet*="menu"] span'
     ));
 
-    deleteItem = menuEls.find(el => {
-      const txt = (el.innerText || el.textContent || el.getAttribute("aria-label") || "").toLowerCase().trim();
-      return (txt.includes("eliminar publicación") || txt.includes("eliminar publicacion") || txt.includes("eliminar artículo") || txt.includes("eliminar articulo") || txt.includes("delete listing") || txt === "eliminar publicación" || txt === "eliminar") && !txt.includes("cancelar");
-    });
+    deleteItem = menuEls.find(el => isSafeDeleteMenuItem(el));
 
     if (deleteItem) break;
   }
 
   if (!deleteItem) {
-    document.body.click();
+    await closeOpenMenusWithEscape(menuBtn);
     console.warn(`Haibane: Opción 'Eliminar publicación' no visible en menú para "${targetTitle}".`);
     return { success: false, error: "Opción 'Eliminar publicación' no visible en menú" };
   }
 
   const clickTarget = deleteItem.closest('div[role="menuitem"], div[role="button"]') || deleteItem;
+  if (!isSafeDeleteMenuItem(clickTarget) || isForbiddenNavigationOrEditTarget(clickTarget)) {
+    await closeOpenMenusWithEscape(menuBtn);
+    return { success: false, error: "Destino de menú bloqueado por seguridad" };
+  }
   await triggerFacebookClick(clickTarget);
 
   // Esperar a que el diálogo modal de confirmación aparezca
@@ -831,23 +1430,13 @@ async function deleteListingFromSellingPage(targetId, targetTitle, targetCardEle
   }
 
   if (!dialog) {
-    document.body.click();
+    await closeOpenMenusWithEscape(menuBtn);
     console.warn(`Haibane: Diálogo modal de confirmación no apareció para "${targetTitle}".`);
     return { success: false, error: "Diálogo modal no apareció" };
   }
 
   // Dejar que el modal complete su renderizado y eventos de React
   await new Promise(r => setTimeout(r, 350));
-
-  // Si presenta preguntas / radio buttons ("¿Vendiste este artículo?", etc.)
-  const radios = Array.from(dialog.querySelectorAll('input[type="radio"], div[role="radio"], div[role="button"], span, label')).filter(r => {
-    const txt = (r.innerText || r.textContent || r.getAttribute("aria-label") || "").toLowerCase();
-    return txt.includes("no, no") || txt.includes("no lo he") || txt.includes("no lo vend") || txt.includes("aún no") || txt.includes("aun no") || txt.includes("no se vend") || txt.includes("otro") || txt.includes("prefer");
-  });
-  if (radios.length > 0) {
-    await triggerFacebookClick(radios[0]);
-    await new Promise(r => setTimeout(r, 400));
-  }
 
   // Localizar con máxima precisión el botón de confirmación "Eliminar" (azul) en el modal
   const findConfirmDeleteButton = (dialogEl) => {
@@ -856,6 +1445,8 @@ async function deleteListingFromSellingPage(targetId, targetTitle, targetCardEle
 
     // 1. Coincidencia EXACTA en el texto o aria-label: "eliminar" o "delete" (descarta el header "Eliminar publicación")
     let btn = allBtns.find(b => {
+      if (isElementDisabledOrInactive(b, { ignoreTabIndex: true })) return false;
+      if (isForbiddenNavigationOrEditTarget(b)) return false;
       const inner = (b.innerText || b.textContent || "").trim().toLowerCase();
       const aria = (b.getAttribute("aria-label") || "").trim().toLowerCase();
       if (inner.includes("cancelar") || aria.includes("cancelar") || inner.includes("cerrar") || aria.includes("cerrar")) return false;
@@ -865,6 +1456,8 @@ async function deleteListingFromSellingPage(targetId, targetTitle, targetCardEle
     // 2. Si no es exacto, buscar botón que termine en "eliminar" o tenga "eliminar definitivamente"
     if (!btn) {
       btn = allBtns.find(b => {
+        if (isElementDisabledOrInactive(b, { ignoreTabIndex: true })) return false;
+        if (isForbiddenNavigationOrEditTarget(b)) return false;
         const inner = (b.innerText || b.textContent || "").trim().toLowerCase();
         const aria = (b.getAttribute("aria-label") || "").trim().toLowerCase();
         if (inner.includes("cancelar") || aria.includes("cancelar") || inner.includes("cerrar") || aria.includes("cerrar") || inner.includes("publicaci")) return false;
@@ -872,12 +1465,21 @@ async function deleteListingFromSellingPage(targetId, targetTitle, targetCardEle
       });
     }
 
-    // 3. Fallback: El último botón del diálogo que no sea Cancelar ni Cerrar
+    // 3. Fallback: El último botón del diálogo que no sea Cancelar ni Cerrar ni Editar/Publicar ni enlace
     if (!btn) {
       const candidates = allBtns.filter(b => {
+        if (isElementDisabledOrInactive(b, { ignoreTabIndex: true })) return false;
+        if (isForbiddenNavigationOrEditTarget(b)) return false;
         const inner = (b.innerText || b.textContent || "").trim().toLowerCase();
         const aria = (b.getAttribute("aria-label") || "").trim().toLowerCase();
-        return !inner.includes("cancelar") && !aria.includes("cancelar") && !inner.includes("cerrar") && !aria.includes("cerrar") && !inner.includes("publicaci") && (inner.length > 0 || aria.length > 0);
+        return !inner.includes("cancelar") && !aria.includes("cancelar") &&
+               !inner.includes("cerrar") && !aria.includes("cerrar") &&
+               !inner.includes("publicaci") && !inner.includes("editar") && !aria.includes("editar") &&
+               !/\bedit\b/i.test(inner) && !/\bedit\b/i.test(aria) &&
+               !inner.includes("publicar en más") && !aria.includes("publicar en más") &&
+               !inner.includes("publicar en mas") && !aria.includes("publicar en mas") &&
+               !inner.includes("más información") && !inner.includes("mas informacion") &&
+               (inner.length > 0 || aria.length > 0);
       });
       if (candidates.length > 0) {
         btn = candidates[candidates.length - 1];
@@ -887,50 +1489,81 @@ async function deleteListingFromSellingPage(targetId, targetTitle, targetCardEle
     return btn;
   };
 
-  let confirmBtn = findConfirmDeleteButton(dialog);
-  if (!confirmBtn) {
-    console.warn("Haibane: No se localizó el botón 'Eliminar' en el diálogo modal.");
-    await closeDialogSafely(dialog);
-    return { success: false, error: "Botón Eliminar no localizado en el modal" };
-  }
+  const processSingleDeleteDialog = async (dlg) => {
+    if (!dlg) return { ok: false, error: "Sin diálogo" };
+    if (isDeleteSurveyDialog(dlg)) {
+      console.log("Haibane: Encuesta '¿Vendiste este artículo?' detectada. Eligiendo 'Prefiero no responder' → 'Siguiente'...");
+      await completeDeleteSurveyDialog(dlg);
+    } else {
+      const confirmBtn = findConfirmDeleteButton(dlg);
+      if (!confirmBtn) {
+        console.warn("Haibane: No se localizó el botón 'Eliminar' en el diálogo modal.");
+        await closeDialogSafely(dlg);
+        return { ok: false, error: "Botón Eliminar no localizado en el modal" };
+      }
 
-  console.log(`Haibane: Confirmando eliminación en modal con botón '${confirmBtn.innerText || confirmBtn.getAttribute("aria-label")}'...`);
-
-  // 1. Invocar en MAIN WORLD (acceso directo a React Fiber handlers)
-  try {
-    const mainWorldRes = await chrome.runtime?.sendMessage({ action: "EXECUTE_CONFIRM_DELETE_IN_MAIN_WORLD" });
-    console.log("Haibane: Ejecución en MAIN WORLD:", mainWorldRes);
-  } catch (mwErr) {
-    console.warn("Haibane: Aviso en MAIN WORLD:", mwErr);
-  }
-
-  // 2. Disparo de respaldo en content-script
-  await triggerFacebookClick(confirmBtn);
-
-  // Esperar a que el diálogo desaparezca de pantalla
-  let dialogClosed = false;
-  for (let attempt = 0; attempt < 16; attempt++) {
-    await new Promise(r => setTimeout(r, 250));
-    const activeDialog = getActiveConfirmationDialog();
-    if (!activeDialog) {
-      dialogClosed = true;
-      break;
+      console.log(`Haibane: Confirmando eliminación en modal con botón '${confirmBtn.innerText || confirmBtn.getAttribute("aria-label")}'...`);
+      try {
+        await chrome.runtime?.sendMessage({ action: "EXECUTE_CONFIRM_DELETE_IN_MAIN_WORLD" });
+      } catch (mwErr) {
+        console.warn("Haibane: Aviso en MAIN WORLD:", mwErr);
+      }
+      await triggerFacebookClick(confirmBtn);
     }
 
-    // Reintentos automáticos si el diálogo persiste abierto
-    if (attempt === 3 || attempt === 7 || attempt === 11) {
-      const retryBtn = findConfirmDeleteButton(activeDialog);
-      if (retryBtn) {
-        console.log("Haibane: Reintentando clic en botón Eliminar del modal...");
-        try {
-          await chrome.runtime?.sendMessage({ action: "EXECUTE_CONFIRM_DELETE_IN_MAIN_WORLD" });
-        } catch (_) {}
-        await triggerFacebookClick(retryBtn);
+    for (let attempt = 0; attempt < 16; attempt++) {
+      await new Promise(r => setTimeout(r, 250));
+      const activeDialog = getActiveConfirmationDialog();
+      if (!activeDialog) {
+        return { ok: true };
+      }
+      // Si el modal cambió de Confirmación → Encuesta (o viceversa), procesarlo en la siguiente vuelta
+      if (activeDialog !== dlg || isDeleteSurveyDialog(activeDialog) !== isDeleteSurveyDialog(dlg)) {
+        return { ok: true, nextDialog: activeDialog };
+      }
+      const shouldRetry = isDeleteSurveyDialog(activeDialog)
+        ? (attempt === 6 || attempt === 12)
+        : (attempt === 3 || attempt === 7 || attempt === 11);
+      if (shouldRetry) {
+        if (isDeleteSurveyDialog(activeDialog)) {
+          await completeDeleteSurveyDialog(activeDialog);
+        } else {
+          const retryBtn = findConfirmDeleteButton(activeDialog);
+          if (retryBtn) {
+            console.log("Haibane: Reintentando clic en botón Eliminar del modal...");
+            try {
+              await chrome.runtime?.sendMessage({ action: "EXECUTE_CONFIRM_DELETE_IN_MAIN_WORLD" });
+            } catch (_) {}
+            await triggerFacebookClick(retryBtn);
+          }
+        }
       }
     }
+    return { ok: false, error: "Modal de confirmación no respondió" };
+  };
+
+  let currentDialog = dialog;
+  for (let stage = 0; stage < 3 && currentDialog; stage++) {
+    const stageRes = await processSingleDeleteDialog(currentDialog);
+    if (!stageRes.ok) {
+      await closeDialogSafely();
+      await new Promise(r => setTimeout(r, 400));
+      return { success: false, error: stageRes.error };
+    }
+    if (stageRes.nextDialog) {
+      currentDialog = stageRes.nextDialog;
+      await new Promise(r => setTimeout(r, 250));
+      continue;
+    }
+    // Esperar brevemente por si Facebook abre un 2.º diálogo (ej. Confirmación → "¿Vendiste este artículo?")
+    for (let waitPoll = 0; waitPoll < 4; waitPoll++) {
+      await new Promise(r => setTimeout(r, 300));
+      currentDialog = getActiveConfirmationDialog();
+      if (currentDialog) break;
+    }
   }
 
-  if (!dialogClosed) {
+  if (getActiveConfirmationDialog()) {
     console.warn(`Haibane: Modal de eliminación no se cerró para "${targetTitle}". Forzando cierre seguro del modal.`);
     await closeDialogSafely();
     await new Promise(r => setTimeout(r, 400));
@@ -950,34 +1583,138 @@ async function deleteListingFromSellingPage(targetId, targetTitle, targetCardEle
   return { success: true };
 }
 
+async function deleteAllCopiesOfProductOnSellingPage(targetId, targetTitle) {
+  const cleanId = targetId ? String(targetId).replace(/^fb_/, "").trim() : "";
+  const findMatches = (listings) => listings.filter(l => {
+    if (!l || l.element?.getAttribute?.("data-haibane-deleted") === "true") return false;
+    const lid = l.fbListingId ? String(l.fbListingId).replace(/^fb_/, "").trim() : "";
+    if (cleanId && lid && lid === cleanId) return true;
+    if (targetTitle) {
+      const normA = normalizeTitle(l.fbTitle || "");
+      const normB = normalizeTitle(targetTitle);
+      if (normA && normB && (normA === normB || computeTitleSimilarity(l.fbTitle, targetTitle) >= 0.72)) {
+        return true;
+      }
+    }
+    return false;
+  });
+
+  // Esperar hasta ~4s si /marketplace/you/selling aún está montando tarjetas en React
+  let allListings = getScannableListings(true, false);
+  for (let w = 0; w < 8 && allListings.length === 0; w++) {
+    await new Promise(r => setTimeout(r, 500));
+    allListings = getScannableListings(true, false);
+  }
+
+  let matches = findMatches(allListings);
+  if (matches.length === 0 && typeof scrollSellingPageProgressively === "function") {
+    await scrollSellingPageProgressively(6);
+    allListings = getScannableListings(true, false);
+    matches = findMatches(allListings);
+  }
+
+  let deletedCount = 0;
+  for (const match of matches) {
+    const res = await deleteListingFromSellingPage(match.fbListingId || cleanId, match.fbTitle || targetTitle, match.element);
+    if (res && res.success) {
+      deletedCount++;
+      await new Promise(r => setTimeout(r, 800));
+    }
+  }
+  return deletedCount;
+}
+
 let isBatchSellingCheckActive = false;
 
 /**
- * Revisa si hay un lote de renovación activo al ingresar a /marketplace/you/selling
- * y elimina la publicación antigua del ítem recién renovado antes de avanzar al siguiente.
+ * Revisa si hay un lote de renovación activo al ingresar a /marketplace/you/selling:
+ * - Si step === "DELETING_OLD" y el ítem aún no tiene preDeleted, elimina primero las copias anteriores/duplicadas
+ *   (respaldando antes las fotos de FB si hacen falta) y luego lanza la creación limpia.
+ * - Si vuelve de crear una publicación, enlaza gemelos y avanza al siguiente ítem del lote.
  */
 async function checkActiveBatchOnSellingPage() {
+  if (!extensionPowerEnabled) return;
   if (!window.location.href.includes("/marketplace/you/selling")) return;
   if (isBatchSellingCheckActive) return;
   isBatchSellingCheckActive = true;
 
   try {
-    const data = await chrome.storage?.local?.get(["activeRelistBatch"]);
-    const batch = data?.activeRelistBatch;
+    const data = await chrome.storage?.local?.get(["activeRelistBatch", "pendingSafeDeletion"]);
+    let batch = data?.activeRelistBatch;
+    const safeDeletion = data?.pendingSafeDeletion;
 
-    // Si hay un lote activo en proceso, avanzar a la siguiente publicación sin borrar nada
-    if (batch && batch.status === "PROCESSING" && Array.isArray(batch.queue)) {
+    if (batch && Date.now() - (batch.startedAt || 0) > 20 * 60 * 1000) {
+      await chrome.storage?.local?.set({ activeRelistBatch: null, activeCreateContext: null, pendingDeletions: [], pendingSafeDeletion: null });
+      return;
+    }
+
+    if (batch && batch.status === "PROCESSING" && batch.step === "DELETING_OLD" && Array.isArray(batch.queue)) {
+      const currentItem = batch.queue[batch.currentIndex];
+      if (currentItem && !currentItem.preDeleted) {
+        if ((currentItem.preferRealPhotos || String(currentItem.productId || "").startsWith("fb_")) && currentItem.oldListingId) {
+          try {
+            const fetched = await fetchAllListingPhotosFromFacebook(currentItem.oldListingId);
+            if (Array.isArray(fetched) && fetched.length > 0) {
+              currentItem.prefetchedFbPhotos = fetched;
+            }
+          } catch (_) {}
+        }
+
+        showHaibaneToast(`🗑️ Paso 1/2: Eliminando anuncio anterior ("${currentItem.title || currentItem.oldListingId}") para evitar duplicado...`);
+        const deletedCount = await deleteAllCopiesOfProductOnSellingPage(currentItem.oldListingId, currentItem.title || "");
+        await new Promise(r => setTimeout(r, deletedCount > 0 ? 2000 : 600));
+
+        if (deletedCount > 0) {
+          currentItem.preDeleted = true;
+        }
+        batch.step = "NAVIGATING_NEXT";
+        await chrome.storage?.local?.set({ activeRelistBatch: batch });
+        chrome.runtime?.sendMessage?.({ action: "PROCESS_NEXT_BATCH_ITEM" });
+        return;
+      }
+    }
+
+    if (safeDeletion && canDeleteOldListing(safeDeletion)) {
+      if (batch && batch.status === "PROCESSING") {
+        batch.step = "DELETING_OLD";
+        await chrome.storage?.local?.set({ activeRelistBatch: batch });
+      }
+      await new Promise(r => setTimeout(r, 800));
+      showHaibaneToast(`🗑️ Eliminando publicación anterior #${safeDeletion.oldListingId}...`);
+      await chrome.storage?.local?.set({ pendingSafeDeletion: null });
+      await deleteListingFromSellingPage(safeDeletion.oldListingId, safeDeletion.title || "", {
+        excludeListingId: safeDeletion.newListingId
+      });
+    }
+
+    await autoLinkSellingPageTwins();
+
+    const latest = await chrome.storage?.local?.get(["activeRelistBatch"]);
+    batch = latest?.activeRelistBatch;
+
+    const readyToAdvance = Boolean(safeDeletion) || batch?.step === "CONFIRMING_TWIN" || batch?.step === "PUBLISHING" || batch?.step === "DELETING_OLD";
+    if (batch && batch.status === "PROCESSING" && batch.step !== "NAVIGATING_NEXT" && readyToAdvance && Array.isArray(batch.queue)) {
       const nextIdx = (batch.currentIndex || 0) + 1;
       if (nextIdx < batch.queue.length) {
+        const nextItem = batch.queue[nextIdx];
+        const nextNeedsDelete = Boolean(nextItem && nextItem.deleteFirst && !nextItem.preDeleted && (nextItem.oldListingId || nextItem.isDuplicateRejected));
         batch.currentIndex = nextIdx;
-        batch.step = "CREATING";
+        batch.step = nextNeedsDelete ? "DELETING_OLD" : "NAVIGATING_NEXT";
         await chrome.storage.local.set({ activeRelistBatch: batch });
-        showHaibaneToast(`🚀 Avanzando a publicación [${nextIdx + 1}/${batch.queue.length}]: "${batch.queue[nextIdx].title}"...`);
+
+        if (nextNeedsDelete) {
+          showHaibaneToast(`🚀 [${nextIdx + 1}/${batch.queue.length}] Limpiando anuncio viejo antes de crear "${nextItem.title}"...`);
+          isBatchSellingCheckActive = false;
+          await checkActiveBatchOnSellingPage();
+          return;
+        }
+
+        showHaibaneToast(`🚀 Avanzando a publicación [${nextIdx + 1}/${batch.queue.length}]: "${nextItem.title}"...`);
         await new Promise(r => setTimeout(r, 1200));
         chrome.runtime.sendMessage({ action: "PROCESS_NEXT_BATCH_ITEM" });
       } else {
         batch.status = "COMPLETED";
-        await chrome.storage.local.set({ activeRelistBatch: null, pendingDeletions: [] });
+        await chrome.storage.local.set({ activeRelistBatch: null, activeCreateContext: null, pendingDeletions: [] });
         showHaibaneToast(`🎉 ¡Lote de renovación completado! Se publicaron las ${batch.queue.length} publicaciones.`);
       }
     }
@@ -989,11 +1726,12 @@ async function checkActiveBatchOnSellingPage() {
 }
 
 /**
- * Detecta y elimina automáticamente todas las publicaciones antiguas que ya tienen
- * una versión renovada en /marketplace/you/selling.
+ * Detecta y elimina automáticamente:
+ * 1) Tarjetas rechazadas por Facebook ("No se publicó porque parece un duplicado")
+ * 2) Publicaciones antiguas duplicadas que ya tienen una versión más reciente en /marketplace/you/selling.
  */
 async function cleanAllOldDuplicates() {
-  showHaibaneToast("🔍 Escaneando publicaciones duplicadas en pantalla...");
+  showHaibaneToast("🔍 Escaneando duplicados y avisos bloqueados en pantalla...");
   // allowDuplicates = true para capturar todas las tarjetas incluyendo duplicados
   const listings = getScannableListings(true);
 
@@ -1002,8 +1740,25 @@ async function cleanAllOldDuplicates() {
     return { success: true, count: 0 };
   }
 
+  // Paso 1: Eliminar tarjetas marcadas con "No se publicó porque parece un duplicado"
+  const blockedDuplicates = listings.filter(item => item.isDuplicateRejected);
+  for (const blocked of blockedDuplicates) {
+    if (getActiveConfirmationDialog()) {
+      await closeDialogSafely();
+      await new Promise(r => setTimeout(r, 400));
+    }
+    showHaibaneToast(`🗑️ Eliminando publicación rechazada por duplicado: "${blocked.fbTitle}"...`);
+    try {
+      await deleteListingFromSellingPage(blocked.fbListingId, blocked.fbTitle, blocked.element);
+    } catch (e) {
+      console.warn("Error eliminando duplicado bloqueado:", e);
+    }
+    await new Promise(r => setTimeout(r, 1200));
+  }
+
+  const remainingListings = listings.filter(item => item.element?.getAttribute?.("data-haibane-deleted") !== "true");
   const groups = new Map();
-  for (const item of listings) {
+  for (const item of remainingListings) {
     const key = normalizeTitle(item.fbTitle);
     if (!groups.has(key)) groups.set(key, []);
     const isReview = /revisando|revisi[oó]n|under review|pendiente/i.test(item.textContent);
@@ -1029,8 +1784,8 @@ async function cleanAllOldDuplicates() {
     }
   }
 
-  let totalDuplicatesDetected = 0;
-  let removedCount = 0;
+  let totalDuplicatesDetected = blockedDuplicates.length;
+  let removedCount = blockedDuplicates.filter(b => b.element?.getAttribute?.("data-haibane-deleted") === "true").length;
 
   for (const [key, items] of groups.entries()) {
     if (items.length > 1) {
@@ -1077,6 +1832,472 @@ async function cleanAllOldDuplicates() {
   return { success: true, count: removedCount, detected: totalDuplicatesDetected };
 }
 
+async function scrollSellingPageProgressively(maxSteps = 10) {
+  let prevHeight = document.body?.scrollHeight || 0;
+  let stableChecks = 0;
+  for (let step = 0; step < maxSteps; step++) {
+    window.scrollTo?.(0, document.body?.scrollHeight || 0);
+    await new Promise(r => setTimeout(r, 650));
+    const currentHeight = document.body?.scrollHeight || 0;
+    if (currentHeight <= prevHeight) {
+      stableChecks++;
+      if (stableChecks >= 2) break;
+    } else {
+      stableChecks = 0;
+      prevHeight = currentHeight;
+    }
+  }
+  window.scrollTo?.(0, 0);
+  await new Promise(r => setTimeout(r, 300));
+}
+
+const DIRECT_RENEW_ACTION_LABELS = new Set([
+  "renovar",
+  "renovar publicación",
+  "renovar publicacion",
+  "renovar en marketplace",
+  "renew",
+  "renew listing"
+]);
+
+const RELIST_RENEW_ACTION_LABELS = new Set([
+  "volver a publicar este artículo",
+  "volver a publicar este articulo",
+  "volver a publicar",
+  "relist this item",
+  "relist"
+]);
+
+function normalizeActionText(rawText) {
+  return String(rawText || "").replace(/\s+/g, " ").trim().toLowerCase();
+}
+
+function hasCooldownIndicator(rawText) {
+  const txt = normalizeActionText(rawText);
+  if (!txt) return false;
+  return (
+    /\(\s*\d+\s*(?:d[ií]as?|days?|horas?|hours?)\s*\)/i.test(txt) ||
+    /\ben\s+\d+\s*(?:d[ií]as?|horas?)\b/i.test(txt) ||
+    /\bin\s+\d+\s*(?:days?|hours?)\b/i.test(txt) ||
+    /\b\d+\s*(?:d[ií]as?|days?)\s*(?:restantes?|left|remaining)?\b/i.test(txt)
+  );
+}
+
+function hasForbiddenRenewText(rawText) {
+  const txt = normalizeActionText(rawText);
+  if (!txt) return false;
+  return (
+    txt.includes("editar") ||
+    /\bedit\b/i.test(txt) ||
+    txt.includes("publicar en más") ||
+    txt.includes("publicar en mas") ||
+    txt.includes("list in more") ||
+    txt.includes("eliminar") ||
+    /\bdelete\b/i.test(txt) ||
+    txt.includes("marcar como") ||
+    txt.includes("mark as") ||
+    txt.includes("promocionar") ||
+    txt.includes("boost") ||
+    txt.includes("compartir") ||
+    txt.includes("share") ||
+    txt.includes("ver publicación") ||
+    txt.includes("ver publicacion") ||
+    txt.includes("ver mensajes") ||
+    txt.includes("marketplace/edit")
+  );
+}
+
+function isElementDisabledOrInactive(el, { ignoreTabIndex = false } = {}) {
+  if (!el) return true;
+  const checkNode = (node, checkTabIndex = !ignoreTabIndex) => {
+    if (!node) return false;
+    if (node.disabled === true) return true;
+    const ariaDisabled = typeof node.getAttribute === "function" ? node.getAttribute("aria-disabled") : node.ariaDisabled;
+    if (String(ariaDisabled || "").trim().toLowerCase() === "true") return true;
+    const disabledAttr = typeof node.getAttribute === "function" ? node.getAttribute("disabled") : undefined;
+    if (disabledAttr !== null && disabledAttr !== undefined && String(disabledAttr).toLowerCase() !== "false") return true;
+    if (checkTabIndex) {
+      const tabIdx = typeof node.getAttribute === "function" ? node.getAttribute("tabindex") : node.tabIndex;
+      if (String(tabIdx ?? "").trim() === "-1") return true;
+    }
+    const ariaHidden = typeof node.getAttribute === "function" ? node.getAttribute("aria-hidden") : node.ariaHidden;
+    if (String(ariaHidden || "").trim().toLowerCase() === "true") return true;
+    if (node.style) {
+      if (node.style.pointerEvents === "none" || node.style.display === "none" || node.style.visibility === "hidden" || node.style.cursor === "not-allowed") return true;
+      const op = parseFloat(node.style.opacity);
+      if (Number.isFinite(op) && op < 0.65) return true;
+    }
+    return false;
+  };
+  if (checkNode(el, !ignoreTabIndex)) return true;
+  if (typeof el.closest === "function") {
+    const disabledAncestor = el.closest('[aria-disabled="true"], [disabled]');
+    if (disabledAncestor && disabledAncestor !== el) return true;
+    const interactiveOwner = el.closest('[role="menuitem"], [role="button"], button');
+    if (interactiveOwner && interactiveOwner !== el && checkNode(interactiveOwner, !ignoreTabIndex)) return true;
+  }
+  if (typeof window !== "undefined" && typeof window.getComputedStyle === "function") {
+    try {
+      const cs = window.getComputedStyle(el);
+      if (cs) {
+        if (cs.pointerEvents === "none" || cs.display === "none" || cs.visibility === "hidden" || cs.cursor === "not-allowed") return true;
+        const op = parseFloat(cs.opacity);
+        if (Number.isFinite(op) && op < 0.65) return true;
+      }
+    } catch (_) {}
+  }
+  return false;
+}
+
+function isForbiddenNavigationOrEditTarget(el) {
+  if (!el) return true;
+  const tag = String(el.tagName || "").toUpperCase();
+  const getHref = (node) => (typeof node?.getAttribute === "function" ? node.getAttribute("href") : node?.href) || "";
+  const href = String(getHref(el) || "").toLowerCase();
+  if (tag === "A" && href) return true;
+  if (/\/marketplace\/edit|listing_id=|\/marketplace\/item/i.test(href)) return true;
+  if (typeof el.closest === "function") {
+    const linkAncestor = el.closest("a[href]");
+    if (linkAncestor) return true;
+  }
+  if (typeof el.querySelector === "function") {
+    const childLink = el.querySelector('a[href*="/marketplace/edit"], a[href*="listing_id="], a[href*="/marketplace/item"]');
+    if (childLink) return true;
+  }
+  return false;
+}
+
+function isRenewActionLabel(rawText, includeRelist = false) {
+  const txt = normalizeActionText(rawText);
+  if (!txt) return false;
+  if (hasForbiddenRenewText(txt)) return false;
+  if (hasCooldownIndicator(txt)) return false;
+  if (DIRECT_RENEW_ACTION_LABELS.has(txt)) return true;
+  if (includeRelist && RELIST_RENEW_ACTION_LABELS.has(txt)) return true;
+  return false;
+}
+
+function isSafeRenewElement(el, includeRelist = false) {
+  if (!el) return false;
+  if (el.id && String(el.id).includes("haibane")) return false;
+  if (typeof el.closest === "function") {
+    if (el.closest("#haibane-sync-widget, #haibane-sync-pill, #haibane-floating-toast, #haibane-publish-hud, #haibane-group-sharer-banner")) {
+      return false;
+    }
+    const dialog = el.closest('div[role="dialog"]');
+    if (dialog && !el.closest('div[role="menu"], [role="menu"]')) {
+      const dlgTxt = normalizeActionText(dialog.innerText || dialog.textContent || "");
+      if (dlgTxt.includes("publicar en más lugares") || dlgTxt.includes("publicar en mas lugares") || dlgTxt.includes("editar publicación") || dlgTxt.includes("editar publicacion")) {
+        return false;
+      }
+    }
+  }
+  if (typeof el.querySelector === "function" && el.querySelector('[aria-disabled="true"], [disabled]')) return false;
+  if (isForbiddenNavigationOrEditTarget(el)) return false;
+  if (isElementDisabledOrInactive(el)) return false;
+  const txt = normalizeActionText(el.innerText || el.textContent || "");
+  const aria = normalizeActionText(typeof el.getAttribute === "function" ? el.getAttribute("aria-label") : (el.ariaLabel || ""));
+  if (hasForbiddenRenewText(txt) || hasForbiddenRenewText(aria)) return false;
+  if (hasCooldownIndicator(txt) || hasCooldownIndicator(aria)) return false;
+  return (txt ? isRenewActionLabel(txt, includeRelist) : false) || (aria ? isRenewActionLabel(aria, includeRelist) : false);
+}
+
+function isSafeDeleteMenuItem(el) {
+  if (!el) return false;
+  if (isForbiddenNavigationOrEditTarget(el)) return false;
+  if (isElementDisabledOrInactive(el, { ignoreTabIndex: true })) return false;
+  const txt = normalizeActionText(el.innerText || el.textContent || (typeof el.getAttribute === "function" ? el.getAttribute("aria-label") : "") || "");
+  if (!txt) return false;
+  if (
+    txt.includes("cancelar") ||
+    txt.includes("cancel") ||
+    txt.includes("cerrar") ||
+    txt.includes("editar") ||
+    /\bedit\b/i.test(txt) ||
+    txt.includes("publicar en más") ||
+    txt.includes("publicar en mas") ||
+    txt.includes("list in more") ||
+    txt.includes("marcar como") ||
+    txt.includes("mark as") ||
+    txt.includes("renovar") ||
+    txt.includes("renew")
+  ) {
+    return false;
+  }
+  return (
+    txt === "eliminar publicación" ||
+    txt === "eliminar publicacion" ||
+    txt === "eliminar artículo" ||
+    txt === "eliminar articulo" ||
+    txt === "delete listing" ||
+    txt === "eliminar" ||
+    txt === "delete"
+  );
+}
+
+function findCardMenuButton(cardEl) {
+  if (!cardEl || typeof cardEl.querySelectorAll !== "function") return null;
+  if (cardEl.getAttribute?.("role") === "dialog" || cardEl.closest?.('div[role="dialog"]')) return null;
+  const buttons = Array.from(cardEl.querySelectorAll('div[role="button"], button'));
+  const safeButtons = buttons.filter(b => {
+    if (!b || (b.id && String(b.id).includes("haibane"))) return false;
+    if (b.closest?.('div[role="dialog"]')) return false;
+    if (isElementDisabledOrInactive(b, { ignoreTabIndex: true })) return false;
+    if (isForbiddenNavigationOrEditTarget(b)) return false;
+    const aria = normalizeActionText(typeof b.getAttribute === "function" ? b.getAttribute("aria-label") : (b.ariaLabel || ""));
+    const txt = normalizeActionText(b.innerText || b.textContent || "");
+    const combined = `${aria} ${txt}`.trim();
+    if (
+      combined.includes("publicar en más") ||
+      combined.includes("publicar en mas") ||
+      combined.includes("list in more") ||
+      combined.includes("editar") ||
+      /\bedit\b/i.test(combined) ||
+      combined.includes("eliminar") ||
+      /\bdelete\b/i.test(combined) ||
+      combined.includes("marcar como") ||
+      combined.includes("mark as") ||
+      combined.includes("promocionar") ||
+      combined.includes("boost") ||
+      combined.includes("compartir") ||
+      combined.includes("share") ||
+      combined.includes("ver publicación") ||
+      combined.includes("ver publicacion") ||
+      combined.includes("ver mensajes") ||
+      combined.includes("más información") ||
+      combined.includes("mas informacion") ||
+      /\b(?:informaci[oó]n|info|ayuda|help)\b/i.test(combined) ||
+      combined.includes("agotado") ||
+      combined.includes("vendido") ||
+      combined.includes("disponible") ||
+      combined.includes("renovar") ||
+      /\brenew\b/i.test(combined)
+    ) {
+      return false;
+    }
+    return true;
+  });
+
+  const popupBtn = safeButtons.find(b => {
+    const hp = typeof b.getAttribute === "function" ? b.getAttribute("aria-haspopup") : b.ariaHasPopup;
+    return hp === "menu" || hp === "true";
+  });
+  if (popupBtn) return popupBtn;
+
+  const exactLabelBtn = safeButtons.find(b => {
+    const aria = normalizeActionText(typeof b.getAttribute === "function" ? b.getAttribute("aria-label") : (b.ariaLabel || ""));
+    const txt = normalizeActionText(b.innerText || b.textContent || "");
+    const re = /^(?:m[aá]s(?:\s+opciones(?:\s+para\b.*)?)?|opciones(?:\s+de\b.*)?|acciones(?:\s+de\b.*)?|more(?:\s+options(?:\s+for\b.*)?)?|\.\.\.|…)$/i;
+    return re.test(aria) || re.test(txt);
+  });
+  if (exactLabelBtn) return exactLabelBtn;
+
+  const iconOnlyBtns = safeButtons.filter(b => {
+    const txt = normalizeActionText(b.innerText || b.textContent || "");
+    if (txt && txt !== "..." && txt !== "…") return false;
+    return Boolean(b.querySelector?.("svg") || b.querySelector?.("i") || txt === "..." || txt === "…");
+  });
+  return iconOnlyBtns[iconOnlyBtns.length - 1] || null;
+}
+
+async function closeOpenMenusWithEscape(menuBtn = null) {
+  const keyInit = { key: "Escape", bubbles: true, cancelable: true, composed: true };
+  const dispatchEsc = (target) => {
+    try {
+      if (target && typeof target.dispatchEvent === "function") {
+        target.dispatchEvent(new KeyboardEvent("keydown", keyInit));
+        target.dispatchEvent(new KeyboardEvent("keyup", keyInit));
+      }
+    } catch (_) {}
+  };
+
+  const openMenus = Array.from(document.querySelectorAll('div[role="menu"]'));
+  for (const m of openMenus) dispatchEsc(m);
+  if (document.activeElement && document.activeElement !== document.body) {
+    dispatchEsc(document.activeElement);
+  }
+  if (menuBtn) dispatchEsc(menuBtn);
+  dispatchEsc(document);
+  if (typeof window !== "undefined") dispatchEsc(window);
+
+  for (let attempt = 0; attempt < 6; attempt++) {
+    await new Promise(r => setTimeout(r, 80));
+    const remaining = Array.from(document.querySelectorAll('div[role="menu"]')).filter(m => {
+      if (typeof document.body?.contains === "function" && !document.body.contains(m)) return false;
+      return m.style?.display !== "none" && m.style?.visibility !== "hidden";
+    });
+    if (remaining.length === 0) return true;
+    dispatchEsc(remaining[0]);
+    dispatchEsc(document);
+  }
+  return Array.from(document.querySelectorAll('div[role="menu"]')).length === 0;
+}
+
+/**
+ * Auto-renovación rápida de visibilidad en Facebook Marketplace (Bump nativo de 1-clic).
+ * Incluye auto-scroll progresivo, detección dentro del menú ⋯, opción "Volver a publicar este artículo",
+ * pre-conteo seguro sin clics erróneos y pausa humana aleatoria (1.2s–2.2s) entre clics.
+ */
+async function autoClickFacebookRenewButtons(options = {}) {
+  const { includeRelist = false, dryRunCountOnly = false } = options || {};
+  if (!window.location.href.includes("/marketplace/you/selling")) {
+    showHaibaneToast("⚠️ Debes estar en facebook.com/marketplace/you/selling");
+    return {
+      success: false,
+      availableCount: 0,
+      count: 0,
+      error: "Abre la sección 'Tus publicaciones' en Facebook Marketplace para renovar."
+    };
+  }
+
+  showHaibaneToast(dryRunCountOnly
+    ? "🔍 Cargando y contando publicaciones disponibles para renovar..."
+    : "🔍 Cargando publicaciones en pantalla antes de renovar...");
+  await scrollSellingPageProgressively(10);
+  await closeOpenMenusWithEscape();
+
+  // 1. Localizar botones directos visibles y habilitados en la página (evitar duplicados anidados)
+  const allActionEls = Array.from(document.querySelectorAll('div[role="button"], button, span[role="button"]'));
+  const rawRenewButtons = allActionEls.filter(btn => isSafeRenewElement(btn, includeRelist));
+  const renewButtons = rawRenewButtons.filter((btn, i) =>
+    !rawRenewButtons.some((other, j) => j !== i && typeof other.contains === "function" && other.contains(btn))
+  );
+
+  // 2. Identificar tarjetas disponibles sin botón directo ni duplicadas para revisar menú contextual ⋯
+  const cards = getScannableListings(true, false);
+  const seenMenuBtns = new Set();
+  const cardsForMenuCheck = cards.filter(card => {
+    if (!card.element) return false;
+    if (card.element.getAttribute?.("role") === "dialog" || card.element.closest?.('div[role="dialog"]')) return false;
+    if (renewButtons.some(btn => card.element.contains(btn))) return false;
+    const menuBtn = findCardMenuButton(card.element);
+    if (!menuBtn || seenMenuBtns.has(menuBtn)) return false;
+    seenMenuBtns.add(menuBtn);
+    return true;
+  });
+
+  let availableCount = renewButtons.length;
+  let renewedCount = 0;
+
+  if (dryRunCountOnly) {
+    let menuMatches = 0;
+    for (const card of cardsForMenuCheck) {
+      const menuBtn = findCardMenuButton(card.element);
+      if (!menuBtn) continue;
+      try {
+        await closeOpenMenusWithEscape();
+        if (getActiveConfirmationDialog()) continue;
+        menuBtn.scrollIntoView?.({ block: "center", inline: "nearest" });
+        await new Promise(r => setTimeout(r, 150));
+        await triggerFacebookClick(menuBtn);
+        let foundInMenu = false;
+        for (let attempt = 0; attempt < 4; attempt++) {
+          await new Promise(r => setTimeout(r, 180));
+          const menuEls = Array.from(document.querySelectorAll('div[role="menu"] div[role="menuitem"], div[role="menu"] [role="menuitem"], div[role="menu"] div[role="button"]'));
+          if (menuEls.some(el => isSafeRenewElement(el, includeRelist))) {
+            foundInMenu = true;
+            break;
+          }
+        }
+        if (foundInMenu) menuMatches++;
+      } catch (_) {
+      } finally {
+        await closeOpenMenusWithEscape(menuBtn);
+      }
+    }
+    availableCount += menuMatches;
+    showHaibaneToast(`⚡ Detectadas ${availableCount} publicación(es) listas para renovar.`);
+    return {
+      success: true,
+      availableCount,
+      count: 0,
+      message: `${availableCount} publicación(es) disponibles para renovar.`
+    };
+  }
+
+  if (renewButtons.length > 0) {
+    showHaibaneToast(`⚡ Detectadas ${renewButtons.length} publicaciones directas para renovar. Procesando...`);
+    for (let i = 0; i < renewButtons.length; i++) {
+      const btn = renewButtons[i];
+      if (!isSafeRenewElement(btn, includeRelist)) continue;
+      try {
+        btn.scrollIntoView({ behavior: "smooth", block: "center" });
+        await new Promise(r => setTimeout(r, 450));
+        if (!isSafeRenewElement(btn, includeRelist)) continue;
+        await triggerFacebookClick(btn);
+        renewedCount++;
+        showHaibaneToast(`✓ [${renewedCount}/${renewButtons.length}] Publicación renovada con éxito.`);
+        const delayMs = 1200 + Math.floor(Math.random() * 1001);
+        await new Promise(r => setTimeout(r, delayMs));
+
+        const confirmDialog = getActiveConfirmationDialog();
+        if (confirmDialog) {
+          await closeDialogSafely(confirmDialog);
+          await new Promise(r => setTimeout(r, 350));
+        }
+      } catch (err) {
+        console.warn("[Haibane Sync] Error pulsando botón renovar:", err);
+      }
+    }
+  }
+
+  // 3. Revisar menú ⋯ de tarjetas sin botón directo
+  for (const card of cardsForMenuCheck) {
+    const menuBtn = findCardMenuButton(card.element);
+    if (!menuBtn) continue;
+
+    try {
+      await closeOpenMenusWithEscape();
+      menuBtn.scrollIntoView({ behavior: "smooth", block: "center" });
+      await new Promise(r => setTimeout(r, 300));
+      await triggerFacebookClick(menuBtn);
+      let targetItem = null;
+      for (let attempt = 0; attempt < 4; attempt++) {
+        await new Promise(r => setTimeout(r, 200));
+        const menuEls = Array.from(document.querySelectorAll('div[role="menu"] div[role="menuitem"], div[role="menu"] [role="menuitem"], div[role="menu"] div[role="button"]'));
+        targetItem = menuEls.find(el => isSafeRenewElement(el, includeRelist));
+        if (targetItem) break;
+      }
+
+      if (targetItem && isSafeRenewElement(targetItem, includeRelist)) {
+        availableCount++;
+        await triggerFacebookClick(targetItem);
+        renewedCount++;
+        showHaibaneToast(`✓ Renovada desde menú ⋯ (${renewedCount}): "${card.fbTitle}"`);
+        const delayMs = 1200 + Math.floor(Math.random() * 1001);
+        await new Promise(r => setTimeout(r, delayMs));
+        const confirmDialog = getActiveConfirmationDialog();
+        if (confirmDialog) {
+          await closeDialogSafely(confirmDialog);
+          await new Promise(r => setTimeout(r, 350));
+        }
+      }
+    } catch (err) {
+      console.warn("[Haibane Sync] Error revisando menú ⋯ para renovar:", err);
+    } finally {
+      await closeOpenMenusWithEscape(menuBtn);
+    }
+  }
+
+  if (renewedCount > 0) {
+    showHaibaneToast(`🎉 ¡Éxito! Se renovaron ${renewedCount} de ${availableCount} publicaciones en Facebook Marketplace.`);
+    return {
+      success: true,
+      availableCount,
+      count: renewedCount,
+      message: `Se renovaron ${renewedCount} publicaciones exitosamente.`
+    };
+  }
+
+  showHaibaneToast("✓ No hay botones de 'Renovar' pendientes en este momento (FB habilita cada 7 días).");
+  return {
+    success: true,
+    availableCount,
+    count: 0,
+    message: "No se encontraron botones de renovación pendientes en este momento. Facebook permite renovar cada 7 días. Para anuncios estancados o sin visitas, usa 'Re-publicar de cero'."
+  };
+}
+
 /**
  * FASE 1: Enlace Preventivo y Anti-Duplicados
  * Escanea las publicaciones en pantalla y las empareja con el catálogo web sin duplicar.
@@ -1084,6 +2305,10 @@ async function cleanAllOldDuplicates() {
 async function linkExistingMarketplaceTwins() {
   const info = document.getElementById("haibane-sync-info");
   if (info) info.textContent = "Escaneando publicaciones para enlazar gemelos...";
+
+  if (!cachedWebProducts || cachedWebProducts.length === 0) {
+    await loadCatalogProducts();
+  }
 
   const isSellingPage = window.location.href.includes("/marketplace/you/selling");
   const listings = getScannableListings();
@@ -1099,6 +2324,7 @@ async function linkExistingMarketplaceTwins() {
 
   let newlyLinked = 0;
   let alreadyLinked = 0;
+  const activeFbListingIds = new Set(listings.map(l => String(l.fbListingId)).filter(Boolean));
 
   for (const item of listings) {
     const { fbListingId, fbTitle, lines } = item;
@@ -1115,8 +2341,12 @@ async function linkExistingMarketplaceTwins() {
     let highestScore = 0;
 
     for (const prod of cachedWebProducts) {
-      // Si ya tiene otro ID de Facebook distinto, no asociar
-      if (prod.facebookListingId && fbListingId && String(prod.facebookListingId) !== String(fbListingId)) continue;
+      // Si ya tiene otro ID de Facebook que aún está activo en pantalla, no robar el enlace
+      if (prod.facebookListingId && fbListingId && String(prod.facebookListingId) !== String(fbListingId)) {
+        if (activeFbListingIds.has(String(prod.facebookListingId))) {
+          continue;
+        }
+      }
 
       const score = Math.max(
         computeProductMatchScore(prod.title, fbTitle || ""),
@@ -1130,22 +2360,28 @@ async function linkExistingMarketplaceTwins() {
     }
 
     if (bestMatch && fbListingId) {
-      console.log(`🔗 Emparejamiento Gemelo Detectado: Web "${bestMatch.title}" <==> FB "${fbTitle}" (#${fbListingId})`);
-      const res = await new Promise(resolve => {
-        safeSendMessage({
-          action: "LINK_PRODUCT_TO_FB",
-          productId: bestMatch.id,
-          fbListingId: fbListingId,
-          fbUrl: `https://www.facebook.com/marketplace/item/${fbListingId}/`,
-          collection: bestMatch._collection || activeSyncCollection || "rewards_catalog"
-        }, resolve);
-      });
+      const isRelink = Boolean(bestMatch.facebookListingId && String(bestMatch.facebookListingId) !== String(fbListingId));
+      console.log(`🔗 Emparejamiento Gemelo ${isRelink ? 'Actualizado' : 'Detectado'}: Web "${bestMatch.title}" <==> FB "${fbTitle}" (#${fbListingId})`);
+      const res = await safeSendMessageWithTimeout({
+        action: "LINK_PRODUCT_TO_FB",
+        productId: bestMatch.id,
+        fbListingId: fbListingId,
+        fbUrl: `https://www.facebook.com/marketplace/item/${fbListingId}/`,
+        collection: bestMatch._collection || activeSyncCollection || "rewards_catalog"
+      }, 5000);
       if (res && res.success) {
         bestMatch.facebookListingId = fbListingId;
         newlyLinked++;
-        if (info) info.textContent = `✓ Enlazado: "${bestMatch.title}" con FB #${fbListingId}`;
+        if (info) info.textContent = isRelink ? `✓ Re-vinculado: "${bestMatch.title}" con nuevo FB #${fbListingId}` : `✓ Enlazado: "${bestMatch.title}" con FB #${fbListingId}`;
+        chrome.runtime?.sendMessage({ action: "CATALOG_UPDATED", productId: bestMatch.id, fbListingId });
       }
     }
+  }
+
+  if (newlyLinked > 0) {
+    loadCatalogProducts(() => {
+      chrome.runtime?.sendMessage({ action: "CATALOG_UPDATED" });
+    });
   }
 
   if (info) {
@@ -1162,7 +2398,10 @@ async function linkExistingMarketplaceTwins() {
 /**
  * FASE 2: Detecta productos en la Web que no están en Facebook y ofrece publicarlos
  */
-function checkOrphanWebProducts() {
+async function checkOrphanWebProducts() {
+  if (!cachedWebProducts || cachedWebProducts.length === 0) {
+    await loadCatalogProducts();
+  }
   const orphans = cachedWebProducts.filter(p => !p.facebookListingId && p.status === "ACTIVE");
   const info = document.getElementById("haibane-sync-info");
   if (orphans.length === 0) {
@@ -1183,122 +2422,174 @@ function checkOrphanWebProducts() {
  * Detecta si se cambiaron precios desde el teléfono y actualiza Firestore.
  */
 async function auditMarketplaceListings() {
+  const scanBtn = document.getElementById("haibane-btn-scan-now");
+  if (scanBtn?.disabled) return;
+  const originalBtnText = scanBtn ? scanBtn.textContent : "";
+  if (scanBtn) {
+    scanBtn.disabled = true;
+    scanBtn.textContent = "⏳ Auditando...";
+  }
+
   const info = document.getElementById("haibane-sync-info");
   if (info) info.textContent = "Escaneando precios y estado en pantalla...";
 
-  const listings = getScannableListings();
   let updatedCount = 0;
+  let listings = [];
+  const auditedProductIds = new Set();
+  const auditedFbListingIds = new Set();
 
-  if (listings.length === 0) {
-    if (info) info.textContent = "No hay publicaciones visibles para auditar.";
-    return;
-  }
+  try {
+    if (!cachedWebProducts || cachedWebProducts.length === 0) {
+      await loadCatalogProducts();
+    }
+    listings = getScannableListings(false, true);
 
-  const HIGH_END_REGEX = /(laptop|computadora|notebook|predator|helios|rtx\s*\d+|gtx\s*\d+|radeon|intel\s*(core\s*)?ultra|core\s*i[79]|ryzen\s*[79]|macbook|torre\s*gamer|pc\s*gamer)/i;
-  const ACCESSORY_REGEX = /(auricular|audifono|audífono|headset|earphone|headphone|earbuds|mouse|raton|ratón|teclado|keyboard|pad|alfombrilla|fan|soplador|aspiradora|turbina|cable|adaptador|cargador|charger|funda|case|stand|soporte|mando|control|gamepad|grip|powerbank|power\s*bank|bateria|batería|repetidor|extender|hub|dock|limpiador|protector|mica|vidrio)/i;
+    if (listings.length === 0) {
+      if (info) info.textContent = "No hay publicaciones visibles para auditar.";
+      return;
+    }
 
-  for (const { fbListingId, fbTitle, lines, priceLine, textContent } of listings) {
-    const rawPrice = parseMarketplacePrice(priceLine || textContent);
-    if (rawPrice === null || rawPrice <= 0) continue;
+    const HIGH_END_REGEX = /(laptop|computadora|notebook|predator|helios|rtx\s*\d+|gtx\s*\d+|radeon|intel\s*(core\s*)?ultra|core\s*i[79]|ryzen\s*[79]|macbook|torre\s*gamer|pc\s*gamer)/i;
+    const ACCESSORY_REGEX = /(auricular|audifono|audífono|headset|earphone|headphone|earbuds|mouse|raton|ratón|teclado|keyboard|pad|alfombrilla|fan|soplador|aspiradora|turbina|cable|adaptador|cargador|charger|funda|case|stand|soporte|mando|control|gamepad|grip|powerbank|power\s*bank|bateria|batería|repetidor|extender|hub|dock|limpiador|protector|mica|vidrio)/i;
 
-    for (const prod of cachedWebProducts) {
-      const isDirectTwin = Boolean(fbListingId && prod.facebookListingId && String(prod.facebookListingId) === String(fbListingId));
-      const matchScore = Math.max(
-        computeProductMatchScore(prod.title, fbTitle || ""),
-        ...lines.map(l => computeProductMatchScore(prod.title, l))
-      );
-      const isMatch = isDirectTwin || matchScore >= 0.70;
+    for (const { fbListingId, fbTitle, lines, priceLine, textContent } of listings) {
+      if (fbListingId && auditedFbListingIds.has(String(fbListingId))) continue;
 
-      if (isMatch) {
-        const isSoldOnFb = isListingSold(textContent, lines);
+      const isSoldOnFb = isListingSold(textContent, lines);
+      const rawPrice = parseMarketplacePrice(priceLine || textContent);
 
-        if (isSoldOnFb && prod.status !== "SOLD_OUT") {
-          console.log(`✦ "${prod.title}" marcada como VENDIDA en Facebook. Sincronizando...`);
-          const res = await new Promise(resolve => {
-            safeSendMessage({
+      // Si NO está vendido en Facebook, requerir precio válido mayor a 10
+      if (!isSoldOnFb) {
+        if (rawPrice === null || rawPrice <= 0) continue;
+        if (rawPrice <= 10) {
+          console.log(`[Haibane Sync] Precio simbólico/gancho en FB (${rawPrice}) para "${fbTitle}". Omitiendo sincronización.`);
+          continue;
+        }
+      }
+
+      for (const prod of cachedWebProducts) {
+        if (auditedProductIds.has(prod.id)) continue;
+
+        const isDirectTwin = Boolean(fbListingId && prod.facebookListingId && String(prod.facebookListingId) === String(fbListingId));
+        const matchScore = Math.max(
+          computeProductMatchScore(prod.title, fbTitle || ""),
+          ...lines.map(l => computeProductMatchScore(prod.title, l))
+        );
+        const isMatch = isDirectTwin || matchScore >= 0.70;
+
+        if (isMatch) {
+          auditedProductIds.add(prod.id);
+          if (fbListingId) auditedFbListingIds.add(String(fbListingId));
+
+          if (isSoldOnFb && prod.status !== "SOLD_OUT") {
+            console.log(`✦ "${prod.title}" marcada como VENDIDA en Facebook. Sincronizando...`);
+            const res = await safeSendMessageWithTimeout({
               action: "MARK_SOLD_IN_FIRESTORE",
               productId: prod.id,
               collection: prod._collection || activeSyncCollection
-            }, resolve);
-          });
-          if (res && res.success) {
-            prod.status = "SOLD_OUT";
-            updatedCount++;
-            if (info) info.textContent = `✓ "${prod.title}" marcado como AGOTADO (regla 12h)`;
-          }
-        } else {
-          // Publicación ACTIVA en Facebook: Si en la tienda web estaba erróneamente como SOLD_OUT, restaurarla
-          if (prod.status === "SOLD_OUT") {
-            console.log(`✦ "${prod.title}" está ACTIVA en Facebook. Restaurando a ACTIVE en tienda web...`);
-            const reactRes = await new Promise(resolve => {
-              safeSendMessage({
+            }, 8000);
+            if (res && res.success && res.result !== false) {
+              prod.status = "SOLD_OUT";
+              prod.stock = 0;
+              updatedCount++;
+              if (info) info.textContent = `✓ "${prod.title}" marcado como AGOTADO`;
+              chrome.runtime?.sendMessage({ action: "CATALOG_UPDATED", productId: prod.id, status: "SOLD_OUT", stock: 0 });
+            }
+          } else if (!isSoldOnFb) {
+            // Publicación ACTIVA en Facebook: Si en la tienda web estaba erróneamente como SOLD_OUT, restaurarla
+            if (prod.status === "SOLD_OUT") {
+              console.log(`✦ "${prod.title}" está ACTIVA en Facebook. Restaurando a ACTIVE en tienda web...`);
+              const reactRes = await safeSendMessageWithTimeout({
                 action: "REACTIVATE_PRODUCT_IN_FIRESTORE",
                 productId: prod.id,
                 collection: prod._collection || activeSyncCollection
-              }, resolve);
-            });
-            if (reactRes && reactRes.success) {
-              prod.status = "ACTIVE";
-              updatedCount++;
-              if (info) info.textContent = `✓ "${prod.title}" reactivado a DISPONIBLE`;
+              }, 8000);
+              if (reactRes && reactRes.success && reactRes.result !== false) {
+                prod.status = "ACTIVE";
+                if (typeof prod.stock === "number" && prod.stock <= 0) prod.stock = 1;
+                updatedCount++;
+                if (info) info.textContent = `✓ "${prod.title}" reactivado a DISPONIBLE`;
+                chrome.runtime?.sendMessage({ action: "CATALOG_UPDATED", productId: prod.id, status: "ACTIVE" });
+              }
+            }
+
+            if (rawPrice !== null && rawPrice > 10) {
+              // Normalización bimoneda de precios canónicos de Facebook
+              const isAccessory = ACCESSORY_REGEX.test(prod.title || fbTitle || "");
+              const isHighEnd = !isAccessory && HIGH_END_REGEX.test(prod.title || fbTitle || "");
+
+              let newUsd = 0;
+              let newNio = 0;
+
+              if (isHighEnd && rawPrice >= 250 && rawPrice < 5000) {
+                // Hardware de alto valor publicado en Dólares ($1,100 USD -> C$ 40,700 NIO)
+                newUsd = Number(rawPrice.toFixed(2));
+                newNio = Math.round(newUsd * 37.0);
+              } else if (isHighEnd && rawPrice >= 5000) {
+                newNio = Math.round(rawPrice);
+                newUsd = Number((newNio / 37.0).toFixed(2));
+              } else {
+                // Catálogo general publicado en Córdobas (C$ 850, C$ 1350, C$ 650, etc.)
+                newNio = Math.round(rawPrice);
+                newUsd = Number((newNio / 37.0).toFixed(2));
+              }
+
+              const currentNio = Number(prod.priceNio || Math.round((prod.priceUsd || 0) * 37.0));
+              const currentUsd = Number(prod.priceUsd || (currentNio / 37.0));
+              const diffNio = Math.abs(newNio - currentNio);
+              const diffUsd = Math.abs(newUsd - currentUsd);
+
+              // Protección contra caídas extremas artificiales (> 80% de desplome no autorizado)
+              if (currentNio >= 200 && newNio < currentNio * 0.2) {
+                console.warn(`[Haibane Sync] Desplome anormal descartado para "${prod.title}": FB=C$${newNio} vs Web=C$${currentNio}.`);
+                continue;
+              }
+
+              if (diffNio >= 5 || diffUsd >= 0.20) {
+                console.log(`✦ Desfase detectado para "${prod.title}": Web=C$${currentNio} ($${currentUsd}) vs FB=C$${newNio} ($${newUsd})`);
+                const res = await safeSendMessageWithTimeout({
+                  action: "SYNC_PRICE_TO_FIRESTORE",
+                  productId: prod.id,
+                  newPriceUsd: newUsd,
+                  newPriceNio: newNio,
+                  fbListingId: fbListingId || prod.facebookListingId || "",
+                  maxDiscountPct: prod.maxDiscountPct !== undefined ? prod.maxDiscountPct : 10,
+                  collection: prod._collection || activeSyncCollection
+                }, 8000);
+                if (res && res.success) {
+                  prod.priceUsd = newUsd;
+                  prod.priceNio = newNio;
+                  if (fbListingId) prod.facebookListingId = fbListingId;
+                  updatedCount++;
+                  if (info) info.textContent = `✓ Actualizado "${prod.title}" -> C$ ${newNio.toLocaleString()} ($${newUsd} USD)`;
+                  chrome.runtime?.sendMessage({ action: "CATALOG_UPDATED", productId: prod.id, priceNio: newNio, priceUsd: newUsd, fbListingId });
+                }
+              }
             }
           }
-          // Normalización bimoneda de precios canónicos de Facebook
-          const isAccessory = ACCESSORY_REGEX.test(prod.title || fbTitle || "");
-          const isHighEnd = !isAccessory && HIGH_END_REGEX.test(prod.title || fbTitle || "");
-
-          let newUsd = 0;
-          let newNio = 0;
-
-          if (isHighEnd && rawPrice >= 250 && rawPrice < 5000) {
-            // Hardware de alto valor publicado en Dólares ($1,100 USD -> C$ 40,700 NIO)
-            newUsd = Number(rawPrice.toFixed(2));
-            newNio = Math.round(newUsd * 37.0);
-          } else if (isHighEnd && rawPrice >= 5000) {
-            newNio = Math.round(rawPrice);
-            newUsd = Number((newNio / 37.0).toFixed(2));
-          } else {
-            // Catálogo general publicado en Córdobas (C$ 850, C$ 1350, C$ 650, etc.)
-            newNio = Math.round(rawPrice);
-            newUsd = Number((newNio / 37.0).toFixed(2));
-          }
-
-          const currentNio = Number(prod.priceNio || Math.round((prod.priceUsd || 0) * 37.0));
-          const currentUsd = Number(prod.priceUsd || (currentNio / 37.0));
-          const diffNio = Math.abs(newNio - currentNio);
-          const diffUsd = Math.abs(newUsd - currentUsd);
-
-          if (diffNio >= 5 || diffUsd >= 0.20) {
-            console.log(`✦ Desfase detectado para "${prod.title}": Web=C$${currentNio} ($${currentUsd}) vs FB=C$${newNio} ($${newUsd})`);
-            const res = await new Promise(resolve => {
-              safeSendMessage({
-                action: "SYNC_PRICE_TO_FIRESTORE",
-                productId: prod.id,
-                newPriceUsd: newUsd,
-                newPriceNio: newNio,
-                fbListingId: fbListingId || prod.facebookListingId || "",
-                maxDiscountPct: prod.maxDiscountPct !== undefined ? prod.maxDiscountPct : 10,
-                collection: prod._collection || activeSyncCollection
-              }, resolve);
-            });
-            if (res && res.success) {
-              prod.priceUsd = newUsd;
-              prod.priceNio = newNio;
-              if (fbListingId) prod.facebookListingId = fbListingId;
-              updatedCount++;
-              if (info) info.textContent = `✓ Actualizado "${prod.title}" -> C$ ${newNio.toLocaleString()} ($${newUsd} USD)`;
-            }
-          }
+          break; // Coincidencia procesada para esta publicación
         }
-        break; // Coincidencia procesada para esta publicación
       }
     }
-  }
 
-  if (info) {
-    info.textContent = updatedCount > 0 
-      ? `✓ ${updatedCount} precio(s)/estado(s) sincronizado(s) con éxito.` 
-      : `Todo sincronizado (${listings.length} publicaciones analizadas).`;
+    if (updatedCount > 0) {
+      loadCatalogProducts(() => {
+        chrome.runtime?.sendMessage({ action: "CATALOG_UPDATED" });
+      });
+    }
+  } catch (err) {
+    console.error("[Haibane Sync] Error en auditMarketplaceListings:", err);
+    if (info) info.textContent = `⚠️ Error en auditoría: ${err?.message || "Desconocido"}`;
+  } finally {
+    if (scanBtn) {
+      scanBtn.disabled = false;
+      scanBtn.textContent = originalBtnText || "🔄 Auditar Precios";
+    }
+    if (info && !info.textContent.startsWith("⚠️")) {
+      info.textContent = updatedCount > 0 
+        ? `✓ ${updatedCount} precio(s)/estado(s) sincronizado(s) con éxito.` 
+        : `✓ Todo sincronizado (${listings.length} publicaciones analizadas).`;
+    }
   }
 }
 
@@ -1621,11 +2912,44 @@ function extractHighResPhotosFromFacebookHtml(html, listingId = "") {
 }
 
 /**
- * Remasteriza y mejora la resolución/nitidez de una imagen usando Canvas HD.
- * 1. Mantiene estrictamente la relación de aspecto original (cero recorte).
- * 2. Si la imagen es menor a 900px, escala suavemente hasta un máximo seguro de 2.0x.
- * 3. Aplica filtro Unsharp Mask de micro-contraste para compensar la compresión previa de Meta.
- * 4. Exporta a JPEG con calidad 0.95 sin alterar la memoria.
+ * Detecta y elimina parámetros de miniaturas/compresión de proveedores (Temu/KWCDN, AliExpress, Amazon, Shopify)
+ * para descargar la imagen master original en máxima resolución HD.
+ */
+function upgradeImageUrlToMasterHd(url) {
+  if (!url || typeof url !== "string") return url;
+  let clean = url.trim();
+
+  // 1. AliExpress / AliCDN: Sc3196318bbde40d19e0f230c1e61a725b.jpg_220x220q75.jpg_.avif -> .jpg (master 1000px+)
+  if (clean.includes("aliexpress") || clean.includes("alicdn.com")) {
+    clean = clean.replace(/_\d+x\d+[^?#]*(\.avif|\.webp|\.jpg)?/gi, "");
+    clean = clean.replace(/\.jpg_\.(avif|webp)$/i, ".jpg").replace(/\.png_\.(avif|webp)$/i, ".png");
+  }
+
+  // 2. Temu / KWCDN: goods.jpeg?imageView2/2/w/800/q/70/format/avif -> .jpeg (master 1600px+ sin comprimir)
+  if (clean.includes("kwcdn.com")) {
+    clean = clean.replace(/\?imageView2.*$/i, "");
+  }
+
+  // 3. Amazon: ._AC_SL1500_.jpg / ._AC_US40_.jpg -> ._AC_SL1500_.jpg
+  if (clean.includes("media-amazon.com") || clean.includes("images-amazon.com")) {
+    clean = clean.replace(/\._[A-Z0-9_,]+_\./i, "._AC_SL1500_.");
+  }
+
+  // 4. Shopify / Marvo / Tiendas ecommerce: quitar sufijos de thumbnail (_small, _thumb, &width=...)
+  if (clean.includes("cdn/shop") || clean.includes("cdn.shopify.com")) {
+    clean = clean.replace(/_(?:pico|icon|thumb|small|compact|medium|large|grande|1024x1024|2048x2048)(\.[a-z]+)/gi, "$1");
+    clean = clean.replace(/[?&]width=\d+/gi, "");
+  }
+
+  return clean;
+}
+
+/**
+ * Optimiza y garantiza la máxima fidelidad y nitidez de una imagen para Facebook Marketplace.
+ * - Si la imagen ya tiene dimensiones HD (>=600px) y formato estándar (JPEG/PNG/WebP), PRESERVA
+ *   el archivo original intacto para evitar pérdida generacional (generation loss) y sin marcos blancos.
+ * - Si la imagen es formato AVIF (incompatible con la carga directa en Facebook) o es pequeña (<600px),
+ *   la convierte/escala limpiamente en Canvas a JPEG 0.96 conservando su relación de aspecto original.
  */
 async function enhanceImageWithCanvasHD(blob) {
   if (!blob || !blob.type || !blob.type.includes("image")) return blob;
@@ -1640,78 +2964,40 @@ async function enhanceImageWithCanvasHD(blob) {
           const origH = img.naturalHeight || img.height;
           if (origW < 10 || origH < 10) return resolve(blob);
 
-          // Facebook Marketplace exige proporción cuadrada 1:1 para evitar barras difuminadas/estiradas gigantes
+          const isStandardFormat = blob.type === "image/jpeg" || blob.type === "image/png" || blob.type === "image/webp";
+
+          // 1. Preservar archivos originales HD que ya son estándar (CERO degradación o recompresión)
+          if (origW >= 600 && origH >= 600 && isStandardFormat) {
+            console.log(`✓ Haibane HD: Imagen nativa de alta fidelidad (${origW}x${origH}, ${(blob.size/1024).toFixed(1)} KB). Preservando master original sin recompresión.`);
+            return resolve(blob);
+          }
+
+          // 2. Si es AVIF o miniatura pequeña, escalar suavemente a resolución nítida sin recortar ni rellenar con barras
           const maxDim = Math.max(origW, origH);
-          let targetSize = Math.max(900, maxDim);
-          if (targetSize > 1600) targetSize = 1600; // Evitar saturación de memoria en navegador
+          const scale = maxDim < 600 ? Math.min(2.0, 960 / maxDim) : 1.0;
+          const targetW = Math.round(origW * scale);
+          const targetH = Math.round(origH * scale);
 
           const canvas = document.createElement("canvas");
-          canvas.width = targetSize;
-          canvas.height = targetSize;
-          const ctx = canvas.getContext("2d", { willReadFrequently: true });
+          canvas.width = targetW;
+          canvas.height = targetH;
+          const ctx = canvas.getContext("2d");
           if (!ctx) return resolve(blob);
-
-          // Fondo blanco puro estándar para ecommerce (#FFFFFF) que previene el difuminado de Meta
-          ctx.fillStyle = "#FFFFFF";
-          ctx.fillRect(0, 0, targetSize, targetSize);
-
-          // Escala proporcional manteniendo la imagen completa centrada en el cuadrado 1:1
-          const aspect = origW / origH;
-          let drawW = targetSize;
-          let drawH = targetSize;
-          if (aspect > 1) {
-            // Imagen horizontal: ajustar altura proporcionalmente
-            drawH = Math.round(targetSize / aspect);
-          } else if (aspect < 1) {
-            // Imagen vertical: ajustar ancho proporcionalmente
-            drawW = Math.round(targetSize * aspect);
-          }
-          const posX = Math.round((targetSize - drawW) / 2);
-          const posY = Math.round((targetSize - drawH) / 2);
 
           ctx.imageSmoothingEnabled = true;
           ctx.imageSmoothingQuality = "high";
-          ctx.drawImage(img, posX, posY, drawW, drawH);
-
-          try {
-            const imgData = ctx.getImageData(0, 0, targetSize, targetSize);
-            const data = imgData.data;
-            const copy = new Uint8ClampedArray(data);
-            const w = targetSize;
-            const h = targetSize;
-            const weight = 0.15; // Micro-enfoque sutil y seguro
-
-            for (let y = 1; y < h - 1; y++) {
-              const row = y * w * 4;
-              const rowAbove = (y - 1) * w * 4;
-              const rowBelow = (y + 1) * w * 4;
-              for (let x = 1; x < w - 1; x++) {
-                const idx = row + (x * 4);
-                for (let c = 0; c < 3; c++) {
-                  const val = copy[idx + c];
-                  const up = copy[rowAbove + (x * 4) + c];
-                  const down = copy[rowBelow + (x * 4) + c];
-                  const left = copy[row + ((x - 1) * 4) + c];
-                  const right = copy[row + ((x + 1) * 4) + c];
-                  const laplacian = (4 * val) - (up + down + left + right);
-                  data[idx + c] = Math.min(255, Math.max(0, val + (weight * laplacian)));
-                }
-              }
-            }
-            ctx.putImageData(imgData, 0, 0);
-          } catch (filterErr) {
-            console.warn("Haibane: Filtro unsharp mask omitido:", filterErr);
-          }
+          ctx.drawImage(img, 0, 0, targetW, targetH);
 
           canvas.toBlob((enhancedBlob) => {
             if (enhancedBlob && enhancedBlob.size > 1000) {
+              console.log(`✓ Haibane HD: Imagen convertida a master JPEG (${targetW}x${targetH}, ${(enhancedBlob.size/1024).toFixed(1)} KB).`);
               resolve(enhancedBlob);
             } else {
               resolve(blob);
             }
-          }, "image/jpeg", 0.95);
+          }, "image/jpeg", 0.96);
         } catch (err) {
-          console.warn("Haibane: Fallo en remasterización Canvas HD:", err);
+          console.warn("Haibane: Fallo en optimización de imagen HD:", err);
           resolve(blob);
         }
       };
@@ -1727,16 +3013,19 @@ async function enhanceImageWithCanvasHD(blob) {
 }
 
 /**
- * Descarga una foto desde Facebook CDN garantizando que los parámetros de consulta (&amp; -> &)
- * estén decodificados limpiamente para que la firma de seguridad (oh, oe) sea válida y no devuelva 403.
+ * Descarga una foto desde CDN garantizando que los parámetros de consulta (&amp; -> &)
+ * y miniaturas de proveedores se reemplacen por el master original en alta resolución HD.
  */
 async function fetchCleanFbPhotoBlob(url) {
   if (!url || typeof url !== "string") return null;
 
-  // 1. Limpieza rigurosa de entidades HTML en URL (&amp; -> &) y caracteres de escape
-  const cleanUrl = url.replaceAll("&amp;", "&").replaceAll("\\/", "/").trim();
+  // 1. Mejorar URL a master de alta resolución HD eliminando restricciones de miniaturas
+  const upgradedUrl = upgradeImageUrlToMasterHd(url);
 
-  // 2. Descarga con URL limpia manteniendo la firma original intacta
+  // 2. Limpieza rigurosa de entidades HTML en URL (&amp; -> &) y caracteres de escape
+  const cleanUrl = upgradedUrl.replaceAll("&amp;", "&").replaceAll("\\/", "/").trim();
+
+  // 3. Descarga con URL limpia manteniendo la firma original intacta
   try {
     const res = await fetch(cleanUrl);
     if (res.ok) {
@@ -1745,13 +3034,27 @@ async function fetchCleanFbPhotoBlob(url) {
         return blob;
       }
     } else {
-      console.warn(`Haibane: Respuesta HTTP ${res.status} al descargar foto:`, cleanUrl);
+      console.warn(`Haibane: Respuesta HTTP ${res.status} al descargar foto master:`, cleanUrl);
     }
   } catch (err) {
-    console.warn("Haibane: Error de red en content-script al descargar foto:", err);
+    console.warn("Haibane: Error de red en content-script al descargar foto master:", err);
   }
 
-  // 3. Fallback seguro mediante Service Worker para sortear posibles restricciones CORS
+  // 4. Fallback con URL original si la master diera error
+  if (cleanUrl !== url) {
+    try {
+      const fallbackUrl = url.replaceAll("&amp;", "&").replaceAll("\\/", "/").trim();
+      const resFallback = await fetch(fallbackUrl);
+      if (resFallback.ok) {
+        const blob = await resFallback.blob();
+        if (blob && blob.size > 500 && blob.type.includes("image")) {
+          return blob;
+        }
+      }
+    } catch {}
+  }
+
+  // 5. Fallback seguro mediante Service Worker para sortear posibles restricciones CORS
   try {
     const bgRes = await new Promise(resolve => {
       chrome.runtime?.sendMessage({ action: "FETCH_IMAGE_BLOB", url: cleanUrl }, resolve);
@@ -2121,7 +3424,7 @@ async function expandAndFillDescription(product) {
     let formattedDesc = "";
     try {
       const aiResponse = await new Promise((resolve) => {
-        const timeout = setTimeout(() => resolve(null), 3000);
+        const timeout = setTimeout(() => resolve(null), 5000);
         safeSendMessage({
           action: "GENERATE_AI_DESCRIPTION",
           title: product.title || "",
@@ -2131,9 +3434,15 @@ async function expandAndFillDescription(product) {
           resolve(res);
         });
       });
-      if (aiResponse && aiResponse.success && aiResponse.description) {
-        formattedDesc = aiResponse.description;
-        console.log("✓ Descripción generada con Groq LLM.");
+      if (aiResponse && aiResponse.success) {
+        if (aiResponse.description) {
+          formattedDesc = compactMarketplaceDescription(aiResponse.description);
+          console.log("✓ Descripción generada con LLM.");
+        }
+        if (Array.isArray(aiResponse.tags) && aiResponse.tags.length > 0) {
+          product._aiTags = aiResponse.tags;
+          console.log(`✓ Retenidas ${aiResponse.tags.length} etiquetas generadas con IA para el paso de tags.`);
+        }
       }
     } catch (e) {
       console.warn("Fallo en solicitud IA, usando motor semántico local:", e);
@@ -2172,6 +3481,10 @@ async function expandAndFillDescription(product) {
 function getSmartRoundedPrice(rawNio) {
   if (!rawNio || rawNio <= 0) return 0;
   const num = Math.round(rawNio);
+  // Si ya es un precio comercial entero en córdobas (terminado en 0 o en 5 para < 500)
+  if (num % 10 === 0) return num;
+  if (num < 500 && num % 5 === 0) return num;
+
   if (num < 150) {
     return Math.round(num / 10) * 10;
   } else if (num < 500) {
@@ -2183,65 +3496,128 @@ function getSmartRoundedPrice(rawNio) {
 }
 
 /**
- * Genera hasta 20 etiquetas SEO estratégicas basadas en el nicho del producto
+ * Genera hasta 20 etiquetas SEO estratégicas, priorizando IA (Groq / OmniRoute) y con fallback contextual estricto
  */
-function generateProductSeoTags(product) {
-  const title = (product.title || "").toLowerCase();
-  const desc = (product.description || "").toLowerCase();
-  const fullText = `${title} ${desc}`;
-
-  const tags = new Set();
-
-  // 1. Tags directas por nicho
-  if (/mando|control|gamepad|switch|gamer|gaming|rgb|teclado|mouse/.test(fullText)) {
-    tags.add("gamer");
-    tags.add("gaming");
-    tags.add("videojuegos");
-    tags.add("accesorios gamer");
-    tags.add("setup gamer");
+async function generateProductSeoTags(product) {
+  // 1. Si ya se obtuvieron tags por IA en el paso de descripción, usarlas directamente
+  if (Array.isArray(product._aiTags) && product._aiTags.length >= 8) {
+    console.log(`✓ Usando ${product._aiTags.length} etiquetas contextuales generadas previamente con IA.`);
+    return product._aiTags.slice(0, 20);
   }
 
-  if (/teclado/.test(fullText)) {
+  // 2. Solicitar al servicio de IA generación inteligente basada en título y descripción
+  try {
+    const res = await safeSendMessageWithTimeout({
+      action: "GENERATE_AI_TAGS",
+      title: product.title || "",
+      description: product.description || product.rawDescription || ""
+    }, 6000);
+
+    if (res && res.success && Array.isArray(res.tags) && res.tags.length > 0) {
+      const cleanTags = res.tags
+        .map(t => String(t).toLowerCase().replace(/#/g, "").trim())
+        .filter(t => t.length >= 2 && t.length <= 30);
+      if (cleanTags.length >= 5) {
+        console.log(`✓ IA generó ${cleanTags.length} etiquetas contextuales exclusivas del producto.`);
+        product._aiTags = cleanTags.slice(0, 20);
+        return product._aiTags;
+      }
+    }
+  } catch (err) {
+    console.warn("[Haibane Sync] Fallo solicitando tags por IA, usando fallback contextual:", err);
+  }
+
+  // 3. Fallback inteligente y contextual estricto (SIN cruce de categorías)
+  return generateContextualFallbackTags(product);
+}
+
+function generateContextualFallbackTags(product) {
+  const title = (product.title || "").toLowerCase();
+  const desc = (product.description || product.rawDescription || "").toLowerCase();
+  const tags = new Set();
+
+  const isCoolingPad = /base|cooler|refrigerac|cooling|enfriad|disipad|soporte.*laptop/i.test(title);
+  const isHub = /hub|adaptador|dock|multipuer/i.test(title);
+  const isController = /\b(mando|gamepad|joystick)\b/i.test(title) || /\bcontrol\s+(gamer|inalambrico|para|bluetooth|hall|type-c|gamesir)\b/i.test(title);
+  const isHeadphones = /auricular|audifono|audífono|headset|earphone|headphone|earbuds/i.test(title);
+  const isKeyboard = /teclado|keyboard/i.test(title) && !/combo/i.test(title);
+  const isMouse = /mouse|raton|ratón/i.test(title) && !/combo/i.test(title);
+  const isCombo = /combo|pack|kit\s*gamer/i.test(title);
+
+  if (isCoolingPad) {
+    tags.add("base refrigeradora");
+    tags.add("cooler laptop");
+    tags.add("soporte laptop");
+    tags.add("refrigeracion laptop");
+    tags.add("base gamer");
+    tags.add("cooler pad");
+    tags.add("enfriador laptop");
+    tags.add("accesorios laptop");
+    tags.add("soporte ajustable");
+    tags.add("ventilador laptop");
+    tags.add("cooler rgb");
+    tags.add("disipador laptop");
+  } else if (isHub) {
+    tags.add("hub usb");
+    tags.add("adaptador usb");
+    tags.add("hub multipuerto");
+    tags.add("hub usb 3 0");
+    tags.add("divisor usb");
+    tags.add("puertos usb");
+    tags.add("adaptador laptop");
+    tags.add("accesorios pc");
+  } else if (isController) {
+    tags.add("mando gamer");
+    tags.add("control gamer");
+    tags.add("control inalambrico");
+    tags.add("gamepad pc");
+    tags.add("joystick");
+    tags.add("control android");
+  } else if (isHeadphones) {
+    tags.add("audifonos gamer");
+    tags.add("auriculares");
+    tags.add("audifonos inalambricos");
+    tags.add("headset gamer");
+    tags.add("audio hifi");
+  } else if (isKeyboard) {
     tags.add("teclado gamer");
     tags.add("teclado mecanico");
     tags.add("teclado rgb");
-    tags.add("hotswap");
     tags.add("perifericos pc");
+  } else if (isMouse) {
+    tags.add("mouse gamer");
+    tags.add("mouse optico");
+    tags.add("mouse rgb");
+    tags.add("perifericos pc");
+  } else if (isCombo) {
+    tags.add("combo gamer");
+    tags.add("kit gamer");
+    tags.add("perifericos pc");
+    tags.add("setup gamer");
   }
 
-  if (/mando|control|gamepad/.test(fullText)) {
-    tags.add("mando gamer");
-    tags.add("control inalambrico");
-    tags.add("gamepad pc");
-    tags.add("consolas");
-    tags.add("control bluetooth");
-  }
-
-  if (/pc|computador|laptop|hardware/.test(fullText)) {
-    tags.add("computadoras");
-    tags.add("laptops");
-    tags.add("pc gaming");
-    tags.add("tecnologia");
-  }
-
-  // 2. Tags de confianza y localidad
+  // Tags generales de confianza y localidad
+  tags.add("gamer");
+  tags.add("gaming");
+  tags.add("tecnologia");
   tags.add("juigalpa");
   tags.add("managua");
   tags.add("nicaragua");
-  tags.add("tienda gamer");
+  tags.add("nuevo en caja");
+  tags.add("the wired club");
   tags.add("meltydeays");
-  tags.add("ofertas");
-  tags.add("electronica");
 
-  // 3. Palabras clave del título
-  const words = title
+  // Extracción de tokens limpios del título que no choquen
+  const titleTokens = title
+    .replace(/[\u{1F300}-\u{1F9FF}\u{2600}-\u{26FF}\u{2700}-\u{27BF}]/gu, " ")
     .replace(/[^\w\sáéíóúñ]/gi, " ")
     .split(/\s+/)
-    .filter(w => w.length >= 3 && !["con", "para", "por", "las", "los", "del", "una", "uno", "este"].includes(w));
-  
-  words.forEach(w => {
-    if (tags.size < 20) tags.add(w);
-  });
+    .filter(w => w.length >= 3 && !["con", "para", "por", "las", "los", "del", "una", "uno", "este", "nuevo", "caja"].includes(w));
+
+  for (const w of titleTokens) {
+    if (tags.size >= 20) break;
+    tags.add(w);
+  }
 
   return Array.from(tags).slice(0, 20);
 }
@@ -2682,6 +4058,21 @@ function formatCatchyMarketplaceTitle(rawTitle = "", category = "", description 
   return catchy;
 }
 
+function findFacebookNextButton() {
+  const byAria = Array.from(document.querySelectorAll('div[aria-label="Siguiente"], div[aria-label="Next"], button[aria-label="Siguiente"], button[aria-label="Next"], [role="button"][aria-label*="Siguiente" i], [role="button"][aria-label*="Next" i]'));
+  const validAria = byAria.find(b => !b.disabled && b.getAttribute("aria-disabled") !== "true" && b.offsetParent !== null && (!b.id || !b.id.startsWith("haibane")));
+  if (validAria) return validAria;
+
+  const buttons = Array.from(document.querySelectorAll('div[role="button"], button'));
+  return buttons.find(b => {
+    if (b.disabled || b.getAttribute("aria-disabled") === "true") return false;
+    if (b.offsetParent === null) return false;
+    if (b.id && b.id.startsWith("haibane")) return false;
+    const txt = (b.innerText || b.textContent || "").trim().toLowerCase();
+    return (txt === "siguiente" || txt === "next" || txt === "continuar" || txt === "continue");
+  }) || null;
+}
+
 function triggerAutoFillPipeline(product) {
   if (isAutofillPipelineActive || isAutofillPipelineCompleted) {
     console.log("Haibane: Pipeline de auto-rellenado ya en curso o finalizado, omitiendo ejecución redundante.");
@@ -2767,9 +4158,9 @@ function triggerAutoFillPipeline(product) {
       }
 
       // 8. Etiquetas de Producto (hasta 20 tags SEO exclusivas en su campo)
-      if (statusEl) statusEl.textContent = "⏳ Paso 7/8: Inyectando 20 etiquetas SEO en Etiquetas de productos...";
+      if (statusEl) statusEl.textContent = "⏳ Paso 7/8: Inyectando 20 etiquetas SEO con IA en Etiquetas de productos...";
       try {
-        const tags = generateProductSeoTags(product);
+        const tags = await generateProductSeoTags(product);
         await injectProductTags(tags);
         await new Promise(r => setTimeout(r, 500));
       } catch (e) {
@@ -2787,13 +4178,27 @@ function triggerAutoFillPipeline(product) {
       isAutofillPipelineCompleted = true;
       isAutofillPipelineActive = false;
 
+      const urlParams = getHaibaneCreateParams();
+      const isAutoPublish = urlParams.get("auto_publish") !== "false";
+
       if (statusEl) {
-        statusEl.innerHTML = `<span style="color:#10b981; font-weight:700;">✓ Ficha y fotos inyectadas al 100%.</span> Pulsa 'Siguiente'.`;
+        statusEl.innerHTML = `<span style="color:#10b981; font-weight:700;">✓ Ficha y fotos inyectadas al 100%.</span> ${isAutoPublish ? 'Avanzando a grupos automáticamente...' : "Pulsa 'Siguiente'."}`;
       }
       const nextBtn = document.getElementById("haibane-hud-btn-next");
       if (nextBtn) {
         nextBtn.style.background = "#059669";
         nextBtn.style.boxShadow = "0 0 12px rgba(16, 185, 129, 0.45)";
+      }
+
+      // Auto-avance continuo hacia la pantalla de grupos si autoPublish está activo
+      if (isAutoPublish) {
+        setTimeout(async () => {
+          const fbNextBtn = findFacebookNextButton();
+          if (fbNextBtn) {
+            console.log("Haibane: Avanzando automáticamente al paso de grupos (Siguiente)...");
+            await triggerFacebookClick(fbNextBtn);
+          }
+        }, 900);
       }
     } else if (attempts >= maxAttempts) {
       clearInterval(interval);
@@ -2939,7 +4344,7 @@ function injectPublishAssistantHud(product, batchMeta = null) {
     const statusEl = document.getElementById("haibane-autofill-status");
     if (statusEl) statusEl.textContent = "⏳ Reiniciando inyección de ficha y fotos...";
     triggerAutoFillPipeline(product);
-    watchForPublishCompletion(product.id, product._collection);
+    watchForPublishCompletion(product.id || "", product._collection || activeSyncCollection || "rewards_catalog", batchMeta?.oldListingId || "", product.title || "");
   });
 }
 
@@ -2947,136 +4352,260 @@ function injectBatchHud(batchIndex, batchTotal, itemTitle, oldListingId) {
   injectPublishAssistantHud({ title: itemTitle }, { batchIndex, batchTotal, oldListingId });
 }
 
+let cachedCreateContext = null;
+
+function getHaibaneCreateParams() {
+  const merged = new URLSearchParams();
+  const rawHash = typeof window !== "undefined" ? (window.location?.hash || "") : "";
+  const hashQuery = rawHash.startsWith("#") ? rawHash.slice(1) : rawHash;
+  if (hashQuery) {
+    const hashParams = new URLSearchParams(hashQuery);
+    hashParams.forEach((v, k) => merged.set(k, v));
+  }
+  const rawSearch = typeof window !== "undefined" ? (window.location?.search || "") : "";
+  if (rawSearch) {
+    const searchParams = new URLSearchParams(rawSearch);
+    searchParams.forEach((v, k) => merged.set(k, v));
+  }
+  return merged;
+}
+
+function isFacebookHttpErrorPage() {
+  if (typeof document === "undefined") return false;
+  const bodyText = (document.body?.innerText || document.body?.textContent || "").toLowerCase();
+  const hasErrorText =
+    bodyText.includes("4xx client error") ||
+    bodyText.includes("the request could not be processed") ||
+    bodyText.includes("5xx server error");
+  if (!hasErrorText) return false;
+  const hasInputs = Boolean(document.querySelector('input, textarea, [contenteditable="true"]'));
+  return !hasInputs;
+}
+
 /**
  * Asistente de Creación Automática Web ➔ Facebook Marketplace (/marketplace/create/item)
  */
 function initAutoPublishAssistant() {
-  const urlParams = new URLSearchParams(window.location.search);
+  const urlParams = getHaibaneCreateParams();
   const haibaneId = urlParams.get("haibane_id");
-  const overridePrice = urlParams.get("override_price");
-  const isBatch = urlParams.get("batch_active") === "true";
-  const batchIndex = parseInt(urlParams.get("batch_index") || "0", 10);
-  const batchTotal = parseInt(urlParams.get("batch_total") || "1", 10);
-  const oldListingId = urlParams.get("old_listing_id") || "";
-  const preferRealPhotos = urlParams.get("prefer_real_photos") === "true";
-  const thumbUrl = urlParams.get("thumb_url");
   if (!haibaneId) return;
 
-  const currentSignature = `${window.location.pathname}?haibane_id=${haibaneId}`;
-  if (assistantInitializedForUrl === currentSignature) {
-    return; // Ya inicializado para esta URL exacta
-  }
-  assistantInitializedForUrl = currentSignature;
+  if (isFacebookHttpErrorPage()) {
+    const rawSearch = window.location?.search || "";
+    const retryKey = `haibane_4xx_retry_${haibaneId}`;
+    let alreadyRetried = false;
+    try {
+      alreadyRetried = sessionStorage.getItem(retryKey) === "1";
+    } catch (_) {}
 
-  // Descarga anticipada solo como contingencia estricta para items de Facebook sin catálogo web
-  const fbPhotosPromise = (preferRealPhotos && oldListingId && (!haibaneId || haibaneId.startsWith("fb_")))
-    ? fetchAllListingPhotosFromFacebook(oldListingId)
-    : Promise.resolve([]);
-
-  let loaded = false;
-  async function onProductLoaded(prod) {
-    if (loaded) return;
-    loaded = true;
-    if (!prod) {
-      if (haibaneId && haibaneId.startsWith("fb_")) {
-        const urlTitle = urlParams.get("title") || "Artículo en Venta";
-        prod = {
-          id: haibaneId,
-          title: urlTitle,
-          priceNio: Number(overridePrice) || 0,
-          images: thumbUrl ? [thumbUrl] : [],
-          description: `Artículo verificado disponible para entrega inmediata en Juigalpa.\n• Estado: Excelente\n• Garantía física y revisión presencial`,
-          category: "electronics",
-          _collection: "products"
-        };
-      } else {
-        console.warn("No se pudo obtener el producto para auto-publicar:", haibaneId);
+    if (!alreadyRetried) {
+      try { sessionStorage.setItem(retryKey, "1"); } catch (_) {}
+      if (rawSearch) {
+        const cleanParams = new URLSearchParams();
+        ["haibane_id", "auto_publish", "auto_relist", "old_listing_id", "batch_active", "batch_index", "batch_total", "override_price", "prefer_real_photos"].forEach((k) => {
+          const v = urlParams.get(k);
+          if (v !== null && v !== "") cleanParams.set(k, v);
+        });
+        window.location.replace(`https://www.facebook.com/marketplace/create/item#${cleanParams.toString()}`);
+        return;
+      }
+      if (typeof window.location?.reload === "function") {
+        window.location.reload();
         return;
       }
     }
-    if (overridePrice && !isNaN(Number(overridePrice)) && Number(overridePrice) > 0) {
-      prod.priceNio = Number(overridePrice);
+
+    const isBatchErr = urlParams.get("batch_active") === "true";
+    const batchIdxErr = parseInt(urlParams.get("batch_index") ?? "0", 10);
+    const batchTotalErr = parseInt(urlParams.get("batch_total") ?? "1", 10);
+    const oldIdErr = urlParams.get("old_listing_id") || "";
+    if (isBatchErr && typeof document.body?.appendChild === "function") {
+      injectBatchHud(batchIdxErr, batchTotalErr, urlParams.get("title") || "Error 4xx de Facebook", oldIdErr);
+      const st = document.getElementById("haibane-autofill-status");
+      if (st) st.textContent = "⚠️ Facebook devolvió error 4xx. Espera unos segundos o pulsa Siguiente.";
+    } else if (typeof document.body?.appendChild === "function" && !document.getElementById("haibane-4xx-retry-hud")) {
+      const retryHud = document.createElement("div");
+      retryHud.id = "haibane-4xx-retry-hud";
+      retryHud.style.cssText = "position:fixed;top:16px;right:20px;z-index:2147483647;background:#0f172a;color:#f8fafc;border:1px solid #f59e0b;border-radius:10px;padding:10px 14px;font-family:sans-serif;font-size:12px;display:flex;align-items:center;gap:10px;box-shadow:0 8px 24px rgba(0,0,0,0.6);";
+      retryHud.innerHTML = `<span>⚠️ Facebook devolvió error 4xx.</span><button id="haibane-btn-retry-4xx" style="background:#0284c7;color:#fff;border:none;border-radius:6px;padding:5px 10px;font-weight:700;cursor:pointer;">🔄 Reintentar</button>`;
+      document.body.appendChild(retryHud);
+      document.getElementById("haibane-btn-retry-4xx")?.addEventListener?.("click", () => {
+        try { sessionStorage.removeItem(retryKey); } catch (_) {}
+        window.location.reload?.();
+      });
     }
+    showHaibaneToast("⚠️ Facebook devolvió error 4xx. Usa el botón Reintentar o Siguiente.");
+    return;
+  }
 
-    // Prioridad 1: Recopilar exhaustivamente TODAS las fotos oficiales del catálogo web sin omitir ninguna
-    const candidateWebImages = [];
+  const startAssistant = (ctx) => {
+    const urlOldListingId = urlParams.get("old_listing_id") || "";
+    const activeCtx = (
+      ctx &&
+      ctx.productId === haibaneId &&
+      String(ctx.oldListingId || "") === String(urlOldListingId) &&
+      (Date.now() - (ctx.createdAt || 0)) < 20 * 60 * 1000
+    )
+      ? ctx
+      : null;
+    if (activeCtx) cachedCreateContext = activeCtx;
 
-    // Portada principal del producto
-    const mainCover = (typeof prod.imageUrl === "string" && prod.imageUrl.trim())
-      ? prod.imageUrl.replaceAll("&amp;", "&").trim()
-      : ((typeof prod.image === "string" && prod.image.trim()) ? prod.image.replaceAll("&amp;", "&").trim() : null);
+    const overridePrice = urlParams.get("override_price") || (activeCtx?.overridePrice ? String(activeCtx.overridePrice) : "");
+    const isBatch = urlParams.get("batch_active") === "true" || Boolean(activeCtx?.isBatch);
+    const batchIndex = parseInt(urlParams.get("batch_index") ?? String(activeCtx?.batchIndex ?? 0), 10);
+    const batchTotal = parseInt(urlParams.get("batch_total") ?? String(activeCtx?.batchTotal ?? 1), 10);
+    const oldListingId = urlParams.get("old_listing_id") || activeCtx?.oldListingId || "";
+    const preferRealPhotos = urlParams.get("prefer_real_photos") === "true" || Boolean(activeCtx?.preferRealPhotos);
+    const thumbUrl = urlParams.get("thumb_url") || activeCtx?.thumb || "";
+    const ctxTitle = urlParams.get("title") || activeCtx?.title || "";
 
-    if (mainCover) {
-      candidateWebImages.push(mainCover);
+    const currentSignature = `${window.location.pathname}?haibane_id=${haibaneId}&old=${oldListingId}&b=${batchIndex}`;
+    if (assistantInitializedForUrl === currentSignature) {
+      return; // Ya inicializado para esta URL exacta
     }
+    assistantInitializedForUrl = currentSignature;
+    isAutofillPipelineActive = false;
+    isAutofillPipelineCompleted = false;
+    lastPublishClickedAt = 0;
 
-    // Todas las fotos de galería registradas en el catálogo web (images, image_urls, gallery, photos)
-    const rawGalleries = [prod.images, prod.image_urls, prod.gallery, prod.photos];
-    for (const gal of rawGalleries) {
-      if (Array.isArray(gal)) {
-        for (const item of gal) {
-          if (typeof item === "string" && item.trim()) {
-            const clean = item.replaceAll("&amp;", "&").trim();
-            if (!candidateWebImages.includes(clean)) {
-              candidateWebImages.push(clean);
+    // Descarga anticipada cuando es item de Facebook o cuando el usuario eligió "Mismas fotos de FB"
+    const prefetchedPhotos = Array.isArray(activeCtx?.prefetchedFbPhotos) ? activeCtx.prefetchedFbPhotos : [];
+    const fbPhotosPromise = (prefetchedPhotos.length === 0 && oldListingId && (!haibaneId || haibaneId.startsWith("fb_") || preferRealPhotos))
+      ? fetchAllListingPhotosFromFacebook(oldListingId)
+      : Promise.resolve(prefetchedPhotos);
+
+    let loaded = false;
+    async function onProductLoaded(prod) {
+      if (loaded) return;
+      loaded = true;
+      let isFbFallbackProd = false;
+      if (!prod) {
+        if (haibaneId && haibaneId.startsWith("fb_")) {
+          isFbFallbackProd = true;
+          const urlTitle = ctxTitle || "Artículo en Venta";
+          prod = {
+            id: haibaneId,
+            title: urlTitle,
+            priceNio: Number(overridePrice) || 0,
+            images: thumbUrl ? [thumbUrl] : [],
+            description: `Artículo verificado disponible para entrega inmediata en Juigalpa.\n• Estado: Excelente\n• Garantía física y revisión presencial`,
+            category: "electronics",
+            _collection: "products"
+          };
+        } else {
+          console.warn("No se pudo obtener el producto para auto-publicar:", haibaneId);
+          return;
+        }
+      }
+      if (overridePrice && !isNaN(Number(overridePrice)) && Number(overridePrice) > 0) {
+        prod.priceNio = Number(overridePrice);
+      }
+
+      // Prioridad 1: Recopilar exhaustivamente TODAS las fotos oficiales del catálogo web sin omitir ninguna
+      const candidateWebImages = [];
+
+      // Portada principal del producto
+      const mainCover = (typeof prod.imageUrl === "string" && prod.imageUrl.trim())
+        ? upgradeImageUrlToMasterHd(prod.imageUrl.replaceAll("&amp;", "&").trim())
+        : ((typeof prod.image === "string" && prod.image.trim()) ? upgradeImageUrlToMasterHd(prod.image.replaceAll("&amp;", "&").trim()) : null);
+
+      if (mainCover) {
+        candidateWebImages.push(mainCover);
+      }
+
+      // Todas las fotos de galería registradas en el catálogo web (images, image_urls, gallery, photos)
+      const rawGalleries = [prod.images, prod.image_urls, prod.gallery, prod.photos];
+      for (const gal of rawGalleries) {
+        if (Array.isArray(gal)) {
+          for (const item of gal) {
+            if (typeof item === "string" && item.trim()) {
+              const clean = upgradeImageUrlToMasterHd(item.replaceAll("&amp;", "&").trim());
+              if (!candidateWebImages.includes(clean)) {
+                candidateWebImages.push(clean);
+              }
             }
           }
         }
       }
-    }
 
-    if (candidateWebImages.length > 0) {
-      console.log(`✓ Haibane: Usando ${candidateWebImages.length} fotos oficiales en alta resolución del catálogo web.`);
-      prod.images = candidateWebImages.slice(0, 9);
-    } else if (preferRealPhotos) {
-      let hdPhotos = [];
-      try {
-        hdPhotos = await fbPhotosPromise;
-      } catch (err) {
-        console.warn("Aviso al esperar fotos HD de Facebook:", err);
+      let resolvedFbPhotos = [];
+      const shouldResolveFbPhotos = preferRealPhotos || (isFbFallbackProd && (prefetchedPhotos.length > 0 || Boolean(oldListingId)));
+      if (shouldResolveFbPhotos) {
+        let hdPhotos = [];
+        try {
+          hdPhotos = await fbPhotosPromise;
+        } catch (err) {
+          console.warn("Aviso al esperar fotos HD de Facebook:", err);
+        }
+
+        if (Array.isArray(hdPhotos) && hdPhotos.length > 0) {
+          console.log(`✓ Haibane: ${hdPhotos.length} fotos originales en HD y sin recorte recuperadas de Facebook.`);
+          resolvedFbPhotos = hdPhotos.map(u => u.replaceAll("&amp;", "&").trim());
+        } else if (Array.isArray(prod.fbPhotos) && prod.fbPhotos.length > 0) {
+          console.log(`✓ Haibane: Usando ${prod.fbPhotos.length} fotos reales de Facebook preservadas en catálogo.`);
+          resolvedFbPhotos = prod.fbPhotos.map(u => u.replaceAll("&amp;", "&").trim());
+        } else if (thumbUrl) {
+          console.log("✓ Haibane: Usando foto real de publicación de Facebook capturada en escaneo.");
+          resolvedFbPhotos = [thumbUrl.replaceAll("&amp;", "&").trim()];
+        }
       }
 
-      if (Array.isArray(hdPhotos) && hdPhotos.length > 0) {
-        console.log(`✓ Haibane: ${hdPhotos.length} fotos originales en HD y sin recorte recuperadas de Facebook.`);
-        prod.images = hdPhotos.map(u => u.replaceAll("&amp;", "&").trim()).slice(0, 9);
-      } else if (Array.isArray(prod.fbPhotos) && prod.fbPhotos.length > 0) {
-        console.log(`✓ Haibane: Usando ${prod.fbPhotos.length} fotos reales de Facebook preservadas en catálogo.`);
-        prod.images = prod.fbPhotos.map(u => u.replaceAll("&amp;", "&").trim()).slice(0, 9);
+      if ((preferRealPhotos || isFbFallbackProd) && resolvedFbPhotos.length > 0) {
+        prod.images = resolvedFbPhotos.slice(0, 9);
+      } else if (candidateWebImages.length > 0) {
+        console.log(`✓ Haibane: Usando ${candidateWebImages.length} fotos oficiales en alta resolución del catálogo web.`);
+        prod.images = candidateWebImages.slice(0, 9);
       } else if (thumbUrl) {
-        console.log("✓ Haibane: Usando foto real de publicación de Facebook capturada en escaneo.");
+        console.log("✓ Haibane: Sin fotos en catálogo web; usando foto disponible como contingencia.");
         prod.images = [thumbUrl.replaceAll("&amp;", "&").trim()];
       }
-    } else if (thumbUrl) {
-      console.log("✓ Haibane: Sin fotos en catálogo web; usando foto disponible como contingencia.");
-      prod.images = [thumbUrl.replaceAll("&amp;", "&").trim()];
-    }
 
-    if (Array.isArray(prod.images)) {
-      prod.images = prod.images.slice(0, 9);
-    }
-    injectPublishAssistantHud(prod, isBatch ? { batchIndex, batchTotal, oldListingId } : null);
-    triggerAutoFillPipeline(prod);
-    watchForPublishCompletion(prod.id, prod._collection);
-  }
-
-  try {
-    chrome.runtime?.sendMessage({ action: "GET_PRODUCT_BY_ID", productId: haibaneId }, (response) => {
-      if (response && response.success && response.product) {
-        onProductLoaded(response.product);
-      } else {
-        fetchProductDirectFromFirestore(haibaneId).then(onProductLoaded);
+      if (Array.isArray(prod.images)) {
+        prod.images = prod.images.slice(0, 9);
       }
-    });
-  } catch {
-    fetchProductDirectFromFirestore(haibaneId).then(onProductLoaded);
-  }
+      chrome.storage?.local?.get(["pendingTwinLinks"], (stored) => {
+        const nextQueue = enqueuePendingTwinLink(stored?.pendingTwinLinks, {
+          productId: prod.id,
+          title: prod.title || "",
+          collection: prod._collection || activeSyncCollection || "rewards_catalog",
+          oldListingId: oldListingId || "",
+          priceNio: Number(prod.priceNio || Math.round((prod.priceUsd || 0) * 37)) || 0,
+          publishedAt: Date.now()
+        });
+        chrome.storage?.local?.set({ pendingTwinLinks: nextQueue });
+      });
+      injectPublishAssistantHud(prod, isBatch ? { batchIndex, batchTotal, oldListingId } : null);
+      triggerAutoFillPipeline(prod);
+      watchForPublishCompletion(prod.id, prod._collection, oldListingId, prod.title || "");
+    }
 
-  // Fallback de contingencia solo si aún no cargó
-  setTimeout(() => {
-    if (!loaded) {
+    try {
+      chrome.runtime?.sendMessage({ action: "GET_PRODUCT_BY_ID", productId: haibaneId }, (response) => {
+        if (response && response.success && response.product) {
+          onProductLoaded(response.product);
+        } else {
+          fetchProductDirectFromFirestore(haibaneId).then(onProductLoaded);
+        }
+      });
+    } catch {
       fetchProductDirectFromFirestore(haibaneId).then(onProductLoaded);
     }
-  }, 1200);
+
+    // Fallback de contingencia solo si aún no cargó
+    setTimeout(() => {
+      if (!loaded) {
+        fetchProductDirectFromFirestore(haibaneId).then(onProductLoaded);
+      }
+    }, 1200);
+  };
+
+  if (chrome?.storage?.local?.get) {
+    chrome.storage.local.get(["activeCreateContext"], (stored) => {
+      startAssistant(stored?.activeCreateContext || null);
+    });
+  } else {
+    startAssistant(null);
+  }
 }
 
 function getContextualEmojiForFeature(text) {
@@ -3094,6 +4623,11 @@ function getContextualEmojiForFeature(text) {
   if (/hall|joystick|gatillo|palanca|anti-drift|drift/.test(t)) return "🕹️";
   if (/caja|nuevo|sellado|original|accesorios|incluye/.test(t)) return "📦";
   return "⚡";
+}
+
+function compactMarketplaceDescription(desc) {
+  if (!desc || typeof desc !== "string") return desc;
+  return desc.replace(/\r\n/g, "\n").replace(/\n{3,}/g, "\n\n").trim();
 }
 
 /**
@@ -3116,21 +4650,41 @@ function formatAiMarketplaceCopy(product) {
       // Filtrar Garantía duplicada (se añade en la sección dedicada al final)
       if (low.includes("30 días de garantía") || low.includes("garantía:") || low.includes("garantía directa") || low.includes("garantía & respaldo") || low.includes("cobertura oficial")) return false;
       // Filtrar títulos/subencabezados redundantes
-      if (low.includes("características principales:") || low.includes("lo que incluye y características:") || low.includes("the wired club")) return false;
+      if (low.includes("características principales") || low.includes("lo que incluye y") || low.includes("the wired club")) return false;
+      if (low.includes("especificaciones técnicas") || low.includes("especificaciones:") || low.includes("¿qué incluye") || low.includes("contenido del paquete") || low.includes("paquete incluye")) return false;
+      if (/^(¡?olvídate|¡?dile adiós|¡?despídete|bienvenido|disfruta de|excelente para)/i.test(low)) return false;
+      if (/manual de usuario|manual de fábrica|manual del usuario/i.test(low)) return false;
       return true;
     });
 
-  const featureBullets = lines.length > 0
-    ? lines.map(line => {
-        // Limpiar viñetas viejas, guiones y emojis genéricos "• 🚀" repetidos
-        let clean = line.replace(/^[•\-\*]\s*(?:🚀\s*)?/g, "").trim();
-        // Preservar si la línea ya inicia con un emoji temático propio
-        const hasInitialEmoji = /^(\u00a9|\u00ae|[\u2000-\u3300]|\ud83c[\ud000-\udfff]|\ud83d[\ud000-\udfff]|\ud83e[\ud000-\udfff])/.test(clean);
+  // Limpiar frases de relleno publicitario dentro de cada línea
+  const cleaned = [];
+  for (const line of lines) {
+    let clean = line
+      .replace(/^[•\-\*]\s*(?:🚀\s*)?/g, "")
+      .replace(/¡(?:[dD]ile adiós|[oO]lvídate|[dD]espídete|adiós)[^!]+!\s*/gi, "")
+      .replace(/\bVelocidad de Transferencia\s+Blazing Fast\b/gi, "Alta Velocidad")
+      .replace(/\bBlazing Fast\b/gi, "Alta Velocidad")
+      .replace(/\bExpansión Masiva de\s*/gi, "")
+      .trim();
+    if (clean.length < 5) continue;
+    clean = clean.replace(/¡([^!]+)!/g, "$1");
+    if (clean.length > 95) {
+      clean = clean.slice(0, 92).replace(/[,;.\s]+$/, "") + "...";
+    }
+    cleaned.push(clean);
+  }
+
+  // Limitar estrictamente a 4-5 viñetas esenciales
+  const topLines = cleaned.slice(0, 5);
+  const featureBullets = topLines.length > 0
+    ? topLines.map(line => {
+        const hasInitialEmoji = /^(\u00a9|\u00ae|[\u2000-\u3300]|\ud83c[\ud000-\udfff]|\ud83d[\ud000-\udfff]|\ud83e[\ud000-\udfff])/.test(line);
         if (hasInitialEmoji) {
-          return `• ${clean}`;
+          return `• ${line}`;
         }
-        const emoji = getContextualEmojiForFeature(clean);
-        return `• ${emoji} ${clean}`;
+        const emoji = getContextualEmojiForFeature(line);
+        return `• ${emoji} ${line}`;
       }).join("\n")
     : `• 🕹️ Condición: Artículo original verificado y garantizado físicamente\n• ⚡ Rendimiento: Alto desempeño y compatibilidad garantizada\n• 📦 Entrega: Disponible para retiro o entrega inmediata`;
 
@@ -3145,9 +4699,8 @@ ${featureBullets}
 • Cobertura y garantía oficial MeltyDeays con revisión técnica presencial en tienda física.
 
 🎁 THE WIRED CLUB (OFERTAS EXCLUSIVAS EN NUESTRA WEB):
-• 🌐 Visita nuestra tienda web oficial: https://meltydeays-wired-club.vercel.app
-• 💎 Bono de Bienvenida: Recibe $5 USD en puntos (250 WP) al registrarte por primera vez desde tu celular, canjeables por descuentos en nuestro catálogo.
-• 📱 Código QR: Escanea el código QR en la última fotografía de esta publicación con la cámara de tu celular para ingresar directo a la tienda web.
+• Visita https://meltydeays-wired-club.vercel.app · Bono de Bienvenida: $5 USD en puntos (250 WP) al registrarte desde tu celular.
+• Escanea el código QR en la última fotografía de esta publicación para ingresar directo a la tienda web.
 
 📲 PEDIDOS Y ATENCIÓN DIRECTA:
 • WhatsApp / Teléfono: 5843-8412
@@ -3158,11 +4711,22 @@ function injectPublishAssistantBanner(product) {
   injectPublishAssistantHud(product, null);
 }
 
-function watchForPublishCompletion(productId, collection) {
+let lastPublishClickedAt = 0;
+let activePublishWatcherInterval = null;
+
+function watchForPublishCompletion(productId, collection, oldListingId = "", productTitle = "") {
+  if (activePublishWatcherInterval) {
+    clearInterval(activePublishWatcherInterval);
+    activePublishWatcherInterval = null;
+  }
   let attempts = 0;
-  const interval = setInterval(() => {
+  const createParams = getHaibaneCreateParams();
+  const resolvedOldId = oldListingId || createParams.get("old_listing_id") || cachedCreateContext?.oldListingId || "";
+  const isBatch = createParams.get("batch_active") === "true" || Boolean(cachedCreateContext?.isBatch);
+  const interval = setInterval(async () => {
     if (!isExtensionValid()) {
       clearInterval(interval);
+      if (activePublishWatcherInterval === interval) activePublishWatcherInterval = null;
       return;
     }
     attempts++;
@@ -3170,23 +4734,102 @@ function watchForPublishCompletion(productId, collection) {
     const match = href.match(/\/marketplace\/item\/(\d+)/);
     if (match && match[1]) {
       clearInterval(interval);
+      if (activePublishWatcherInterval === interval) activePublishWatcherInterval = null;
+      if (!isBatch) {
+        cachedCreateContext = null;
+        chrome.storage?.local?.set?.({ activeCreateContext: null });
+      }
       const newListingId = match[1];
-      console.log(`✓ Detectada publicación creada: ID #${newListingId}. Vinculando Gemelo...`);
-      safeSendMessage({
-        action: "LINK_PRODUCT_TO_FB",
-        productId: productId,
-        fbListingId: newListingId,
-        fbUrl: href,
-        collection: collection || activeSyncCollection || "rewards_catalog"
-      }, () => {
+      console.log(`✓ Detectada publicación creada: ID #${newListingId}. Confirmando Gemelo...`);
+      await safeSendMessageWithTimeout({
+        action: "UPDATE_BATCH_STEP",
+        step: "CONFIRMING_TWIN",
+        newListingId
+      }, 4000);
+
+      const requiresFirestoreUpdate = !String(productId).startsWith("fb_");
+      let firestoreUpdated = false;
+      if (requiresFirestoreUpdate) {
+        const linkRes = await safeSendMessageWithTimeout({
+          action: "LINK_PRODUCT_TO_FB",
+          productId: productId,
+          fbListingId: newListingId,
+          fbUrl: href,
+          collection: collection || activeSyncCollection || "rewards_catalog"
+        }, 8000);
+        firestoreUpdated = Boolean(linkRes && linkRes.success);
+      }
+
+      if (!requiresFirestoreUpdate || firestoreUpdated) {
+        const storedLinks = await chrome.storage?.local?.get(["pendingTwinLinks"]);
+        if (Array.isArray(storedLinks?.pendingTwinLinks) && storedLinks.pendingTwinLinks.length > 0) {
+          const filteredLinks = storedLinks.pendingTwinLinks.filter(item => {
+            if (!item) return false;
+            if (productId && String(item.productId) === String(productId)) return false;
+            if (resolvedOldId && item.oldListingId && String(item.oldListingId) === String(resolvedOldId)) return false;
+            return true;
+          });
+          await chrome.storage?.local?.set({ pendingTwinLinks: filteredLinks });
+        }
+      }
+
+      let isAlreadyPreDeleted = false;
+      if (isBatch) {
+        try {
+          const bData = await chrome.storage?.local?.get(["activeRelistBatch"]);
+          const curItem = bData?.activeRelistBatch?.queue?.[bData?.activeRelistBatch?.currentIndex];
+          isAlreadyPreDeleted = Boolean(curItem?.preDeleted);
+        } catch (_) {}
+      }
+
+      if (resolvedOldId && !isAlreadyPreDeleted) {
+        if (canDeleteOldListing({ oldListingId: resolvedOldId, newListingId, requiresFirestoreUpdate, firestoreUpdated })) {
+          await safeSendMessageWithTimeout({
+            action: "UPDATE_BATCH_STEP",
+            step: "DELETING_OLD",
+            newListingId,
+            firestoreUpdated
+          }, 4000);
+          await chrome.storage?.local?.set({
+            pendingSafeDeletion: {
+              oldListingId: resolvedOldId,
+              newListingId,
+              title: productTitle,
+              requiresFirestoreUpdate,
+              firestoreUpdated
+            }
+          });
+          showHaibaneToast(`✓ Nuevo ID #${newListingId} confirmado. Yendo a borrar anterior #${resolvedOldId}...`);
+          window.location.href = "https://www.facebook.com/marketplace/you/selling";
+        } else {
+          showHaibaneToast(`⚠️ Publicado #${newListingId}, pero NO se borró #${resolvedOldId} por fallo al confirmar gemelo en Firestore.`);
+          if (isBatch) {
+            window.location.href = "https://www.facebook.com/marketplace/you/selling";
+          }
+        }
+      } else {
         showHaibaneToast(`✓ Publicación gemela sellada (#${newListingId}). Sincronizado con la web.`);
-      });
-    } else if (href.includes("/marketplace/you/selling") && attempts > 1) {
+        if (isBatch) {
+          window.location.href = "https://www.facebook.com/marketplace/you/selling";
+        }
+      }
+    } else if (href.includes("/marketplace/you/selling")) {
       clearInterval(interval);
-      console.log(`✓ Detectado retorno a Tus Publicaciones tras creación.`);
+      if (activePublishWatcherInterval === interval) activePublishWatcherInterval = null;
+      lastKnownUrl = href;
+      console.log(`✓ Detectado retorno a Tus Publicaciones tras creación. Auto-enlazando gemelo en pantalla...`);
+      checkActiveBatchOnSellingPage();
+    } else if (isBatch && lastPublishClickedAt > 0 && (Date.now() - lastPublishClickedAt > 25000)) {
+      clearInterval(interval);
+      if (activePublishWatcherInterval === interval) activePublishWatcherInterval = null;
+      showHaibaneToast("⏳ Verificando publicación en Tus Publicaciones...");
+      window.location.href = "https://www.facebook.com/marketplace/you/selling";
+    } else if (attempts > 80) {
+      clearInterval(interval); // Dejar de buscar a los 2 minutos
+      if (activePublishWatcherInterval === interval) activePublishWatcherInterval = null;
     }
-    if (attempts > 60) clearInterval(interval); // Dejar de buscar a los 2 minutos
-  }, 2000);
+  }, 1500);
+  activePublishWatcherInterval = interval;
 }
 
 /**
@@ -3497,38 +5140,50 @@ async function autoSelectAndShareGroups(targetCount = 12, keywords = [], selecte
   // 2. Localizar y presionar el botón de publicar ÚNICAMENTE dentro del contenedor
   const submitBtn = findPublishButton(containerInfo.container);
   if (submitBtn) {
+    const urlParams = getHaibaneCreateParams();
+    let activeCtx = (cachedCreateContext && (Date.now() - (cachedCreateContext.createdAt || 0)) < 20 * 60 * 1000) ? cachedCreateContext : null;
+    if (!activeCtx && chrome?.storage?.local?.get) {
+      const storedCtx = await new Promise((resolve) => {
+        let done = false;
+        const finish = (v) => { if (!done) { done = true; resolve(v); } };
+        try {
+          const maybePromise = chrome.storage.local.get(["activeCreateContext"], (d) => finish(d?.activeCreateContext || null));
+          if (maybePromise && typeof maybePromise.then === "function") {
+            maybePromise.then((d) => finish(d?.activeCreateContext || null)).catch(() => finish(null));
+          }
+        } catch (_) { finish(null); }
+      });
+      if (storedCtx && (Date.now() - (storedCtx.createdAt || 0)) < 20 * 60 * 1000) {
+        cachedCreateContext = storedCtx;
+        activeCtx = storedCtx;
+      }
+    }
+    const pubId = urlParams.get("haibane_id") || activeCtx?.productId || "";
+    const oldListingId = urlParams.get("old_listing_id") || activeCtx?.oldListingId || "";
+    const urlTitle = urlParams.get("title") || activeCtx?.title || "";
+    if (pubId) {
+      chrome.storage?.local?.get(["pendingTwinLinks"], (stored) => {
+        const nextQueue = enqueuePendingTwinLink(stored?.pendingTwinLinks, {
+          productId: pubId,
+          title: urlTitle,
+          collection: activeSyncCollection || "rewards_catalog",
+          oldListingId,
+          priceNio: Number(urlParams.get("override_price") || activeCtx?.overridePrice || 0) || 0,
+          publishedAt: Date.now()
+        });
+        chrome.storage?.local?.set({ pendingTwinLinks: nextQueue });
+      });
+    }
     await new Promise(r => setTimeout(r, 350));
+    lastPublishClickedAt = Date.now();
     submitBtn.click();
     console.log(`✓ Publicación enviada con éxito a ${selectedCount} grupos de Facebook.`);
 
-    const urlParams = new URLSearchParams(window.location.search);
-    const isBatch = urlParams.get("batch_active") === "true";
+    const isBatch = urlParams.get("batch_active") === "true" || Boolean(activeCtx?.isBatch);
     if (isBatch) {
-      chrome.storage?.local?.get(["activeRelistBatch"], (d) => {
-        const b = d?.activeRelistBatch;
-        if (b && b.status === "PROCESSING" && Array.isArray(b.queue)) {
-          const nextIdx = (b.currentIndex || 0) + 1;
-          if (nextIdx < b.queue.length) {
-            b.currentIndex = nextIdx;
-            b.step = "CREATING";
-            chrome.storage?.local?.set({ activeRelistBatch: b }, () => {
-              showHaibaneToast(`🚀 Avanzando a [${nextIdx + 1}/${b.queue.length}]: "${b.queue[nextIdx].title}"...`);
-              setTimeout(() => {
-                chrome.runtime?.sendMessage({ action: "PROCESS_NEXT_BATCH_ITEM" });
-              }, 1800);
-            });
-          } else {
-            b.status = "COMPLETED";
-            chrome.storage?.local?.set({ activeRelistBatch: null, pendingDeletions: [] });
-            showHaibaneToast("🎉 ¡Lote completado! Todas las publicaciones han sido subidas a Marketplace.");
-            setTimeout(() => {
-              window.location.href = "https://www.facebook.com/marketplace/you/selling";
-            }, 2000);
-          }
-        }
-      });
+      safeSendMessage({ action: "UPDATE_BATCH_STEP", step: "PUBLISHING" });
       const hudStatus = document.getElementById("haibane-batch-hud-status");
-      if (hudStatus) hudStatus.innerHTML = `<span style="color:#10b981; font-weight:700;">✓ Publicado. Avanzando a la siguiente publicación...</span>`;
+      if (hudStatus) hudStatus.innerHTML = `<span style="color:#10b981; font-weight:700;">⏳ Publicación enviada. Esperando confirmación de Facebook...</span>`;
     }
 
     return { success: true, count: selectedCount };
@@ -3796,44 +5451,76 @@ function setupGroupSharingObserver() {
   checkDialogs();
 }
 
-// Crear widget flotante de control Haibane
-function injectHaibaneFloatingWidget() {
-  if (document.getElementById("haibane-sync-widget")) return;
+function updateShareGroupsWidgetButtonVisibility() {
+  const btn = document.getElementById("haibane-btn-share-groups-wgt");
+  if (!btn) return;
+  const href = window.location.href || "";
+  const inCreateOrAudience = href.includes("/marketplace/create") || href.includes("step=audience") || findGroupSharingContainer() !== null;
+  btn.style.display = inCreateOrAudience ? "flex" : "none";
+  btn.disabled = !inCreateOrAudience;
+}
 
-  // 1. Píldora de reapertura minimizada
+// Crear widget flotante de control Haibane (inicia minimizado en píldora y es movible por drag & drop)
+function injectHaibaneFloatingWidget() {
+  if (document.getElementById("haibane-sync-widget")) {
+    updateShareGroupsWidgetButtonVisibility();
+    return;
+  }
+
+  let hasCustomPos = false;
+  let suppressNextPillClick = false;
+
+  const applyElementPosition = (el, x, y) => {
+    if (!el) return;
+    const vw = window.innerWidth || 1280;
+    const vh = window.innerHeight || 720;
+    const w = el.offsetWidth || (el.id === "haibane-sync-pill" ? 130 : 280);
+    const h = el.offsetHeight || (el.id === "haibane-sync-pill" ? 32 : 210);
+    const clamped = clampWidgetPosition(x, y, w, h, vw, vh);
+    el.style.left = `${clamped.x}px`;
+    el.style.top = `${clamped.y}px`;
+    el.style.right = "auto";
+    el.style.bottom = "auto";
+    return clamped;
+  };
+
+  // 1. Píldora de reapertura minimizada (estado inicial por defecto)
   let pill = document.getElementById("haibane-sync-pill");
   if (!pill) {
     pill = document.createElement("button");
     pill.id = "haibane-sync-pill";
-    pill.title = "Haz clic para abrir el panel de control Haibane Sync";
+    pill.title = "Clic para abrir Haibane Sync · Arrastra para mover";
     pill.style.cssText = `
       position: fixed;
       bottom: 20px;
       right: 20px;
       z-index: 999999;
-      background: #090d16;
-      border: 1.5px solid #a855f7;
+      background: rgba(8, 12, 22, 0.92);
+      backdrop-filter: blur(16px);
+      -webkit-backdrop-filter: blur(16px);
+      border: 1px solid rgba(168, 85, 247, 0.5);
       border-radius: 9999px;
-      padding: 6px 12px;
+      padding: 6px 14px;
       color: #f8fafc;
       font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
       font-size: 11px;
       font-weight: 800;
-      box-shadow: 0 6px 20px rgba(0, 0, 0, 0.6);
-      cursor: pointer;
-      display: none;
+      box-shadow: 0 8px 24px rgba(0, 0, 0, 0.6), 0 0 16px rgba(168, 85, 247, 0.25);
+      cursor: grab;
+      display: flex;
       align-items: center;
-      gap: 6px;
-      transition: all 0.2s ease;
+      gap: 7px;
+      user-select: none;
+      touch-action: none;
     `;
     pill.innerHTML = `
-      <span style="width: 7px; height: 7px; border-radius: 50%; background: #10b981; box-shadow: 0 0 6px #10b981; display: inline-block;"></span>
-      <span style="color: #c084fc;">✦ Haibane Sync</span>
+      <span style="width: 7px; height: 7px; border-radius: 50%; background: #10b981; box-shadow: 0 0 8px #10b981; display: inline-block;"></span>
+      <span style="color: #c084fc; letter-spacing: 0.3px;">✦ Haibane Sync</span>
     `;
     document.body.appendChild(pill);
   }
 
-  // 2. Widget desplegado
+  // 2. Widget desplegado (oculto por defecto hasta clic en píldora)
   const widget = document.createElement("div");
   widget.id = "haibane-sync-widget";
   widget.style.cssText = `
@@ -3841,71 +5528,164 @@ function injectHaibaneFloatingWidget() {
     bottom: 20px;
     right: 20px;
     z-index: 999999;
-    background: #090d16;
-    border: 1.5px solid #a855f7;
-    border-radius: 10px;
-    padding: 10px 12px;
+    background: rgba(7, 11, 20, 0.92);
+    backdrop-filter: blur(20px);
+    -webkit-backdrop-filter: blur(20px);
+    border: 1px solid rgba(168, 85, 247, 0.35);
+    border-radius: 12px;
+    padding: 11px 13px;
     color: #f8fafc;
     font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
     font-size: 11.5px;
-    box-shadow: 0 12px 30px rgba(0, 0, 0, 0.7);
-    display: flex;
+    box-shadow: 0 16px 40px rgba(0, 0, 0, 0.75), 0 0 25px rgba(168, 85, 247, 0.15);
+    display: none;
     flex-direction: column;
-    gap: 7px;
-    max-width: 280px;
+    gap: 8px;
+    width: 280px;
+    max-width: 290px;
     box-sizing: border-box;
     user-select: none;
   `;
 
   widget.innerHTML = `
-    <div style="display: flex; align-items: center; justify-content: space-between; border-bottom: 1px solid #1e293b; padding-bottom: 5px;">
-      <div style="display: flex; align-items: center; gap: 6px;">
+    <div id="haibane-widget-drag-handle" style="display: flex; align-items: center; justify-content: space-between; border-bottom: 1px solid #1e293b; padding-bottom: 5px; cursor: grab; touch-action: none;">
+      <div style="display: flex; align-items: center; gap: 6px; pointer-events: none;">
         <span style="width: 7px; height: 7px; border-radius: 50%; background: #10b981; box-shadow: 0 0 5px #10b981; display: inline-block;"></span>
         <span style="font-weight: 800; color: #c084fc; font-size: 11px;">✦ Haibane Sync</span>
         <span id="haibane-env-badge" style="font-size: 8px; font-weight: 800; padding: 1px 5px; border-radius: 4px; background: ${activeSyncEnv === 'PROD' ? 'rgba(16,185,129,0.2)' : 'rgba(245,158,11,0.2)'}; color: ${activeSyncEnv === 'PROD' ? '#34d399' : '#fbbf24'}; border: 1px solid ${activeSyncEnv === 'PROD' ? '#059669' : '#d97706'};" title="Colección: ${activeSyncCollection}">${activeSyncEnv === 'PROD' ? 'PROD' : 'SANDBOX'}</span>
       </div>
-      <button id="haibane-btn-minimize" style="background: transparent; color: #64748b; border: none; cursor: pointer; font-size: 13px; padding: 0 4px; line-height: 1;" title="Minimizar panel">✕</button>
+      <div style="display: flex; align-items: center; gap: 4px;">
+        <button id="haibane-btn-power-off" style="background: rgba(239,68,68,0.18); color: #fca5a5; border: 1px solid rgba(239,68,68,0.35); border-radius: 4px; cursor: pointer; font-size: 9px; font-weight: 800; padding: 2px 5px; line-height: 1.2;" title="Apagar Haibane Sync">⏻ Apagar</button>
+        <button id="haibane-btn-minimize" style="background: transparent; color: #94a3b8; border: none; cursor: pointer; font-size: 10px; font-weight: 700; padding: 2px 4px; line-height: 1.2;" title="Minimizar a píldora">✕ Minimizar</button>
+      </div>
     </div>
     <div id="haibane-sync-info" style="font-size: 10px; color: #94a3b8; line-height: 1.3;">
-      Panel de control rápido para Marketplace y catálogo web.
+      Panel rápido · Arrastra la barra superior para mover.
     </div>
     <div style="display: flex; flex-direction: column; gap: 5px;">
-      <div style="display: flex; gap: 4px;">
-        <button id="haibane-btn-link-twins" style="flex: 1; background: #6b21a8; color: #ffffff; border: 1px solid #9333ea; border-radius: 4px; padding: 6px 4px; font-weight: 800; cursor: pointer; font-size: 9.5px;" title="Conecta productos existentes con la web para no duplicar">
-          🔗 Enlazar Gemelos
-        </button>
-        <button id="haibane-btn-check-orphans" style="flex: 1; background: #1d4ed8; color: #ffffff; border: 1px solid #2563eb; border-radius: 4px; padding: 6px 4px; font-weight: 800; cursor: pointer; font-size: 9.5px;" title="Detecta qué productos web aún no están en Facebook para subirlos">
-          📢 Publicar Huérfanos
-        </button>
-      </div>
-      <div style="display: flex; gap: 4px;">
-        <button id="haibane-btn-share-groups-wgt" style="flex: 1; background: #047857; color: #ffffff; border: 1px solid #059669; border-radius: 4px; padding: 6px 4px; font-weight: 800; cursor: pointer; font-size: 9.5px;" title="Marca y comparte automáticamente en 12 grupos de Facebook">
-          📢 Compartir en Grupos
-        </button>
-        <button id="haibane-btn-scan-now" style="flex: 1; background: #1e293b; color: #f1f5f9; border: 1px solid #334155; border-radius: 4px; padding: 6px 4px; font-weight: 700; cursor: pointer; font-size: 9.5px;" title="Comprueba si editaste precios o vendiste productos">
-          🔄 Auditar Precios
-        </button>
-      </div>
-      <div style="display: flex; gap: 4px;">
-        <button id="haibane-btn-export-web" style="flex: 1; background: #0284c7; color: #ffffff; border: 1px solid #0369a1; border-radius: 4px; padding: 5px 4px; font-weight: 700; cursor: pointer; font-size: 9.5px;" title="Exporta tus publicaciones hacia el catálogo online">
-          ⚡ Exportar a Web
-        </button>
-        <button id="haibane-btn-clean-duplicates" style="flex: 1; background: #b91c1c; color: #ffffff; border: 1px solid #dc2626; border-radius: 4px; padding: 5px 4px; font-weight: 800; cursor: pointer; font-size: 9.5px;" title="Elimina las publicaciones duplicadas anteriores preservando la más reciente">
-          🗑️ Borrar Anteriores
-        </button>
-      </div>
+      <button id="haibane-btn-auto-renew" style="width: 100%; background: #0369a1; color: #ffffff; border: 1px solid #0284c7; border-radius: 6px; padding: 6px 8px; font-weight: 800; cursor: pointer; font-size: 10px; text-align: left;" title="Sube tus publicaciones activas usando los botones 'Renovar' nativos sin borrarlas">
+        ⚡ Renovar pendientes
+      </button>
+      <button id="haibane-btn-check-orphans" style="width: 100%; background: #1d4ed8; color: #ffffff; border: 1px solid #2563eb; border-radius: 6px; padding: 6px 8px; font-weight: 800; cursor: pointer; font-size: 10px; text-align: left;" title="Detecta productos web que aún no están en Facebook para publicarlos">
+        🚀 Publicar faltantes
+      </button>
+      <button id="haibane-btn-scan-now" style="width: 100%; background: #6b21a8; color: #ffffff; border: 1px solid #9333ea; border-radius: 6px; padding: 6px 8px; font-weight: 800; cursor: pointer; font-size: 10px; text-align: left;" title="Enlaza gemelos con el catálogo web y audita precios/agotados en 1 clic">
+        🔗 Sincronizar Gemelos & Precios
+      </button>
+      <button id="haibane-btn-share-groups-wgt" style="width: 100%; background: #047857; color: #ffffff; border: 1px solid #059669; border-radius: 6px; padding: 6px 8px; font-weight: 800; cursor: pointer; font-size: 10px; text-align: left; display: none;" title="Marca y comparte automáticamente en 12 grupos de Facebook">
+        📢 Compartir en 12 grupos
+      </button>
     </div>
   `;
 
   document.body.appendChild(widget);
+  updateShareGroupsWidgetButtonVisibility();
 
-  pill.addEventListener("click", () => {
-    pill.style.display = "none";
-    widget.style.display = "flex";
+  // Restaurar posición guardada y mantenerla confinada al viewport
+  chrome.storage?.local?.get(["haibaneWidgetPos"], (d) => {
+    const pos = d?.haibaneWidgetPos;
+    if (pos && typeof pos.x === "number" && typeof pos.y === "number") {
+      hasCustomPos = true;
+      const activeEl = widget.style.display !== "none" ? widget : pill;
+      const clamped = applyElementPosition(activeEl, pos.x, pos.y);
+      if (clamped) {
+        applyElementPosition(pill, clamped.x, clamped.y);
+      }
+    }
   });
 
-  document.getElementById("haibane-btn-link-twins")?.addEventListener("click", () => {
-    linkExistingMarketplaceTwins();
+  const attachDragBehavior = (handleEl, targetEl, options = {}) => {
+    if (!handleEl || !targetEl) return;
+    let isDragging = false;
+    let hasMoved = false;
+    let startX = 0;
+    let startY = 0;
+    let initialX = 0;
+    let initialY = 0;
+
+    handleEl.addEventListener("pointerdown", (e) => {
+      if (options.ignoreButtons && e.target.closest("button")) return;
+      isDragging = true;
+      hasMoved = false;
+      startX = e.clientX;
+      startY = e.clientY;
+      const rect = targetEl.getBoundingClientRect();
+      initialX = rect.left;
+      initialY = rect.top;
+      handleEl.style.cursor = "grabbing";
+      try { handleEl.setPointerCapture(e.pointerId); } catch (_) {}
+    });
+
+    handleEl.addEventListener("pointermove", (e) => {
+      if (!isDragging) return;
+      const dx = e.clientX - startX;
+      const dy = e.clientY - startY;
+      if (isDragMovement(dx, dy, 5)) {
+        hasMoved = true;
+      }
+      if (hasMoved) {
+        hasCustomPos = true;
+        applyElementPosition(targetEl, initialX + dx, initialY + dy);
+      }
+    });
+
+    const endDrag = (e) => {
+      if (!isDragging) return;
+      isDragging = false;
+      handleEl.style.cursor = "grab";
+      try { handleEl.releasePointerCapture(e.pointerId); } catch (_) {}
+      if (hasMoved) {
+        if (options.suppressClickOnMove) {
+          suppressNextPillClick = true;
+          setTimeout(() => { suppressNextPillClick = false; }, 120);
+        }
+        const rect = targetEl.getBoundingClientRect();
+        const saved = applyElementPosition(targetEl, rect.left, rect.top);
+        if (saved) {
+          chrome.storage?.local?.set({ haibaneWidgetPos: saved });
+        }
+      }
+    };
+
+    handleEl.addEventListener("pointerup", endDrag);
+    handleEl.addEventListener("pointercancel", endDrag);
+  };
+
+  attachDragBehavior(pill, pill, { suppressClickOnMove: true });
+  attachDragBehavior(document.getElementById("haibane-widget-drag-handle"), widget, { ignoreButtons: true });
+
+  if (activeWidgetResizeHandler) {
+    window.removeEventListener("resize", activeWidgetResizeHandler);
+  }
+  activeWidgetResizeHandler = () => {
+    if (!hasCustomPos) return;
+    const activeEl = widget.style.display !== "none" ? widget : pill;
+    if (!activeEl || activeEl.style.display === "none") return;
+    const rect = activeEl.getBoundingClientRect();
+    applyElementPosition(activeEl, rect.left, rect.top);
+  };
+  window.addEventListener("resize", activeWidgetResizeHandler);
+
+  pill.addEventListener("click", () => {
+    if (suppressNextPillClick) {
+      suppressNextPillClick = false;
+      return;
+    }
+    const pillRect = pill.getBoundingClientRect();
+    pill.style.display = "none";
+    widget.style.display = "flex";
+    updateShareGroupsWidgetButtonVisibility();
+    if (hasCustomPos) {
+      applyElementPosition(widget, pillRect.left, pillRect.top);
+    }
+  });
+
+  document.getElementById("haibane-btn-power-off")?.addEventListener("click", () => {
+    safeSendMessage({ action: "SET_EXTENSION_POWER", enabled: false });
+  });
+
+  document.getElementById("haibane-btn-auto-renew")?.addEventListener("click", () => {
+    autoClickFacebookRenewButtons({ includeRelist: false });
   });
 
   document.getElementById("haibane-btn-check-orphans")?.addEventListener("click", () => {
@@ -3922,36 +5702,63 @@ function injectHaibaneFloatingWidget() {
     });
   });
 
-  document.getElementById("haibane-btn-scan-now")?.addEventListener("click", () => {
-    auditMarketplaceListings();
-  });
-
-  document.getElementById("haibane-btn-export-web")?.addEventListener("click", () => {
-    exportMarketplaceListingsToWeb();
-  });
-
-  document.getElementById("haibane-btn-clean-duplicates")?.addEventListener("click", async () => {
-    const info = document.getElementById("haibane-sync-info");
-    if (info) info.textContent = "⏳ Escaneando y eliminando publicaciones anteriores...";
-    await cleanAllOldDuplicates();
-    if (info) info.textContent = "✓ Limpieza de duplicados finalizada.";
+  document.getElementById("haibane-btn-scan-now")?.addEventListener("click", async () => {
+    await linkExistingMarketplaceTwins();
+    await auditMarketplaceListings();
   });
 
   document.getElementById("haibane-btn-minimize")?.addEventListener("click", () => {
+    const widgetRect = widget.getBoundingClientRect();
     widget.style.display = "none";
     pill.style.display = "flex";
+    if (hasCustomPos) {
+      applyElementPosition(pill, widgetRect.left, widgetRect.top);
+    }
   });
 }
 
 // Escuchar peticiones del background service worker o popup
-chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
+chrome?.runtime?.onMessage?.addListener((msg, sender, sendResponse) => {
+  if (msg.action === "EXTENSION_POWER_CHANGED") {
+    extensionPowerEnabled = Boolean(msg.enabled);
+    if (!extensionPowerEnabled) {
+      teardownHaibaneUIAndTimers();
+    } else {
+      checkPageAndInit();
+      ensureUrlWatcher();
+    }
+    sendResponse({ success: true, enabled: extensionPowerEnabled });
+    return true;
+  }
+
   if (msg.action === "ENV_CHANGED") {
     activeSyncEnv = msg.env || "PROD";
     activeSyncCollection = msg.collection || "rewards_catalog";
-    loadCatalogProducts(() => {
-      showHaibaneToast(`🔄 Entorno conmutado a ${activeSyncEnv} (${activeSyncCollection})`);
-    });
+    if (extensionPowerEnabled) {
+      loadCatalogProducts(() => {
+        showHaibaneToast(`🔄 Entorno conmutado a ${activeSyncEnv} (${activeSyncCollection})`);
+      });
+    }
     sendResponse({ success: true, env: activeSyncEnv, collection: activeSyncCollection });
+    return true;
+  }
+
+  const POWER_GUARDED_ACTIONS = new Set([
+    "AUDIT_LISTINGS",
+    "LINK_TWINS",
+    "AUTO_SHARE_GROUPS",
+    "SCAN_MY_GROUPS",
+    "RUN_AUTO_RELIST",
+    "SCAN_MY_LISTINGS",
+    "DELETE_LISTING_BY_ID_OR_TITLE",
+    "CLEAN_OLD_DUPLICATES",
+    "AUTO_RENEW_FB_LISTINGS",
+    "COUNT_RENEWABLE_LISTINGS",
+    "RETRY_PENDING_TWIN_LINKS",
+    "EXPORT_LISTINGS_TO_WEB_FROM_PAGE"
+  ]);
+  if (POWER_GUARDED_ACTIONS.has(msg.action) && !extensionPowerEnabled) {
+    sendResponse({ success: false, error: "Extensión apagada. Enciéndela desde Haibane Sync." });
     return true;
   }
 
@@ -4032,14 +5839,18 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         const isSellingPage = window.location.href.includes("/marketplace/you/selling");
 
         const processListings = (prods) => {
-          const listings = getScannableListings();
-          console.log(`✦ Haibane Scan: ${listings.length} publicaciones activas detectadas en pantalla.`);
+          const listings = getScannableListings(true, false);
+          console.log(`✦ Haibane Scan: ${listings.length} publicaciones disponibles detectadas en pantalla.`);
           const items = listings.map(l => {
             const twin = prods.find(p => 
               (p.facebookListingId && l.fbListingId && String(p.facebookListingId) === String(l.fbListingId)) ||
               computeTitleSimilarity(p.title, l.fbTitle) >= 0.60 ||
               (p.title && l.fbTitle && (l.fbTitle.toLowerCase().includes(p.title.toLowerCase().slice(0, 15)) || p.title.toLowerCase().includes(l.fbTitle.toLowerCase().slice(0, 15))))
             );
+
+            const twinStock = twin && twin.stock !== undefined && twin.stock !== null
+              ? (typeof twin.stock === "object" ? Number(twin.stock?.integerValue ?? 0) : Number(twin.stock))
+              : null;
 
             const fbImg = l.fbImg || extractFacebookProductImageUrl(l.element, l.imgEl);
             const webImg = (twin && (twin.imageUrl || (Array.isArray(twin.images) && twin.images[0]) || twin.image_url || twin.rewardImageUrl || (Array.isArray(twin.photos) && twin.photos[0]))) 
@@ -4060,9 +5871,16 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
               twinTitle: twin ? twin.title : null,
               twinPriceUsd: twin ? twin.priceUsd : null,
               twinPriceNio: twin ? (twin.priceNio || Math.round((twin.priceUsd || 0) * 37)) : null,
-              isTwinLinked: Boolean(twin)
+              twinStatus: twin ? (twin.status || null) : null,
+              twinStock: twinStock,
+              isTwinLinked: Boolean(twin),
+              publishedDateLabel: l.publishedDateLabel || null,
+              daysElapsed: l.daysElapsed !== undefined ? l.daysElapsed : null,
+              listingStatus: l.listingStatus || "Disponible",
+              clicksCount: l.clicksCount !== undefined ? l.clicksCount : 0,
+              isDuplicateRejected: Boolean(l.isDuplicateRejected)
             };
-          });
+          }).filter(isListingEligibleForRelist);
 
           sendResponse({
             success: true,
@@ -4108,6 +5926,70 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         sendResponse({ success: false, error: err.message });
       }
     })();
+    return true;
+  }
+
+  if (msg.action === "COUNT_RENEWABLE_LISTINGS") {
+    (async () => {
+      try {
+        const res = await autoClickFacebookRenewButtons({
+          includeRelist: Boolean(msg.includeRelist),
+          dryRunCountOnly: true
+        });
+        sendResponse(res || { success: true, availableCount: 0, count: 0 });
+      } catch (err) {
+        sendResponse({ success: false, error: err.message });
+      }
+    })();
+    return true;
+  }
+
+  if (msg.action === "AUTO_RENEW_FB_LISTINGS") {
+    (async () => {
+      try {
+        const res = await autoClickFacebookRenewButtons({
+          includeRelist: Boolean(msg.includeRelist),
+          dryRunCountOnly: Boolean(msg.dryRunCountOnly)
+        });
+        sendResponse(res || { success: true });
+      } catch (err) {
+        sendResponse({ success: false, error: err.message });
+      }
+    })();
+    return true;
+  }
+
+  if (msg.action === "RUN_BATCH_PRE_DELETE") {
+    (async () => {
+      try {
+        await checkActiveBatchOnSellingPage();
+        sendResponse({ success: true });
+      } catch (err) {
+        sendResponse({ success: false, error: err.message });
+      }
+    })();
+    return true;
+  }
+
+  if (msg.action === "RETRY_PENDING_TWIN_LINKS") {
+    (async () => {
+      try {
+        const report = await autoLinkSellingPageTwins(true);
+        sendResponse({ success: true, report });
+      } catch (err) {
+        sendResponse({ success: false, error: err.message });
+      }
+    })();
+    return true;
+  }
+
+  if (msg.action === "EXPORT_LISTINGS_TO_WEB_FROM_PAGE") {
+    try {
+      exportMarketplaceListingsToWeb();
+      sendResponse({ success: true, message: "Exportación hacia la web iniciada desde Facebook." });
+    } catch (err) {
+      sendResponse({ success: false, error: err.message });
+    }
     return true;
   }
 });
@@ -4228,12 +6110,173 @@ function autoSyncGroupsFromPage() {
   }
 }
 
+/**
+ * Auto-enlaza gemelos en /marketplace/you/selling usando cola persistente pendingTwinLinks[]
+ * con match exacto título normalizado + precio, reintentos automáticos y reporte visual.
+ */
+async function autoLinkSellingPageTwins(isManualRetry = false) {
+  if (!extensionPowerEnabled || !isExtensionValid() || !window.location.href.includes("/marketplace/you/selling")) {
+    return null;
+  }
+
+  const initialStored = await chrome.storage?.local?.get(["pendingTwinLinks", "pendingTwinCreation", "justPublishedTwin"]);
+  let queue = Array.isArray(initialStored?.pendingTwinLinks) ? [...initialStored.pendingTwinLinks] : [];
+
+  const legacyPending = initialStored?.justPublishedTwin || initialStored?.pendingTwinCreation;
+  if (legacyPending && legacyPending.productId) {
+    queue = enqueuePendingTwinLink(queue, {
+      productId: legacyPending.productId,
+      title: legacyPending.title || "",
+      collection: legacyPending.collection || activeSyncCollection || "rewards_catalog",
+      oldListingId: legacyPending.oldListingId || "",
+      priceNio: legacyPending.priceNio || 0,
+      publishedAt: legacyPending.timestamp || legacyPending.publishedAt || Date.now()
+    });
+    await chrome.storage?.local?.set({ pendingTwinLinks: queue });
+    await chrome.storage?.local?.remove(["pendingTwinCreation", "justPublishedTwin"]);
+  }
+
+  const cutoff = 30 * 60 * 1000;
+  queue = queue.filter(item => item && item.productId && (isManualRetry || (Date.now() - (item.publishedAt || 0)) < cutoff));
+  if (queue.length === 0) return null;
+
+  const totalCount = queue.length;
+  let linkedCount = 0;
+  const usedListingIds = new Set();
+  const remainingFailed = [];
+
+  for (let attempt = 0; attempt < 3; attempt++) {
+    if (!extensionPowerEnabled || !isExtensionValid() || !window.location.href.includes("/marketplace/you/selling")) break;
+    await new Promise(r => setTimeout(r, attempt === 0 ? 900 : attempt * 1500));
+
+    const storedNow = await chrome.storage?.local?.get(["pendingTwinLinks"]);
+    const currentQueue = (attempt === 0 ? queue : (Array.isArray(storedNow?.pendingTwinLinks) ? storedNow.pendingTwinLinks : []))
+      .filter(item => item && item.productId);
+    if (currentQueue.length === 0) break;
+
+    const listings = getScannableListings(true, true);
+    if (listings.length === 0) continue;
+
+    const stillPending = [];
+    for (const entry of currentQueue) {
+      const match = matchPendingTwinToListing(entry, listings, usedListingIds);
+      if (!match || !match.fbListingId) {
+        stillPending.push(entry);
+        continue;
+      }
+
+      usedListingIds.add(String(match.fbListingId));
+      const newListingId = String(match.fbListingId);
+      const requiresFirestoreUpdate = !String(entry.productId).startsWith("fb_");
+      let firestoreUpdated = false;
+
+      if (requiresFirestoreUpdate) {
+        const res = await safeSendMessageWithTimeout({
+          action: "LINK_PRODUCT_TO_FB",
+          productId: entry.productId,
+          fbListingId: newListingId,
+          fbUrl: `https://www.facebook.com/marketplace/item/${newListingId}/`,
+          collection: entry.collection || activeSyncCollection || "rewards_catalog"
+        }, 6000);
+        firestoreUpdated = Boolean(res && res.success);
+      }
+
+      if (!requiresFirestoreUpdate || firestoreUpdated) {
+        linkedCount++;
+        if (entry.oldListingId && canDeleteOldListing({
+          oldListingId: entry.oldListingId,
+          newListingId,
+          requiresFirestoreUpdate,
+          firestoreUpdated
+        })) {
+          await safeSendMessageWithTimeout({
+            action: "UPDATE_BATCH_STEP",
+            step: "DELETING_OLD",
+            newListingId,
+            firestoreUpdated
+          }, 4000);
+          await deleteListingFromSellingPage(entry.oldListingId, entry.title || match.fbTitle || "", {
+            excludeListingId: newListingId
+          });
+        }
+      } else {
+        stillPending.push(entry);
+      }
+    }
+
+    await chrome.storage?.local?.set({ pendingTwinLinks: stillPending });
+    remainingFailed.length = 0;
+    remainingFailed.push(...stillPending);
+    if (stillPending.length === 0) break;
+  }
+
+  const report = {
+    linkedCount,
+    totalCount,
+    failedItems: remainingFailed,
+    updatedAt: Date.now()
+  };
+  await chrome.storage?.local?.set({ lastTwinSyncReport: report });
+
+  if (linkedCount > 0 || remainingFailed.length > 0) {
+    const summaryMsg = remainingFailed.length > 0
+      ? `⚠️ ${linkedCount}/${totalCount} gemelos vinculados (${remainingFailed.length} pendiente(s) por reintentar)`
+      : `✓ ${linkedCount}/${totalCount} gemelos vinculados correctamente.`;
+    showHaibaneToast(summaryMsg);
+    loadCatalogProducts(() => {
+      chrome.runtime?.sendMessage({ action: "CATALOG_UPDATED", twinSyncReport: report });
+    });
+  }
+  return report;
+}
+
 // Inicialización robusta para SPA (Facebook React Navigation)
 function checkPageAndInit() {
-  if (!isExtensionValid()) return;
-  if (window.location.href.includes("/marketplace/create/item") || window.location.href.includes("step=audience")) {
+  if (!isExtensionValid() || !extensionPowerEnabled) {
+    teardownHaibaneUIAndTimers();
+    return;
+  }
+
+  const href = window.location.href;
+  const isMarketplace = href.includes("/marketplace");
+  if (!isMarketplace) {
+    if (activeGroupSharingObserver) {
+      activeGroupSharingObserver.disconnect();
+      activeGroupSharingObserver = null;
+    }
+    document.getElementById("haibane-sync-widget")?.remove();
+    document.getElementById("haibane-sync-pill")?.remove();
+    return;
+  }
+
+  if (href.includes("/marketplace/create/item") || href.includes("step=audience")) {
+    const createParams = getHaibaneCreateParams();
     initAutoPublishAssistant();
-    setupGroupSharingObserver();
+    const hasCreateParam = Boolean(createParams.get("haibane_id") || createParams.get("auto_publish") === "true");
+    const hasMemoryCreateCtx = Boolean(cachedCreateContext?.productId && (Date.now() - (cachedCreateContext.createdAt || 0)) < 20 * 60 * 1000);
+    if (hasCreateParam || hasMemoryCreateCtx) {
+      setupGroupSharingObserver();
+    } else if (chrome?.storage?.local?.get) {
+      chrome.storage.local.get(["activeCreateContext"], (stored) => {
+        const ctx = stored?.activeCreateContext;
+        const isFreshCtx = Boolean(ctx?.productId && (Date.now() - (ctx.createdAt || 0)) < 20 * 60 * 1000);
+        if (isFreshCtx) {
+          cachedCreateContext = ctx;
+          if (window.location.href.includes("/marketplace/create") || window.location.href.includes("step=audience")) {
+            setupGroupSharingObserver();
+          }
+        } else if (activeGroupSharingObserver) {
+          activeGroupSharingObserver.disconnect();
+          activeGroupSharingObserver = null;
+        }
+      });
+    } else if (activeGroupSharingObserver) {
+      activeGroupSharingObserver.disconnect();
+      activeGroupSharingObserver = null;
+    }
+    injectHaibaneFloatingWidget();
+    loadCatalogProducts();
+    updateShareGroupsWidgetButtonVisibility();
   } else {
     if (activeGroupSharingObserver) {
       activeGroupSharingObserver.disconnect();
@@ -4241,36 +6284,99 @@ function checkPageAndInit() {
     }
     injectHaibaneFloatingWidget();
     loadCatalogProducts();
-    if (window.location.href.includes("/marketplace/you/selling")) {
+    updateShareGroupsWidgetButtonVisibility();
+    if (href.includes("/marketplace/you/selling")) {
       checkActiveBatchOnSellingPage();
     }
   }
-  if (window.location.href.includes("/groups")) {
-    setTimeout(autoSyncGroupsFromPage, 1500);
-    setTimeout(autoSyncGroupsFromPage, 3500);
-  }
 }
 
-checkPageAndInit();
-setTimeout(checkPageAndInit, 800);
-
-let lastKnownUrl = window.location.href;
+let lastKnownUrl = typeof window !== "undefined" ? (window.location?.href || "") : "";
 const handleUrlChange = () => {
-  if (!isExtensionValid()) return;
+  if (!isExtensionValid() || !extensionPowerEnabled) return;
   if (window.location.href !== lastKnownUrl) {
     lastKnownUrl = window.location.href;
     checkPageAndInit();
   }
 };
 
-window.addEventListener("popstate", handleUrlChange);
-window.addEventListener("hashchange", handleUrlChange);
+function ensureUrlWatcher() {
+  if (!extensionPowerEnabled || urlWatcherInterval) return;
+  urlWatcherInterval = setInterval(() => {
+    if (!isExtensionValid() || !extensionPowerEnabled) {
+      clearInterval(urlWatcherInterval);
+      urlWatcherInterval = null;
+      return;
+    }
+    handleUrlChange();
+  }, 1500);
+}
 
-const urlWatcherInterval = setInterval(() => {
-  if (!isExtensionValid()) {
-    clearInterval(urlWatcherInterval);
-    return;
-  }
-  handleUrlChange();
-}, 1500);
+if (typeof window !== "undefined" && typeof document !== "undefined") {
+  window.addEventListener?.("popstate", handleUrlChange);
+  window.addEventListener?.("hashchange", handleUrlChange);
+}
+
+if (typeof chrome !== "undefined" && chrome?.storage?.local) {
+  chrome.storage.local.get(["haibaneEnabled"], (d) => {
+    extensionPowerEnabled = d?.haibaneEnabled === true;
+    if (extensionPowerEnabled) {
+      checkPageAndInit();
+      setTimeout(checkPageAndInit, 800);
+      ensureUrlWatcher();
+    }
+  });
+}
+
+if (typeof chrome !== "undefined" && chrome?.storage?.onChanged) {
+  chrome.storage.onChanged.addListener((changes, areaName) => {
+    if (areaName === "local" && changes.haibaneEnabled) {
+      extensionPowerEnabled = changes.haibaneEnabled.newValue === true;
+      if (!extensionPowerEnabled) {
+        teardownHaibaneUIAndTimers();
+      } else {
+        checkPageAndInit();
+        ensureUrlWatcher();
+      }
+    }
+  });
+}
+
+globalThis.__haibaneHelpers = {
+  clampWidgetPosition,
+  isDragMovement,
+  parseMarketplaceListingMeta,
+  filterMarketplaceListings,
+  isListingEligibleForRelist,
+  isListingAvailable,
+  isListingSold,
+  isListingPending,
+  canDeleteOldListing,
+  isSafeDeletionTarget,
+  enqueuePendingTwinLink,
+  matchPendingTwinToListing,
+  hasCooldownIndicator,
+  isElementDisabledOrInactive,
+  isForbiddenNavigationOrEditTarget,
+  isRenewActionLabel,
+  isSafeRenewElement,
+  isSafeDeleteMenuItem,
+  findCardMenuButton,
+  closeOpenMenusWithEscape,
+  autoClickFacebookRenewButtons,
+  deleteListingFromSellingPage,
+  triggerFacebookClick,
+  getScannableListings,
+  injectPublishAssistantHud,
+  watchForPublishCompletion,
+  checkActiveBatchOnSellingPage,
+  initAutoPublishAssistant,
+  getHaibaneCreateParams,
+  isFacebookHttpErrorPage,
+  isListingDuplicateRejected,
+  isDeleteSurveyDialog,
+  findPreferNotToAnswerOption,
+  findSurveyNextButton,
+  completeDeleteSurveyDialog
+};
 

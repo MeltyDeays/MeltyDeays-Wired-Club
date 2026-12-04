@@ -27,6 +27,12 @@ export class VoucherModel {
     this.priceUsd = Math.max(0, toNum(data.priceUsd !== undefined ? data.priceUsd : data.price_usd, 0));
     this.discountUsd = Math.max(0, toNum(data.discountUsd !== undefined ? data.discountUsd : data.discount_usd, 0));
     this.cashToPayUsd = Math.max(0, toNum(data.cashToPayUsd !== undefined ? data.cashToPayUsd : data.cash_to_pay_usd, 0));
+    const rawDelivery = data.deliveryMethod || data.delivery_method || "PICKUP";
+    this.deliveryMethod = String(rawDelivery).toUpperCase() === "DELIVERY" ? "DELIVERY" : "PICKUP";
+    this.shippingFeeNio = Math.max(0, toNum(
+      data.shippingFeeNio !== undefined ? data.shippingFeeNio : (data.shipping_fee_nio !== undefined ? data.shipping_fee_nio : 0),
+      0
+    ));
     this.status = data.status || (isPreOrder ? "RESERVED_UPCOMING" : "PENDING_DELIVERY");
     this.createdAt = data.createdAt || data.created_at || new Date().toISOString();
 
@@ -199,6 +205,10 @@ export class VoucherModel {
       discountUsd: this.discountUsd || 0,
       cash_to_pay_usd: this.cashToPayUsd || 0,
       cashToPayUsd: this.cashToPayUsd || 0,
+      delivery_method: this.deliveryMethod || "PICKUP",
+      deliveryMethod: this.deliveryMethod || "PICKUP",
+      shipping_fee_nio: this.shippingFeeNio || 0,
+      shippingFeeNio: this.shippingFeeNio || 0,
       status: this.status || "PENDING_DELIVERY",
       is_paid: Boolean(this.isPaid),
       isPaid: Boolean(this.isPaid),

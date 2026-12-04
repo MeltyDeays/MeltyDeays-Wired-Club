@@ -28,22 +28,180 @@ export function initAdminInvoiceModalView(deps) {
 
 let currentSingleInvoiceTokenCode = null;
 
+function escapeHtmlAttr(str) {
+  return String(str || "")
+    .replace(/&/g, "&amp;")
+    .replace(/"/g, "&quot;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;");
+}
+
+function getInvoiceItemRows(tbody) {
+  if (!tbody) return [];
+  return Array.from(tbody.children || []).filter(el => (el.tagName || "").toUpperCase() === "TR");
+}
+
+function renderSingleInvoiceCatalogPicker(catalog = []) {
+  const catalogSelect = document.getElementById("s-inv-catalog-preset-select");
+  if (catalogSelect) {
+    catalogSelect.innerHTML = '<option value="">📦 + Rápido 1 producto...</option>';
+    catalog.forEach(p => {
+      const title = escapeHtmlAttr(p.title || "Producto");
+      const id = escapeHtmlAttr(p.id);
+      catalogSelect.innerHTML += `<option value="${id}">${title}</option>`;
+    });
+  }
+
+  const checklist = document.getElementById("s-inv-catalog-checklist");
+  if (!checklist) return;
+
+  checklist.innerHTML = "";
+  if (!catalog || catalog.length === 0) {
+    const emptyEl = document.createElement("div");
+    emptyEl.className = "copland-catalog-empty";
+    emptyEl.textContent = "No hay productos disponibles en el catálogo.";
+    checklist.appendChild(emptyEl);
+    syncCatalogSelectionBadges();
+    return;
+  }
+
+  catalog.forEach(p => {
+    const prodId = String(p.id || "");
+    const title = String(p.title || "Producto");
+
+    const label = document.createElement("label");
+    label.className = "copland-catalog-check-item";
+    label.setAttribute("data-title", title.toLowerCase());
+    label.setAttribute("data-catalog-id", prodId);
+
+    const cb = document.createElement("input");
+    cb.type = "checkbox";
+    cb.className = "copland-catalog-checkbox";
+    cb.value = prodId;
+    cb.setAttribute("data-catalog-id", prodId);
+    cb.addEventListener("change", () => {
+      toggleCatalogProductInSingleInvoice(prodId, Boolean(cb.checked));
+    });
+
+    const nameSpan = document.createElement("span");
+    nameSpan.className = "copland-catalog-item-name";
+    nameSpan.textContent = title;
+
+    const metaSpan = document.createElement("span");
+    metaSpan.className = "copland-catalog-item-meta";
+    if (p.rewardType === "COMBO") {
+      metaSpan.textContent = "COMBO";
+    } else if (typeof p.stock === "number") {
+      metaSpan.textContent = p.stock > 0 ? `Stock: ${p.stock}` : "Agotado";
+    } else {
+      metaSpan.textContent = "Catálogo";
+    }
+
+    label.appendChild(cb);
+    label.appendChild(nameSpan);
+    label.appendChild(metaSpan);
+    checklist.appendChild(label);
+  });
+
+  syncCatalogSelectionBadges();
+}
+
+function syncCatalogSelectionBadges() {
+  const checklist = document.getElementById("s-inv-catalog-checklist");
+  let selectedCount = 0;
+
+  if (checklist) {
+    const items = Array.from(checklist.children || []).filter(el => el.classList && el.classList.contains("copland-catalog-check-item"));
+    items.forEach(item => {
+      const cb = item.querySelector(".copland-catalog-checkbox");
+      const checked = Boolean(cb && cb.checked);
+      if (checked) selectedCount++;
+      item.classList.toggle("is-selected", checked);
+    });
+  }
+
+  const badge = document.getElementById("s-inv-catalog-selected-badge");
+  if (badge) badge.textContent = String(selectedCount);
+
+  const summary = document.getElementById("s-inv-catalog-picker-summary");
+  if (summary) {
+    summary.textContent = `${selectedCount} seleccionado${selectedCount === 1 ? "" : "s"}`;
+  }
+}
+
+function toggleSingleInvoiceCatalogPicker(forceState) {
+  const panel = document.getElementById("s-inv-catalog-multi-panel");
+  const btn = document.getElementById("s-inv-catalog-multi-btn");
+  if (!panel) return;
+
+  const isVisible = panel.style.display !== "none" && panel.style.display !== "";
+  const nextOpen = typeof forceState === "boolean" ? forceState : !isVisible;
+  panel.style.display = nextOpen ? "block" : "none";
+  if (btn) {
+    btn.classList.toggle("is-open", nextOpen);
+    btn.setAttribute("aria-expanded", nextOpen ? "true" : "false");
+  }
+  if (nextOpen) {
+    const searchInput = document.getElementById("s-inv-catalog-search");
+    if (searchInput && typeof searchInput.focus === "function") searchInput.focus();
+  }
+}
+
+function filterSingleInvoiceCatalogList(query = "") {
+  const checklist = document.getElementById("s-inv-catalog-checklist");
+  if (!checklist) return;
+  const q = String(query || "").trim().toLowerCase();
+  const items = Array.from(checklist.children || []).filter(el => el.classList && el.classList.contains("copland-catalog-check-item"));
+  let visibleCount = 0;
+
+  items.forEach(item => {
+    const title = item.getAttribute("data-title") || "";
+    const match = !q || title.includes(q);
+    item.style.display = match ? "" : "none";
+    if (match) visibleCount++;
+  });
+
+  let emptyFilterEl = document.getElementById("s-inv-catalog-empty-filter");
+  if (items.length > 0 && visibleCount === 0) {
+    if (!emptyFilterEl) {
+      emptyFilterEl = document.createElement("div");
+      emptyFilterEl.id = "s-inv-catalog-empty-filter";
+      emptyFilterEl.className = "copland-catalog-empty";
+      emptyFilterEl.textContent = "Sin coincidencias en el catálogo.";
+      checklist.appendChild(emptyFilterEl);
+    }
+    emptyFilterEl.style.display = "block";
+  } else if (emptyFilterEl) {
+    emptyFilterEl.style.display = "none";
+  }
+}
+
+function resolveLainDesignIdx(rawIdx, folio) {
+  const designs = InvoiceTemplateService.getDigitalExclusiveDesignsList() || [];
+  const total = designs.length || 20;
+  if (rawIdx !== undefined && rawIdx !== null && rawIdx !== "") {
+    const parsed = Number(rawIdx);
+    if (!isNaN(parsed) && parsed >= 0) {
+      return Math.floor(parsed) % total;
+    }
+  }
+  const folioNum = parseInt(String(folio || "").replace(/\D/g, ""), 10);
+  if (!isNaN(folioNum) && folioNum >= 0) {
+    return folioNum % total;
+  }
+  return 0;
+}
+
 function openSingleDigitalInvoiceModal(targetTokenCode = null, forceEdit = false) {
   const modal = document.getElementById("modal-single-digital-invoice");
   if (!modal) return;
 
   currentSingleInvoiceTokenCode = targetTokenCode;
 
-  const catalogSelect = document.getElementById("s-inv-catalog-preset-select");
-  if (catalogSelect && vm && vm.catalog) {
-    catalogSelect.innerHTML = '<option value="">⚡ + Cargar desde Catálogo...</option>';
-    vm.catalog.forEach(p => {
-      const priceText = p.rewardType === "PARTIAL_DISCOUNT"
-        ? `$${(p.priceUsd || 0).toFixed(2)} USD`
-        : `${p.pointsCost || 0} WP`;
-      catalogSelect.innerHTML += `<option value="${p.id}">${p.title} (${priceText})</option>`;
-    });
-  }
+  renderSingleInvoiceCatalogPicker((vm && vm.catalog) ? vm.catalog : []);
+  const searchEl = document.getElementById("s-inv-catalog-search");
+  if (searchEl) searchEl.value = "";
+  toggleSingleInvoiceCatalogPicker(false);
 
   const today = new Date();
   const dateInput = document.getElementById("s-inv-date");
@@ -101,18 +259,31 @@ function openSingleDigitalInvoiceModal(targetTokenCode = null, forceEdit = false
       const nEl = document.getElementById("s-inv-notes-text");
       if (nEl) nEl.value = inv.notes || "";
       const ldEl = document.getElementById("s-inv-lain-design");
-      if (ldEl && inv.selectedLainDesignIdx !== undefined) ldEl.value = String(inv.selectedLainDesignIdx);
+      if (ldEl) {
+        ldEl.value = String(resolveLainDesignIdx(inv.selectedLainDesignIdx, inv.folio || token.invoiceFolio));
+      }
 
       const tbody = document.getElementById("s-inv-items-table-body");
       if (tbody) {
         tbody.innerHTML = "";
         if (inv.items && inv.items.length > 0) {
-          inv.items.forEach(it => addSingleInvoiceItemRow(it.cant || 1, it.desc || "", it.price || 0));
+          inv.items.forEach(it => {
+            let catId = it.catalogId || "";
+            if (!catId && vm && Array.isArray(vm.catalog) && it.desc) {
+              const descLower = String(it.desc).trim().toLowerCase();
+              const matched = vm.catalog.find(p => String(p.title || "").trim().toLowerCase() === descLower);
+              if (matched) catId = String(matched.id || "");
+            }
+            addSingleInvoiceItemRow(it.cant || 1, it.desc || "", it.price || 0, catId);
+            if (catId) setCatalogCheckboxState(catId, true);
+          });
         } else {
           addSingleInvoiceItemRow(1, "", 0);
         }
       }
     } else {
+      const ldEl = document.getElementById("s-inv-lain-design");
+      if (ldEl) ldEl.value = String(resolveLainDesignIdx(undefined, token.invoiceFolio));
       const tbody = document.getElementById("s-inv-items-table-body");
       if (tbody) { tbody.innerHTML = ""; addSingleInvoiceItemRow(1, "", 0); }
     }
@@ -131,9 +302,13 @@ function openSingleDigitalInvoiceModal(targetTokenCode = null, forceEdit = false
     if (chk) chk.checked = true;
     toggleSingleInvoicePointsFields(true);
     const tbody = document.getElementById("s-inv-items-table-body");
-    if (tbody) { tbody.innerHTML = ""; addSingleInvoiceItemRow(1, "", 0); }
+    if (tbody) { tbody.innerHTML = ""; addSingleInvoiceItemRow(1, "", ""); }
+    const ldEl = document.getElementById("s-inv-lain-design");
+    const newFolioVal = document.getElementById("s-inv-folio")?.value || 0;
+    if (ldEl) ldEl.value = String(resolveLainDesignIdx(undefined, newFolioVal));
   }
 
+  updateSingleInvoiceLainDesignPreview();
   calcSingleInvoiceTotals();
   modal.style.display = "flex";
   if (typeof window !== "undefined" && typeof window.syncModalScrollLock === "function") {
@@ -158,24 +333,31 @@ function updateSingleInvoiceCurrency() {
   calcSingleInvoiceTotals();
 }
 
-function addSingleInvoiceItemRow(cant = 1, desc = "", price = 0) {
+function addSingleInvoiceItemRow(cant = 1, desc = "", price = "", catalogId = "") {
   const tbody = document.getElementById("s-inv-items-table-body");
   if (!tbody) return;
+
+  const numericPrice = (price !== "" && price !== null && price !== undefined) ? Number(price) : NaN;
+  const priceAttrVal = (!isNaN(numericPrice) && numericPrice > 0) ? numericPrice.toFixed(2) : "";
+  const safeCant = Math.max(1, parseInt(cant, 10) || 1);
 
   const row = document.createElement("tr");
   row.className = "copland-item-row";
   row.style.borderBottom = "1px solid #e2e8f0";
+  if (catalogId) {
+    row.setAttribute("data-catalog-id", String(catalogId));
+  }
   row.innerHTML = `
     <td class="copland-td-cant" style="text-align: center;">
-      <input type="number" class="form-input s-row-cant" value="${cant}" min="1" step="1"
+      <input type="number" class="form-input s-row-cant" value="${safeCant}" min="1" step="1"
              oninput="calcSingleInvoiceTotals()">
     </td>
     <td class="copland-td-desc">
-      <input type="text" class="form-input s-row-desc" value="${desc.replace(/"/g, '&quot;')}" placeholder="Descripción del artículo..."
+      <input type="text" class="form-input s-row-desc" value="${escapeHtmlAttr(desc)}" placeholder="Descripción del artículo..."
              autocomplete="off">
     </td>
     <td class="copland-td-price" style="text-align: right;">
-      <input type="number" class="form-input s-row-price" value="${Number(price).toFixed(2)}" min="0" step="0.5"
+      <input type="number" class="form-input s-row-price" value="${priceAttrVal}" placeholder="0.00" min="0" step="any" inputmode="decimal"
              oninput="calcSingleInvoiceTotals()">
     </td>
     <td class="copland-td-total" style="text-align: right;">
@@ -189,42 +371,167 @@ function addSingleInvoiceItemRow(cant = 1, desc = "", price = 0) {
   calcSingleInvoiceTotals();
 }
 
+function setCatalogCheckboxState(rewardId, checked) {
+  const checklist = document.getElementById("s-inv-catalog-checklist");
+  if (!checklist) return;
+  const targetId = String(rewardId || "");
+  const checkboxes = Array.from(checklist.querySelectorAll(".copland-catalog-checkbox"));
+  checkboxes.forEach(cb => {
+    if (String(cb.getAttribute("data-catalog-id") || cb.value) === targetId) {
+      cb.checked = Boolean(checked);
+    }
+  });
+  syncCatalogSelectionBadges();
+}
+
 function removeSingleInvoiceItemRow(btn) {
   const row = btn.closest("tr");
+  const catalogId = row ? row.getAttribute("data-catalog-id") : null;
   if (row) row.remove();
+
   const tbody = document.getElementById("s-inv-items-table-body");
+  if (catalogId) {
+    const stillExists = getInvoiceItemRows(tbody).some(tr => tr.getAttribute("data-catalog-id") === catalogId);
+    if (!stillExists) {
+      setCatalogCheckboxState(catalogId, false);
+    }
+  }
+
   if (tbody && tbody.children.length === 0) {
-    addSingleInvoiceItemRow(1, "", 0);
+    addSingleInvoiceItemRow(1, "", "");
   } else {
     calcSingleInvoiceTotals();
   }
 }
 
-function addCatalogProductToSingleInvoice(rewardId) {
-  if (!rewardId || !vm || !vm.catalog) return;
-  const prod = vm.catalog.find(p => p.id === rewardId);
-  if (!prod) return;
-
-  const curr = document.getElementById("s-inv-currency")?.value || "USD";
-  let unitPrice = 0;
-  if (prod.rewardType === "PARTIAL_DISCOUNT" && prod.priceUsd) {
-    unitPrice = curr === "NIO" ? Number(prod.priceUsd * 37.0) : Number(prod.priceUsd);
-  } else if (prod.pointsCost) {
-    unitPrice = curr === "NIO" ? Number((prod.pointsCost / 10) * 37.0) : Number(prod.pointsCost / 10);
-  }
-
-  // Si la primera fila está vacía, reemplazarla
-  const tbody = document.getElementById("s-inv-items-table-body");
-  if (tbody && tbody.children.length === 1) {
-    const firstDesc = tbody.children[0].querySelector(".s-row-desc")?.value.trim();
-    const firstPrice = parseFloat(tbody.children[0].querySelector(".s-row-price")?.value) || 0;
-    if (!firstDesc && firstPrice === 0) {
+function replaceSingleBlankInvoiceRowIfEmpty(tbody) {
+  const rows = getInvoiceItemRows(tbody);
+  if (rows.length === 1) {
+    const firstDesc = (rows[0].querySelector(".s-row-desc")?.value || "").trim();
+    const firstPrice = parseFloat(rows[0].querySelector(".s-row-price")?.value) || 0;
+    const firstCatalogId = rows[0].getAttribute("data-catalog-id");
+    if (!firstDesc && firstPrice === 0 && !firstCatalogId) {
       tbody.innerHTML = "";
     }
   }
+}
 
-  addSingleInvoiceItemRow(1, prod.title + (prod.description ? " · " + prod.description : ""), unitPrice);
-  showToast(`✓ Agregado: ${prod.title}`, "info");
+function toggleCatalogProductInSingleInvoice(rewardId, isChecked) {
+  if (!rewardId || !vm || !vm.catalog) return;
+  const targetId = String(rewardId);
+  const prod = vm.catalog.find(p => String(p.id) === targetId);
+  if (!prod) return;
+
+  const tbody = document.getElementById("s-inv-items-table-body");
+  if (!tbody) return;
+
+  if (isChecked) {
+    const alreadyPresent = getInvoiceItemRows(tbody).some(tr => tr.getAttribute("data-catalog-id") === targetId);
+    if (!alreadyPresent) {
+      replaceSingleBlankInvoiceRowIfEmpty(tbody);
+      // Solo toma el nombre del producto; cantidad por defecto 1; precio permanece manual (sin copiar precio de catálogo)
+      addSingleInvoiceItemRow(1, prod.title || "", "", targetId);
+    }
+  } else {
+    getInvoiceItemRows(tbody).forEach(tr => {
+      if (tr.getAttribute("data-catalog-id") === targetId) {
+        tr.remove();
+      }
+    });
+    if (getInvoiceItemRows(tbody).length === 0) {
+      addSingleInvoiceItemRow(1, "", "");
+    } else {
+      calcSingleInvoiceTotals();
+    }
+  }
+
+  setCatalogCheckboxState(targetId, isChecked);
+}
+
+function clearSingleInvoiceCatalogSelection() {
+  const tbody = document.getElementById("s-inv-items-table-body");
+  if (tbody) {
+    getInvoiceItemRows(tbody).forEach(tr => {
+      if (tr.getAttribute("data-catalog-id")) {
+        tr.remove();
+      }
+    });
+    if (getInvoiceItemRows(tbody).length === 0) {
+      addSingleInvoiceItemRow(1, "", "");
+    } else {
+      calcSingleInvoiceTotals();
+    }
+  }
+
+  const checklist = document.getElementById("s-inv-catalog-checklist");
+  if (checklist) {
+    Array.from(checklist.querySelectorAll(".copland-catalog-checkbox")).forEach(cb => {
+      cb.checked = false;
+    });
+  }
+  syncCatalogSelectionBadges();
+}
+
+function addCatalogProductToSingleInvoice(rewardId) {
+  if (!rewardId || !vm || !vm.catalog) return;
+  const targetId = String(rewardId);
+  const prod = vm.catalog.find(p => String(p.id) === targetId);
+  if (!prod) return;
+
+  const tbody = document.getElementById("s-inv-items-table-body");
+  replaceSingleBlankInvoiceRowIfEmpty(tbody);
+
+  // Solo toma el nombre del producto; cantidad por defecto 1; precio manual sin copiar desde catálogo
+  addSingleInvoiceItemRow(1, prod.title || "", "", targetId);
+  setCatalogCheckboxState(targetId, true);
+  showToast(`✓ Agregado: ${prod.title} (Cant: 1 · Ingresa precio manual)`, "info");
+}
+
+function updateSingleInvoiceLainDesignPreview() {
+  const selectEl = document.getElementById("s-inv-lain-design");
+  const designs = InvoiceTemplateService.getDigitalExclusiveDesignsList() || [];
+  if (!selectEl || designs.length === 0) return;
+
+  const rawIdx = parseInt(selectEl.value, 10);
+  const safeIdx = (!isNaN(rawIdx) && rawIdx >= 0) ? (rawIdx % designs.length) : 0;
+  const design = designs[safeIdx];
+  if (!design) return;
+
+  const layerEl = document.getElementById("s-inv-lain-preview-layer");
+  const counterEl = document.getElementById("s-inv-lain-preview-counter");
+  const titleEl = document.getElementById("s-inv-lain-preview-title");
+  const kanjiEl = document.getElementById("s-inv-lain-preview-kanji");
+  const subEl = document.getElementById("s-inv-lain-preview-sub");
+  const protocolEl = document.getElementById("s-inv-lain-preview-protocol");
+  const snEl = document.getElementById("s-inv-lain-preview-sn");
+  const svgEl = document.getElementById("s-inv-lain-preview-svg");
+  const chipEl = document.getElementById("s-inv-lain-preview-chip");
+  const specEl = document.getElementById("s-inv-lain-preview-spec");
+  const quoteEl = document.getElementById("s-inv-lain-preview-quote");
+
+  if (layerEl) layerEl.textContent = design.layer || `DIGITAL LAYER: ${String(safeIdx + 1).padStart(2, "0")}`;
+  if (counterEl) counterEl.textContent = `${String(safeIdx + 1).padStart(2, "0")} / ${designs.length}`;
+  if (titleEl) titleEl.textContent = design.title || design.name || "";
+  if (kanjiEl) kanjiEl.textContent = design.kanji || "";
+  if (subEl) subEl.textContent = design.sub || "";
+  if (protocolEl) protocolEl.textContent = design.protocol ? `PROTOCOL: ${design.protocol}` : "";
+  if (snEl) snEl.textContent = design.sn || `MD-DIGITAL-LAIN-${String(safeIdx + 1).padStart(3, "0")}`;
+  if (svgEl) svgEl.innerHTML = design.svg || "";
+  if (chipEl) chipEl.textContent = design.chip ? `CHIP: ${design.chip}` : "";
+  if (specEl) specEl.textContent = design.spec1 || design.spec2 || "";
+  if (quoteEl) quoteEl.textContent = design.quote || "";
+}
+
+function stepSingleInvoiceLainDesign(delta) {
+  const selectEl = document.getElementById("s-inv-lain-design");
+  const designs = InvoiceTemplateService.getDigitalExclusiveDesignsList() || [];
+  if (!selectEl || designs.length === 0) return;
+
+  const currentIdx = parseInt(selectEl.value, 10) || 0;
+  const total = designs.length;
+  const nextIdx = ((currentIdx + delta) % total + total) % total;
+  selectEl.value = String(nextIdx);
+  updateSingleInvoiceLainDesignPreview();
 }
 
 function calcSingleInvoiceTotals() {
@@ -328,13 +635,16 @@ async function submitSingleDigitalInvoice(action = 'print') {
     const cant = parseFloat(tr.querySelector(".s-row-cant, .inv-item-qty, .item-qty")?.value) || 1;
     const desc = (tr.querySelector(".s-row-desc, .inv-item-desc, .item-desc")?.value || "").trim();
     const price = parseFloat(tr.querySelector(".s-row-price, .inv-item-price, .item-price")?.value) || 0;
+    const catalogId = tr.getAttribute("data-catalog-id") || "";
     if (desc || price > 0) {
-      items.push({
+      const itemObj = {
         cant,
         desc: desc || "Artículo General",
         price,
         total: cant * price
-      });
+      };
+      if (catalogId) itemObj.catalogId = catalogId;
+      items.push(itemObj);
     }
   });
 
@@ -417,6 +727,7 @@ async function submitSingleDigitalInvoice(action = 'print') {
       securityPin: pin,
       warrantyText,
       notes: notesText,
+      selectedLainDesignIdx,
       targetTokenCode: currentSingleInvoiceTokenCode
     });
 
@@ -498,6 +809,12 @@ export {
   addSingleInvoiceItemRow,
   removeSingleInvoiceItemRow,
   addCatalogProductToSingleInvoice,
+  toggleSingleInvoiceCatalogPicker,
+  filterSingleInvoiceCatalogList,
+  toggleCatalogProductInSingleInvoice,
+  clearSingleInvoiceCatalogSelection,
+  updateSingleInvoiceLainDesignPreview,
+  stepSingleInvoiceLainDesign,
   calcSingleInvoiceTotals,
   toggleSingleInvoicePointsFields,
   autoCalculateSingleInvoicePoints,

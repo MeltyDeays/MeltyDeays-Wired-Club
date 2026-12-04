@@ -34,21 +34,62 @@ function parseFirestoreValue(valObj) {
 }
 
 /**
+ * Detecta y elimina parámetros de miniaturas/compresión de proveedores (Temu/KWCDN, AliExpress, Amazon, Shopify)
+ * para descargar la imagen master original en máxima resolución HD.
+ */
+export function upgradeImageUrlToMasterHd(url) {
+  if (!url || typeof url !== "string") return url;
+  let clean = url.trim();
+
+  // 1. AliExpress / AliCDN: Sc3196318bbde40d19e0f230c1e61a725b.jpg_220x220q75.jpg_.avif -> .jpg (master 1000px+)
+  if (clean.includes("aliexpress") || clean.includes("alicdn.com")) {
+    clean = clean.replace(/_\d+x\d+[^?#]*(\.avif|\.webp|\.jpg)?/gi, "");
+    clean = clean.replace(/\.jpg_\.(avif|webp)$/i, ".jpg").replace(/\.png_\.(avif|webp)$/i, ".png");
+  }
+
+  // 2. Temu / KWCDN: goods.jpeg?imageView2/2/w/800/q/70/format/avif -> .jpeg (master 1600px+ sin comprimir)
+  if (clean.includes("kwcdn.com")) {
+    clean = clean.replace(/\?imageView2.*$/i, "");
+  }
+
+  // 3. Amazon: ._AC_SL1500_.jpg / ._AC_US40_.jpg -> ._AC_SL1500_.jpg
+  if (clean.includes("media-amazon.com") || clean.includes("images-amazon.com")) {
+    clean = clean.replace(/\._[A-Z0-9_,]+_\./i, "._AC_SL1500_.");
+  }
+
+  // 4. Shopify / Marvo / Tiendas ecommerce: quitar sufijos de thumbnail (_small, _thumb, &width=...)
+  if (clean.includes("cdn/shop") || clean.includes("cdn.shopify.com")) {
+    clean = clean.replace(/_(?:pico|icon|thumb|small|compact|medium|large|grande|1024x1024|2048x2048)(\.[a-z]+)/gi, "$1");
+    clean = clean.replace(/[?&]width=\d+/gi, "");
+  }
+
+  return clean;
+}
+
+/**
  * Obtiene todos los productos del catálogo web consultando la colección activa.
  * Entorno Producción: 'rewards_catalog'
  * Entorno Pruebas/Sandbox: 'dev_rewards_catalog'
  */
 export async function getWebProducts(targetCollection = "rewards_catalog") {
   const col = targetCollection || "rewards_catalog";
-  const url = `${BASE_URL}/${col}?key=${FIREBASE_CONFIG.apiKey}&pageSize=100`;
+  let documents = [];
+  let pageToken = "";
   try {
-    const res = await fetch(url);
-    if (!res.ok) {
-      console.warn(`[Haibane Sync] Colección ${col} respondió con estado ${res.status}`);
-      return [];
-    }
-    const data = await res.json();
-    const documents = data.documents || [];
+    do {
+      const pageParam = pageToken ? `&pageToken=${encodeURIComponent(pageToken)}` : "";
+      const url = `${BASE_URL}/${col}?key=${FIREBASE_CONFIG.apiKey}&pageSize=300${pageParam}`;
+      const res = await fetch(url);
+      if (!res.ok) {
+        console.warn(`[Haibane Sync] Colección ${col} respondió con estado ${res.status}`);
+        break;
+      }
+      const data = await res.json();
+      const docs = data.documents || [];
+      documents.push(...docs);
+      pageToken = data.nextPageToken || "";
+    } while (pageToken);
+
     return documents.map(doc => {
       const docId = doc.name.split("/").pop();
       const fields = doc.fields || {};
@@ -76,6 +117,9 @@ export async function getWebProducts(targetCollection = "rewards_catalog") {
           parsed.priceNio = 0;
         }
       }
+      if (parsed.imageUrl) parsed.imageUrl = upgradeImageUrlToMasterHd(parsed.imageUrl);
+      if (parsed.image) parsed.image = upgradeImageUrlToMasterHd(parsed.image);
+      if (Array.isArray(parsed.images)) parsed.images = parsed.images.map(upgradeImageUrlToMasterHd);
       return parsed;
     });
   } catch (err) {
@@ -120,6 +164,9 @@ export async function getProductById(productId, targetCollection = "rewards_cata
         parsed.priceNio = 0;
       }
     }
+    if (parsed.imageUrl) parsed.imageUrl = upgradeImageUrlToMasterHd(parsed.imageUrl);
+    if (parsed.image) parsed.image = upgradeImageUrlToMasterHd(parsed.image);
+    if (Array.isArray(parsed.images)) parsed.images = parsed.images.map(upgradeImageUrlToMasterHd);
     return parsed;
   } catch (err) {
     console.warn(`[Haibane Sync] Error buscando producto ${productId} en ${col}:`, err);
@@ -154,11 +201,32 @@ export async function linkProductToFacebook(productId, fbListingId, fbUrl = null
   };
 
   try {
-    const res = await fetch(url, {
+    let res = await fetch(url, {
       method: "PATCH",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ fields })
     });
+
+    // Fallback transparente a colección alternativa si el documento no existe en targetCol (HTTP 404)
+    if (res.status === 404) {
+      const fallbackCol = targetCol === "rewards_catalog" ? "dev_rewards_catalog" : "rewards_catalog";
+      const fallbackUrl = `${BASE_URL}/${fallbackCol}/${productId}?${maskParams.join("&")}&key=${FIREBASE_CONFIG.apiKey}`;
+      const fallbackRes = await fetch(fallbackUrl, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ fields })
+      });
+      if (fallbackRes.ok) {
+        const updated = await fallbackRes.json();
+        console.log(`✓ Enlace Gemelo exitoso en fallback [${fallbackCol}]: Producto ${productId} vinculado a FB #${fbListingId}`);
+        return updated;
+      }
+      if (fallbackRes.status !== 404) {
+        const fallbackErr = await fallbackRes.text();
+        throw new Error(`HTTP ${fallbackRes.status} en fallback [${fallbackCol}]: ${fallbackErr}`);
+      }
+    }
+
     if (!res.ok) {
       const errText = await res.text();
       throw new Error(`HTTP ${res.status} en [${targetCol}]: ${errText}`);
@@ -181,7 +249,14 @@ export async function linkProductToFacebook(productId, fbListingId, fbUrl = null
  * @param {number} maxDiscountPct Porcentaje de descuento tope (default 10%)
  * @param {string} collection Nombre de la colección ('rewards_catalog' o 'dev_rewards_catalog')
  */
+// export async function updateProductPriceFromFacebook(productId, newPriceUsd, fbListingId = null, collection = "rewards_catalog")
 export async function updateProductPriceFromFacebook(productId, newPriceUsd, newPriceNio = null, fbListingId = null, maxDiscountPct = 10, collection = "rewards_catalog") {
+  // Compatibilidad con firma clásica (productId, newPriceUsd, fbListingId, collection)
+  if (typeof newPriceNio === "string" && (typeof fbListingId === "string" || fbListingId === null) && maxDiscountPct === 10 && collection === "rewards_catalog") {
+    collection = fbListingId || "rewards_catalog";
+    fbListingId = newPriceNio;
+    newPriceNio = null;
+  }
   const targetCol = collection || "rewards_catalog";
   const numUsd = Number(Number(newPriceUsd).toFixed(2));
   const numNio = (newPriceNio !== null && newPriceNio !== undefined && Number(newPriceNio) > 0)
@@ -244,11 +319,32 @@ export async function updateProductPriceFromFacebook(productId, newPriceUsd, new
   }
 
   try {
-    const res = await fetch(url, {
+    let res = await fetch(url, {
       method: "PATCH",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ fields })
     });
+
+    // Fallback transparente a colección alternativa si el documento no existe en targetCol (HTTP 404)
+    if (res.status === 404) {
+      const fallbackCol = targetCol === "rewards_catalog" ? "dev_rewards_catalog" : "rewards_catalog";
+      const fallbackUrl = `${BASE_URL}/${fallbackCol}/${productId}?${maskParams.join("&")}&key=${FIREBASE_CONFIG.apiKey}`;
+      const fallbackRes = await fetch(fallbackUrl, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ fields })
+      });
+      if (fallbackRes.ok) {
+        const updated = await fallbackRes.json();
+        console.log(`✓ Firestore actualizado desde Facebook en fallback [${fallbackCol}]: Producto ${productId} -> $${numUsd} USD / C$ ${numNio} NIO`);
+        return updated;
+      }
+      if (fallbackRes.status !== 404) {
+        const fallbackErr = await fallbackRes.text();
+        throw new Error(`HTTP ${fallbackRes.status} en fallback [${fallbackCol}]: ${fallbackErr}`);
+      }
+    }
+
     if (!res.ok) {
       const errText = await res.text();
       throw new Error(`HTTP ${res.status} en [${targetCol}]: ${errText}`);
@@ -280,7 +376,7 @@ export async function markProductSoldFromFacebook(productId, collection = "rewar
   const now = new Date().toISOString();
   const fields = {
     status: { stringValue: "SOLD_OUT" },
-    stock: { integerValue: 0 },
+    stock: { integerValue: "0" },
     soldOutAt: { timestampValue: now },
     sold_out_at: { timestampValue: now },
     soldOutReason: { stringValue: "Vendido en Facebook Marketplace" },
@@ -289,13 +385,37 @@ export async function markProductSoldFromFacebook(productId, collection = "rewar
   };
 
   try {
-    const res = await fetch(url, {
+    let res = await fetch(url, {
       method: "PATCH",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ fields })
     });
-    console.log(`✓ Producto ${productId} marcado como SOLD_OUT (regla 12h iniciada).`);
-    return res.ok;
+
+    // Fallback transparente a colección alternativa si el documento no existe en targetCol (HTTP 404)
+    if (res.status === 404) {
+      const fallbackCol = targetCol === "rewards_catalog" ? "dev_rewards_catalog" : "rewards_catalog";
+      const fallbackUrl = `${BASE_URL}/${fallbackCol}/${productId}?${maskParams.join("&")}&key=${FIREBASE_CONFIG.apiKey}`;
+      const fallbackRes = await fetch(fallbackUrl, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ fields })
+      });
+      if (fallbackRes.ok) {
+        console.log(`✓ Producto ${productId} marcado como SOLD_OUT en colección alternativa [${fallbackCol}] (regla 12h iniciada).`);
+        return true;
+      }
+      if (fallbackRes.status !== 404) {
+        const fallbackErr = await fallbackRes.text();
+        throw new Error(`HTTP ${fallbackRes.status} en fallback [${fallbackCol}]: ${fallbackErr}`);
+      }
+    }
+
+    if (!res.ok) {
+      const errText = await res.text();
+      throw new Error(`HTTP ${res.status} en [${targetCol}]: ${errText}`);
+    }
+    console.log(`✓ Producto ${productId} marcado como SOLD_OUT en [${targetCol}] (regla 12h iniciada).`);
+    return true;
   } catch (err) {
     console.error("Fallo marcando producto como vendido:", err);
     throw err;
@@ -318,7 +438,7 @@ export async function reactivateProductInFirestore(productId, collection = "rewa
   const now = new Date().toISOString();
   const fields = {
     status: { stringValue: "ACTIVE" },
-    stock: { integerValue: 1 },
+    stock: { integerValue: "1" },
     soldOutReason: { stringValue: "" },
     syncSource: { stringValue: "facebook_extension_reactivated" },
     lastSyncedAt: { timestampValue: now }
@@ -330,8 +450,12 @@ export async function reactivateProductInFirestore(productId, collection = "rewa
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ fields })
     });
+    if (!res.ok) {
+      const errText = await res.text();
+      throw new Error(`HTTP ${res.status} en [${targetCol}]: ${errText}`);
+    }
     console.log(`✓ Producto ${productId} reactivado como ACTIVE en [${targetCol}].`);
-    return res.ok;
+    return true;
   } catch (err) {
     console.error("Fallo reactivando producto como activo:", err);
     throw err;

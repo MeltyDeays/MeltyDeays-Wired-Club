@@ -38,7 +38,7 @@ console.log('✅ 3. CustomerAuthView.js verificado.');
 const indexHtml = fs.readFileSync(path.join(root, 'index.html'), 'utf8');
 assert(indexHtml.includes('¡Bono de Bienvenida: $5 USD en Puntos!'), 'index.html debe tener el banner del bono de bienvenida');
 assert(indexHtml.includes('+250 WP'), 'index.html debe mencionar +250 WP');
-assert(indexHtml.includes('v=2.9.41'), 'index.html debe estar en v=2.9.41');
+assert(/v=2\.9\.\d+/.test(indexHtml), 'index.html debe tener versionado de cache');
 console.log('✅ 4. index.html verificado.');
 
 // 5. Verificar api/groq-copy.js
@@ -71,7 +71,7 @@ console.log('✅ 7. extensions/marketplace-sync/content-script.js verificado.');
 
 // 8. Verificar admin.html cache buster
 const adminHtml = fs.readFileSync(path.join(root, 'admin.html'), 'utf8');
-assert(adminHtml.includes('v=2.9.41'), 'admin.html debe estar en v=2.9.41');
+assert(/v=2\.9\.\d+/.test(adminHtml), 'admin.html debe tener versionado de cache');
 console.log('✅ 8. admin.html v=2.9.41 verificado.');
 
 console.log('\n🎉 TODAS LAS VERIFICACIONES DEL BONO DE BIENVENIDA Y COPY CON IA PASARON (8/8).');

@@ -14,6 +14,10 @@ export class UserModel {
     this.avatarUrl = data.avatarUrl || data.avatar_url || data.photoUrl || "";
     this.bannerUrl = data.bannerUrl || data.banner_url || data.coverUrl || "";
     this.notifications = Array.isArray(data.notifications) ? data.notifications : [];
+    const rawReadNotifs = Array.isArray(data.readNotifications)
+      ? data.readNotifications
+      : (Array.isArray(data.read_notifications) ? data.read_notifications : []);
+    this.readNotifications = Array.from(new Set(rawReadNotifs.map(id => String(id)).filter(Boolean)));
     this.createdAt = data.createdAt || data.created_at || new Date().toISOString();
   }
 
@@ -79,6 +83,8 @@ export class UserModel {
       bannerUrl: this.bannerUrl,
       banner_url: this.bannerUrl,
       notifications: this.notifications,
+      readNotifications: Array.isArray(this.readNotifications) ? [...this.readNotifications] : [],
+      read_notifications: Array.isArray(this.readNotifications) ? [...this.readNotifications] : [],
       createdAt: this.createdAt,
       created_at: this.createdAt
     };

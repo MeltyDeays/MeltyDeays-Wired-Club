@@ -42,10 +42,24 @@ const server = http.createServer(async (req, res) => {
   const parsedUrl = url.parse(req.url, true);
   const pathname = parsedUrl.pathname;
 
+  const safeRoot = path.resolve(ROOT_DIR);
+  let decodedPath = pathname;
+  try {
+    decodedPath = decodeURIComponent(pathname || "/");
+  } catch {
+    res.writeHead(400, { "Content-Type": "text/plain" });
+    return res.end("400 Bad Request");
+  }
+
   // RUTAS DE API SERVERLESS (/api/*)
-  if (pathname.startsWith("/api/")) {
-    const apiName = pathname.replace(/^\/api\//, "").replace(/\.js$/, "");
-    const apiFile = path.join(ROOT_DIR, "api", `${apiName}.js`);
+  if (decodedPath.startsWith("/api/")) {
+    const apiName = decodedPath.replace(/^\/api\//, "").replace(/\.js$/, "");
+    const apiDir = path.resolve(safeRoot, "api");
+    const apiFile = path.resolve(apiDir, `${apiName}.js`);
+    if (!apiFile.startsWith(apiDir + path.sep)) {
+      res.writeHead(403, { "Content-Type": "application/json" });
+      return res.end(JSON.stringify({ error: "Forbidden API path" }));
+    }
 
     if (fs.existsSync(apiFile)) {
       try {
@@ -102,8 +116,15 @@ const server = http.createServer(async (req, res) => {
   }
 
   // RUTAS DE ARCHIVOS ESTÁTICOS
-  let filePath = path.join(ROOT_DIR, pathname === "/" ? "index.html" : pathname);
-  if (pathname === "/admin") filePath = path.join(ROOT_DIR, "admin.html");
+  const relPath = (decodedPath === "/" ? "index.html" : decodedPath).replace(/^\/+/, "");
+  let filePath = path.resolve(safeRoot, relPath);
+  if (decodedPath === "/admin" || decodedPath === "/admin/") {
+    filePath = path.resolve(safeRoot, "admin.html");
+  }
+  if (filePath !== safeRoot && !filePath.startsWith(safeRoot + path.sep)) {
+    res.writeHead(403, { "Content-Type": "text/plain" });
+    return res.end("403 Forbidden");
+  }
 
   fs.stat(filePath, (err, stats) => {
     if (err || !stats.isFile()) {

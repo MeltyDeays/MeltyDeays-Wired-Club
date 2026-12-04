@@ -35,7 +35,8 @@ export async function generateMarketplaceListing(productData) {
   const cleanLines = (description || "")
     .split("\n")
     .map(l => l.trim())
-    .filter(l => l && !l.toLowerCase().includes("precio") && !l.includes("$") && !l.toLowerCase().includes("c$"));
+    .filter(l => l && !l.toLowerCase().includes("precio") && !l.includes("$") && !l.toLowerCase().includes("c$"))
+    .slice(0, 5);
 
   const featureBullets = cleanLines.length > 0
     ? cleanLines.map(l => l.startsWith("•") ? l : `• 🚀 ${l}`).join("\n")
