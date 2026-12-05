@@ -1273,6 +1273,258 @@ export async function runComboProductsTestSuite() {
     } finally {
       globalThis.fetch = prevFetch;
     }
+
+    // R1 & R2 (Combo Copy Conciseness & Zero Truncation): Reference combo with >95-char bullets
+    const refComboProd = {
+      id: 'REW-REF-COMBO',
+      title: '🎮 Combo Gamer White Edition: Teclado Compacto 60% RGB + Mouse Inphic PG1 (12800 DPI)',
+      rewardType: 'COMBO',
+      priceUsd: 29.73,
+      priceNio: 1100,
+      comboData: {
+        items: [
+          {
+            id: 'kb-1',
+            title: '⌨️ Teclado Gamer HOMEFISH 60% RGB (61 Teclas)',
+            description: [
+              'Teclado gamer compacto ideal para elevar tu setup al siguiente nivel.',
+              '📐 Formato compacto 60%: Tamaño ultraportátil de solo 29 × 10 cm que maximiza el espacio libre en tu escritorio.',
+              '⌨️ Diseño de 61 teclas con sensación mecánica: Tacto suave de membrana con respuesta táctil firme y silenciosa.',
+              '⛰️ Teclas con diseño topográfico único: Estilo artístico con grabado de curvas de nivel y contraste visual llamativo.',
+              '🎯 Tecnología anti-ghosting de 25 teclas: Permite pulsar combinaciones críticas al mismo tiempo sin bloqueos.'
+            ].join('\n'),
+            priceUsd: 24.32,
+            residualPriceUsd: 24.32
+          },
+          {
+            id: 'ms-2',
+            title: '🖱️ Mouse Gamer Ergonómico Inphic PG1 RGB',
+            description: [
+              '🎯 Sensor óptico eSports de alta velocidad: Precisión ajustable de 200 hasta 12,800 DPI mediante botón dedicado. Incluye perfiles de sensibilidad configurables.',
+              '⚡ Respuesta ultra rápida: Tasa de sondeo (polling rate) de 1000 Hz con latencia ultrabaja de 1 ms.',
+              '🖐️ Diseño ergonómico asimétrico diestro: Soporte lateral ancho para el pulgar que reduce la fatiga en sesiones largas.',
+              '🌈 Iluminación RGB dinámica: 12 efectos de luz envolventes personalizables (con opción de apagado total).'
+            ].join('\n'),
+            priceUsd: 16.21,
+            residualPriceUsd: 16.21
+          }
+        ]
+      }
+    };
+
+    const refCopy = h.formatComboMarketplaceCopy(refComboProd);
+    const refBulletLines = refCopy.split('\n').filter(l => l.trim().startsWith('•'));
+    expect(refBulletLines.every(l => !/(?:\.{3}|…)\s*$/.test(l.trim()))).toBe(true, 'Reference combo copy must have zero "..." truncated bullets');
+    expect(refCopy.includes('espacio libre en tu escritorio')).toBe(true, 'Keyboard bullet 1 must remain complete');
+    expect(refCopy.includes('respuesta táctil firme y silenciosa')).toBe(true, 'Keyboard bullet 2 must remain complete');
+    expect(refCopy.includes('contraste visual llamativo')).toBe(true, 'Keyboard bullet 3 must remain complete');
+    expect(refCopy.includes('combinaciones críticas al mismo tiempo sin bloqueos')).toBe(true, 'Keyboard bullet 4 must remain complete');
+    expect(refCopy.includes('12,800 DPI mediante botón dedicado.')).toBe(true, 'Mouse bullet 1 must keep full primary sentence without secondary bloat');
+    expect(refCopy.includes('latencia ultrabaja de 1 ms.')).toBe(true, 'Mouse bullet 2 must keep 1 ms intact');
+    expect(refCopy.includes('reduce la fatiga en sesiones largas.')).toBe(true, 'Mouse bullet 3 must remain complete');
+    expect(refCopy.includes('(con opción de apagado total).')).toBe(true, 'Mouse bullet 4 must remain complete');
+    expect(refCopy.includes('Teclado gamer compacto ideal para elevar tu setup')).toBe(false, 'Generic intro prose must be skipped when explicit feature bullets exist');
+    expect(refCopy.includes('(12800 DPI)')).toBe(true, 'Combo description header must preserve full combo title without mid-word cut');
+    expect(refCopy.includes('2 ARTÍCULOS INCLUIDOS')).toBe(true, 'Combo header must clearly indicate item count');
+    expect(refCopy.includes('COMPARATIVA DE PRECIO')).toBe(true, 'Combo copy must retain price comparison at the end');
+    expect(h.isValidComboMarketplaceDescription(refCopy, refComboProd.comboData.items)).toBe(true, 'Validator must accept clean complete combo copy');
+    expect(h.isValidComboMarketplaceDescription(refCopy.replace('sin bloqueos.', 'sin blo...'), refComboProd.comboData.items)).toBe(false, 'Validator must reject combo copy with "..." truncated bullets');
+
+    // 3+ items combo caps bullets at 3 per item and splits single-paragraph multi-sentence descriptions
+    const tripleComboCopy = h.formatComboMarketplaceCopy({
+      title: 'Combo Triple Pro',
+      rewardType: 'COMBO',
+      priceUsd: 50,
+      priceNio: 1850,
+      comboData: {
+        items: [
+          { id: 't1', title: 'Teclado', description: 'Formato 65% compacto. Switches lineales silenciosos. Cable USB-C desmontable. Iluminación RGB.', priceUsd: 25 },
+          { id: 't2', title: 'Mouse', description: '• Sensor 12000 DPI\n• Peso 58g\n• Cable paracord\n• Switches Huano', priceUsd: 20 },
+          { id: 't3', title: 'Mousepad', description: '• Tamaño XL 90x40cm\n• Base antideslizante', priceUsd: 15 }
+        ]
+      }
+    });
+    expect(tripleComboCopy.includes('1️⃣ Teclado')).toBe(true);
+    expect(tripleComboCopy.includes('2️⃣ Mouse')).toBe(true);
+    expect(tripleComboCopy.includes('3️⃣ Mousepad')).toBe(true);
+    expect(tripleComboCopy.includes('Switches Huano')).toBe(false, '3-item combo must cap at 3 bullets per product to avoid density');
+    expect(tripleComboCopy.includes('Cable USB-C desmontable.')).toBe(true, 'Single-paragraph multi-sentence description must split into concise bullets');
+
+    // En-dash/em-dash bullets, inline bullets, and header price stripping without "( USD)"
+    const edgeFormatCopy = h.formatComboMarketplaceCopy({
+      title: 'Combo Gamer White Edition C$1,100 ($29.73 USD)',
+      rewardType: 'COMBO',
+      priceUsd: 29.73,
+      priceNio: 1100,
+      comboData: {
+        items: [
+          {
+            title: 'Teclado 60%',
+            description: '– Formato compacto 60% de 29x10 cm\n— 61 teclas con sensación mecánica',
+            priceUsd: 24.32
+          },
+          {
+            title: 'Mouse Inphic PG1',
+            description: '• Sensor 12800 DPI • Polling rate 1000 Hz • 12 modos RGB',
+            priceUsd: 16.21
+          }
+        ]
+      }
+    });
+    expect(edgeFormatCopy.includes('( USD)')).toBe(false, 'Header title price stripping must not leave dangling "( USD)"');
+    expect(edgeFormatCopy.includes('• 📐 Formato compacto 60% de 29x10 cm')).toBe(true, 'En-dash bullet must be stripped and given contextual emoji');
+    expect(edgeFormatCopy.includes('• ⌨️ 61 teclas con sensación mecánica')).toBe(true, 'Em-dash bullet must be stripped and given contextual emoji');
+    expect(edgeFormatCopy.includes('• 🎯 Sensor 12800 DPI\n• 🎯 Polling rate 1000 Hz\n• 🌈 12 modos RGB')).toBe(true, 'Inline bullet list must split into individual scannable bullets');
+
+    // Background service worker check (extensions/marketplace-sync/background.js):
+    // must reject truncated remote combo marketDescription and use clean comboItemsBullets
+    const { readFileSync } = await import('fs');
+    {
+      let bgMessageListener = null;
+      const prevBgChrome = globalThis.chrome;
+      const prevBgFetch = globalThis.fetch;
+      globalThis.chrome = {
+        runtime: {
+          onInstalled: { addListener: () => {} },
+          onMessage: { addListener: (fn) => { bgMessageListener = fn; } },
+          getURL: (p) => p
+        },
+        storage: { local: { get: async () => ({}) } },
+        tabs: { onRemoved: { addListener: () => {} }, onUpdated: { addListener: () => {} } },
+        action: { onClicked: { addListener: () => {} } },
+        alarms: { create: () => {}, onAlarm: { addListener: () => {} } }
+      };
+      try {
+        const bgSrc = readFileSync(path.join(PROJECT_ROOT, 'extensions/marketplace-sync/background.js'), 'utf8')
+          .replace(/^import\s+[\s\S]*?from\s+['"]\.\/firebase-api\.js['"];/m, 'const getWebProducts = async ()=>[], getProductById = async ()=>null, linkProductToFacebook = async ()=>true, updateProductPriceFromFacebook = async ()=>true, markProductSoldFromFacebook = async ()=>true, reactivateProductInFirestore = async ()=>true, upgradeImageUrlToMasterHd = u=>u;');
+        new Function(bgSrc)();
+
+        globalThis.fetch = async () => ({
+          ok: true,
+          json: async () => ({
+            marketTitle: 'Combo Gamer',
+            marketDescription: '✨ Combo\n1️⃣ Teclado\n• 📐 Formato compacto 60%: Tamaño ultraportátil que maximiza el espacio lib...\n💵 Precio individual por separado: C$ 900 ($24.32 USD)\n2️⃣ Mouse\n• 🎯 Sensor 12,800 DPI\n💵 Precio individual por separado: C$ 600 ($16.21 USD)\n💰 COMPARATIVA DE PRECIO:\n• Precio individual acumulado: C$ 1,500 ($40.53 USD)\n• Precio especial en COMBO: C$ 1,100 ($29.73 USD)',
+            seoTags: ['combo gamer', 'teclado 60', 'mouse inphic', 'juigalpa', 'nicaragua'],
+            tagSource: 'groq'
+          })
+        });
+        const bgTruncatedFallback = await new Promise(resolve => bgMessageListener({
+          action: 'GENERATE_AI_DESCRIPTION',
+          title: refComboProd.title,
+          isCombo: true,
+          priceUsd: refComboProd.priceUsd,
+          priceNio: refComboProd.priceNio,
+          comboItems: refComboProd.comboData.items
+        }, {}, resolve));
+        expect(bgTruncatedFallback.success).toBe(true);
+        expect(bgTruncatedFallback.description.split('\n').some(l => /^\s*•/.test(l) && /(?:\.{3}|…)\s*$/.test(l.trim()))).toBe(false, 'background.js must reject remote "..." truncated combo copy and fall back cleanly');
+        expect(bgTruncatedFallback.description.includes('espacio libre en tu escritorio.')).toBe(true, 'background.js fallback must preserve complete bullet sentences');
+      } finally {
+        globalThis.chrome = prevBgChrome;
+        globalThis.fetch = prevBgFetch;
+      }
+    }
+
+    // API endpoint handler check (api/groq-copy.js) for combos (fallback + mocked AI bullets)
+    const groqCopySrc = readFileSync(path.join(PROJECT_ROOT, 'api/groq-copy.js'), 'utf8');
+    const cjsModule = { exports: {} };
+    new Function('module', 'exports', groqCopySrc)(cjsModule, cjsModule.exports);
+    const groqCopyHandler = cjsModule.exports;
+    const createMockRes = () => {
+      const state = { statusCode: 200, body: null, headers: {} };
+      return {
+        state,
+        setHeader(k, v) { state.headers[k] = v; },
+        status(code) { state.statusCode = code; return this; },
+        json(payload) { state.body = payload; return this; },
+        end() { return this; }
+      };
+    };
+
+    const prevGroqKeys = process.env.GROQ_API_KEYS;
+    const prevGroqKey = process.env.GROQ_API_KEY;
+    delete process.env.GROQ_API_KEYS;
+    delete process.env.GROQ_API_KEY;
+    try {
+      const apiRes = createMockRes();
+      await groqCopyHandler({
+        method: 'POST',
+        body: {
+          action: 'marketplace-listing',
+          title: refComboProd.title,
+          priceUsd: refComboProd.priceUsd,
+          priceNio: refComboProd.priceNio,
+          isCombo: true,
+          comboItems: refComboProd.comboData.items
+        }
+      }, apiRes);
+      expect(apiRes.state.statusCode).toBe(200);
+      const apiDesc = apiRes.state.body?.marketDescription || '';
+      expect(apiDesc.includes('1️⃣') && apiDesc.includes('2️⃣')).toBe(true, 'API combo copy must separate products');
+      expect(apiDesc.includes('COMPARATIVA DE PRECIO')).toBe(true, 'API combo copy must include price comparison');
+      expect(apiDesc.split('\n').some(l => /^\s*•/.test(l) && /(?:\.{3}|…)\s*$/.test(l.trim()))).toBe(false, 'API combo copy must never truncate bullets with "..."');
+      expect(apiDesc.includes('latencia ultrabaja de 1 ms.')).toBe(true, 'API combo copy must preserve full bullet text');
+
+      // With mocked Groq key + AI-condensed comboItemsBullets
+      process.env.GROQ_API_KEYS = 'test-key-mock';
+      const prevFetch2 = globalThis.fetch;
+      globalThis.fetch = async () => ({
+        ok: true,
+        json: async () => ({
+          choices: [{
+            message: {
+              content: JSON.stringify({
+                marketTitle: 'Combo Gamer Teclado 60% RGB + Mouse Inphic PG1',
+                categorySuggestion: 'Videojuegos y Consolas',
+                seoTags: ['combo gamer', 'teclado 60 rgb', 'mouse inphic pg1', 'juigalpa', 'nicaragua'],
+                comboItemsBullets: [
+                  [
+                    '📐 Formato compacto 60% (29 × 10 cm) para máximo espacio libre.',
+                    '⌨️ 61 teclas con sensación mecánica, tacto suave y respuesta firme.',
+                    '⛰️ Teclas con grabado topográfico artístico de alto contraste.',
+                    '🎯 Anti-ghosting de 25 teclas para pulsaciones simultáneas.'
+                  ],
+                  [
+                    '🎯 Sensor óptico eSports ajustable de 200 a 12,800 DPI.',
+                    '⚡ Polling rate de 1000 Hz con latencia ultrabaja de 1 ms.',
+                    '🖐️ Diseño ergonómico diestro con soporte ancho para el pulgar.',
+                    '🌈 12 efectos RGB personalizables con opción de apagado total.'
+                  ]
+                ]
+              })
+            }
+          }]
+        })
+      });
+      try {
+        const aiApiRes = createMockRes();
+        await groqCopyHandler({
+          method: 'POST',
+          body: {
+            action: 'marketplace-listing',
+            title: refComboProd.title,
+            priceUsd: refComboProd.priceUsd,
+            priceNio: refComboProd.priceNio,
+            isCombo: true,
+            comboItems: refComboProd.comboData.items
+          }
+        }, aiApiRes);
+        expect(aiApiRes.state.statusCode).toBe(200);
+        const aiDesc = aiApiRes.state.body?.marketDescription || '';
+        expect(aiDesc.includes('1️⃣ ⌨️ Teclado Gamer HOMEFISH 60% RGB (61 Teclas)')).toBe(true);
+        expect(aiDesc.includes('2️⃣ 🖱️ Mouse Gamer Ergonómico Inphic PG1 RGB')).toBe(true);
+        expect(aiDesc.includes('Anti-ghosting de 25 teclas para pulsaciones simultáneas.')).toBe(true);
+        expect(aiDesc.includes('COMPARATIVA DE PRECIO')).toBe(true);
+        expect(aiDesc.split('\n').some(l => /^\s*•/.test(l) && /(?:\.{3}|…)\s*$/.test(l.trim()))).toBe(false, 'AI API combo copy must never contain "..."');
+      } finally {
+        globalThis.fetch = prevFetch2;
+      }
+    } finally {
+      if (prevGroqKeys !== undefined) process.env.GROQ_API_KEYS = prevGroqKeys;
+      else delete process.env.GROQ_API_KEYS;
+      if (prevGroqKey !== undefined) process.env.GROQ_API_KEY = prevGroqKey;
+      else delete process.env.GROQ_API_KEY;
+    }
   });
 
   summaries.push(t4Ctx.summary());

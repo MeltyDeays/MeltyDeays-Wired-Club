@@ -3793,7 +3793,8 @@
 /* ========================================================
    DRAWER LATERAL OFF-CANVAS: THE WIRED PASS (DESKTOP & MÓVIL)
    ======================================================== */
-.drawer-profile-overlay {
+.drawer-profile-overlay,
+.drawer-notifications-overlay {
   display: block;
   position: fixed;
   inset: 0;
@@ -3806,12 +3807,14 @@
   transition: opacity 0.25s ease;
 }
 
-.drawer-profile-overlay.open {
+.drawer-profile-overlay.open,
+.drawer-notifications-overlay.open {
   opacity: 1;
   pointer-events: auto;
 }
 
-.drawer-mobile-profile {
+.drawer-mobile-profile,
+.drawer-notifications {
   display: flex;
   flex-direction: column;
   position: fixed;
@@ -3828,7 +3831,8 @@
   overflow: hidden;
 }
 
-.drawer-mobile-profile.open {
+.drawer-mobile-profile.open,
+.drawer-notifications.open {
   transform: translateX(0);
 }
 
@@ -5013,7 +5017,125 @@
    R1 / R2 / R3 / R4: RENOVACIÓN VISUAL PC & PERFIL INDEPENDIENTE
    ======================================================== */
 .btn-mobile-notif-bell {
-  display: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 36px;
+  height: 36px;
+  background: #ffffff;
+  color: var(--dark);
+  border: 1.5px solid var(--dark);
+  border-radius: 4px;
+  box-shadow: 2px 2px 0px var(--dark);
+  cursor: pointer;
+  position: relative;
+  padding: 0;
+  flex-shrink: 0;
+  transition: transform 0.1s ease, box-shadow 0.1s ease;
+}
+
+.btn-mobile-notif-bell:hover {
+  background: #f8fafc;
+  transform: translate(-1px, -1px);
+  box-shadow: 3px 3px 0px var(--dark);
+}
+
+.btn-mobile-notif-bell:active {
+  transform: translate(1px, 1px);
+  box-shadow: 1px 1px 0px var(--dark);
+}
+
+@media (max-width: 1120px) and (min-width: 861px) {
+  .navbar {
+    padding: 0.65rem 1rem;
+    gap: 0.45rem;
+    flex-wrap: nowrap;
+  }
+  .brand-subitems {
+    display: none;
+  }
+  .nav-controls {
+    gap: 0.4rem;
+    flex-wrap: nowrap;
+  }
+  .nav-controls .btn-secondary,
+  .nav-controls .btn-primary,
+  .nav-controls .btn-scan-qr {
+    padding: 0.36rem 0.6rem !important;
+    font-size: 0.74rem !important;
+    white-space: nowrap;
+  }
+}
+
+.notifications-center-body {
+  padding: 0.9rem 1rem 2rem 1rem;
+}
+
+.notifications-center-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 0.75rem;
+  padding-bottom: 0.55rem;
+  border-bottom: 1px dashed #cbd5e1;
+}
+
+.notifications-center-status {
+  font-family: var(--font-mono);
+  font-size: 0.72rem;
+  font-weight: 800;
+  color: #475569;
+  text-transform: uppercase;
+}
+
+.notifications-center-status.has-unread {
+  color: #0369a1;
+}
+
+.notifications-center-status.all-read {
+  color: #047857;
+}
+
+.notifications-guest-hint {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.65rem;
+  background: #f0f9ff;
+  border: 1.5px solid #bae6fd;
+  border-radius: 6px;
+  padding: 0.65rem 0.75rem;
+  margin-bottom: 0.85rem;
+}
+
+.notifications-guest-hint-text {
+  font-size: 0.7rem;
+  color: #0c4a6e;
+  line-height: 1.35;
+}
+
+.notifications-guest-login-btn {
+  padding: 0.35rem 0.65rem;
+  font-size: 0.7rem;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.notifications-empty-state {
+  text-align: center;
+  padding: 2rem 1rem;
+  background: #f8fafc;
+  border: 1.5px dashed #cbd5e1;
+  border-radius: 8px;
+  color: #64748b;
+  font-size: 0.8rem;
+}
+
+.notifications-empty-state span {
+  display: block;
+  font-size: 1.75rem;
+  margin-bottom: 0.4rem;
 }
 
 .drawer-notif-badge-indicator.is-empty {

@@ -99,7 +99,8 @@ const testSuites = [
   'tests/verify_modal_back_navigation.mjs',
   'tests/verify_combo_price_nowrap_and_label.mjs',
   'tests/verify_desktop_layout_and_scanner_close.mjs',
-  'tests/verify_seo_audit_improvements.mjs'
+  'tests/verify_seo_audit_improvements.mjs',
+  'tests/verify_profile_notifications_separation.mjs'
 ];
 
 for (const suite of testSuites) {

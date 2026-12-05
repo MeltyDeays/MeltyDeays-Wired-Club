@@ -5093,16 +5093,21 @@ function initAutoPublishAssistant() {
 function getContextualEmojiForFeature(text) {
   const t = text.toLowerCase();
   if (/viento|soplador|turbo|flujo|aspirador|aire|enfriad|disipad|ventilad|fan|disipaci[oó]n|refrigeraci[oó]n/.test(t)) return "🌪️";
+  if (/dpi|sensor|polling|anti-ghosting|precisi[oó]n|e-?sports/.test(t)) return "🎯";
+  if (/teclado|teclas|switch|mec[aá]nic|membrana/.test(t)) return "⌨️";
+  if (/compacto|tama[ñn]o|medidas|dimensi|ultraport[aá]til|\bcm\b|\bmm\b/.test(t)) return "📐";
+  if (/rgb|chroma|arco[ií]ris/.test(t)) return "🌈";
   if (/motor|brushless|rpm|potencia|velocidad|fuerza|watts|vatios/.test(t)) return "⚡";
   if (/bater[ií]a|mah|recargable|autonom[ií]a|carga|duraci[oó]n|pila/.test(t)) return "🔋";
   if (/boquilla|magn[eé]tica|filtro|lavable|dep[oó]sito|accesorio|cepillo|im[aá]n/.test(t)) return "🧲";
   if (/inal[aá]mbrico|bluetooth|wifi|wi-fi|conexi[oó]n|type-c|usb|puerto|cable|dongle/.test(t)) return "🔌";
-  if (/laptop|notebook|computador|pc|teclado|consola|celular|auto|compatible|mantenimiento|playstation|xbox|nintendo/.test(t)) return "💻";
-  if (/linterna|luz|led|ilumina|alumbra|rgb|faro/.test(t)) return "💡";
+  if (/laptop|notebook|computador|pc|consola|celular|auto|compatible|mantenimiento|playstation|xbox|nintendo/.test(t)) return "💻";
+  if (/linterna|luz|led|ilumina|alumbra|faro/.test(t)) return "💡";
   if (/silencio|silencioso|ruido|db|decibelios|sonido/.test(t)) return "🔇";
   if (/ergon[oó]mico|agarre|diseño|aluminio|port[aá]til|bolsillo|peso|ligero|antideslizante/.test(t)) return "🖐️";
   if (/2 en 1|3 en 1|multifunci[oó]n|funci[oó]n|vers[aá]til/.test(t)) return "🔄";
   if (/hall|joystick|gatillo|palanca|anti-drift|drift/.test(t)) return "🕹️";
+  if (/garant|segur|protecci[oó]n|resistente/.test(t)) return "🛡️";
   if (/caja|nuevo|sellado|original|accesorios|incluye/.test(t)) return "📦";
   return "⚡";
 }
@@ -5390,36 +5395,81 @@ async function generateComboCollageDataUrl(product, fallbackPool = []) {
   }
 }
 
+function isComboNoiseLine(line) {
+  if (!line) return true;
+  const low = line.toLowerCase();
+  if (low.includes("precio") || low.includes("$") || low.includes("c$") || /\bnio\b/i.test(low)) return true;
+  if (low.includes("whatsapp") || low.includes("contacto:") || low.includes("5843") || low.includes("teléfono") || low.includes("pedidos")) return true;
+  if (low.includes("entrega gratis") || low.includes("cargotrans") || low.includes("envíos a todo") || low.includes("entregas personales") || low.includes("puntos céntricos") || low.includes("entregas y envíos")) return true;
+  if (low.includes("30 días de garantía") || low.includes("garantía:") || low.includes("garantía directa") || low.includes("garantía & respaldo") || low.includes("cobertura oficial")) return true;
+  if (low.includes("características principales") || low.includes("lo que incluye y") || low.includes("the wired club")) return true;
+  if (low.includes("especificaciones técnicas") || low.includes("especificaciones:") || low.includes("¿qué incluye") || low.includes("contenido del paquete") || low.includes("paquete incluye")) return true;
+  if (/^(¡?olvídate|¡?dile adiós|¡?despídete|bienvenido|disfruta de|excelente para|este paquete especial)/i.test(low)) return true;
+  if (/manual de usuario|manual de fábrica|manual del usuario/i.test(low)) return true;
+  return false;
+}
+
+function condenseComboBulletSentence(rawLine) {
+  let clean = String(rawLine || "")
+    .replace(/^[•\-\*–—●▪▫‣◦▸►]\s*(?:🚀\s*)?/g, "")
+    .replace(/^\d+[\.\)]\s*/, "")
+    .replace(/¡(?:[dD]ile adiós|[oO]lvídate|[dD]espídete|adiós)[^!]+!\s*/gi, "")
+    .replace(/\bVelocidad de Transferencia\s+Blazing Fast\b/gi, "Alta Velocidad")
+    .replace(/\bBlazing Fast\b/gi, "Alta Velocidad")
+    .replace(/\bExpansión Masiva de\s*/gi, "")
+    .replace(/¡([^!]+)!/g, "$1")
+    .replace(/\s+/g, " ")
+    .trim();
+  if (clean.length < 5) return "";
+
+  // Conservar oraciones completas en viñetas largas sin cortar palabras ni usar "..."
+  const sentences = clean
+    .replace(/([.!?])(\s+)(?=[A-ZÁÉÍÓÚÑ])/g, "$1\n")
+    .split("\n")
+    .map(s => s.trim())
+    .filter(Boolean);
+  if (sentences.length > 1) {
+    clean = (sentences[0].length < 40 && (sentences[0].length + 1 + sentences[1].length) <= 115)
+      ? `${sentences[0]} ${sentences[1]}`
+      : sentences[0];
+  }
+
+  if (clean.length > 120) {
+    clean = clean.replace(/,?\s+(?:ideal|perfecto|diseñado|pensado)\s+para\s+(?:que\s+)?(?:disfrutes|eleves|lleves|aproveches|obtener)\b[^.]*(\.?)$/i, "$1").trim();
+  }
+  return clean;
+}
+
 function cleanBulletLinesFromText(rawText = "", maxBullets = 4) {
-  const lines = String(rawText || "")
+  let lines = String(rawText || "")
     .split("\n")
     .map(l => l.trim())
-    .filter(l => {
-      if (!l) return false;
-      const low = l.toLowerCase();
-      if (low.includes("precio") || low.includes("$") || low.includes("c$") || /\bnio\b/i.test(low)) return false;
-      if (low.includes("whatsapp") || low.includes("contacto:") || low.includes("5843") || low.includes("teléfono") || low.includes("pedidos")) return false;
-      if (low.includes("entrega gratis") || low.includes("cargotrans") || low.includes("envíos a todo") || low.includes("entregas personales") || low.includes("puntos céntricos") || low.includes("entregas y envíos")) return false;
-      if (low.includes("30 días de garantía") || low.includes("garantía:") || low.includes("garantía directa") || low.includes("garantía & respaldo") || low.includes("cobertura oficial")) return false;
-      if (low.includes("características principales") || low.includes("lo que incluye y") || low.includes("the wired club")) return false;
-      if (low.includes("especificaciones técnicas") || low.includes("especificaciones:") || low.includes("¿qué incluye") || low.includes("contenido del paquete") || low.includes("paquete incluye")) return false;
-      if (/^(¡?olvídate|¡?dile adiós|¡?despídete|bienvenido|disfruta de|excelente para|este paquete especial)/i.test(low)) return false;
-      if (/manual de usuario|manual de fábrica|manual del usuario/i.test(low)) return false;
-      return true;
-    });
+    .filter(l => l && !isComboNoiseLine(l));
+
+  if (lines.length === 1) {
+    const splitParagraph = lines[0]
+      .replace(/\s+(?=[•▸►]\s*\S)/g, "\n")
+      .replace(/\.(\s+)(?=[A-ZÁÉÍÓÚÑ0-9•])/g, ".\n")
+      .split("\n")
+      .map(s => s.trim())
+      .filter(Boolean);
+    if (splitParagraph.length > 1) lines = splitParagraph;
+  }
+
+  const EMOJI_START_RE = /^(\u00a9|\u00ae|[\u2100-\u3300]|\ud83c[\ud000-\udfff]|\ud83d[\ud000-\udfff]|\ud83e[\ud000-\udfff])/;
+  const isFeatureLine = (l) => /^[•\-\*–—●▪▫‣◦▸►]/.test(l) || EMOJI_START_RE.test(l) || /^[^:]{3,45}:\s+\S/.test(l);
+  if (lines.length > 2 && lines.filter(isFeatureLine).length >= 2 && !isFeatureLine(lines[0])) {
+    lines = lines.slice(1);
+  }
 
   const cleaned = [];
+  const seen = new Set();
   for (const line of lines) {
-    let clean = line
-      .replace(/^[•\-\*]\s*(?:🚀\s*)?/g, "")
-      .replace(/¡(?:[dD]ile adiós|[oO]lvídate|[dD]espídete|adiós)[^!]+!\s*/gi, "")
-      .replace(/\bBlazing Fast\b/gi, "Alta Velocidad")
-      .trim();
-    if (clean.length < 5) continue;
-    clean = clean.replace(/¡([^!]+)!/g, "$1");
-    if (clean.length > 95) {
-      clean = clean.slice(0, 92).replace(/[,;.\s]+$/, "") + "...";
-    }
+    const clean = condenseComboBulletSentence(line);
+    if (clean.length < 5 || /\.{3}\s*$|…\s*$/.test(clean)) continue;
+    const key = clean.replace(EMOJI_START_RE, "").toLowerCase().trim();
+    if (!key || seen.has(key)) continue;
+    seen.add(key);
     cleaned.push(clean);
     if (cleaned.length >= maxBullets) break;
   }
@@ -5432,10 +5482,19 @@ function cleanBulletLinesFromText(rawText = "", maxBullets = 4) {
   }
 
   return cleaned.map(line => {
-    const hasInitialEmoji = /^(\u00a9|\u00ae|[\u2000-\u3300]|\ud83c[\ud000-\udfff]|\ud83d[\ud000-\udfff]|\ud83e[\ud000-\udfff])/.test(line);
-    if (hasInitialEmoji) return `• ${line}`;
+    if (EMOJI_START_RE.test(line)) return `• ${line}`;
     return `• ${getContextualEmojiForFeature(line)} ${line}`;
   });
+}
+
+function formatComboHeaderTitle(rawTitle = "") {
+  const clean = String(rawTitle || "Combo Especial")
+    .replace(/(\$|c\$|\busd\b)\s*\d+(?:[.,]\d+)?(?:\s*\busd\b)?/gi, "")
+    .replace(/\(\s*\)/g, "")
+    .replace(/\s+/g, " ")
+    .trim() || "Combo Especial";
+  const startsWithEmoji = /^(\u00a9|\u00ae|[\u2100-\u3300]|\ud83c[\ud000-\udfff]|\ud83d[\ud000-\udfff]|\ud83e[\ud000-\udfff])/.test(clean);
+  return startsWithEmoji ? clean : `✨ ${clean}`;
 }
 
 function isValidComboMarketplaceDescription(text, comboItems = []) {
@@ -5443,7 +5502,8 @@ function isValidComboMarketplaceDescription(text, comboItems = []) {
   const low = text.toLowerCase();
   const hasComparison = low.includes("comparativa") || (low.includes("separado") && low.includes("combo"));
   const hasIndividualPrices = (text.match(/(?:C\$|\$)\s*\d+/g) || []).length >= (comboItems.length + 1);
-  return hasComparison && hasIndividualPrices;
+  const hasTruncatedBullets = text.split("\n").some(l => /^\s*[•\-\*]/.test(l) && /(?:\.{3}|…)\s*$/.test(l.trim()));
+  return hasComparison && hasIndividualPrices && !hasTruncatedBullets;
 }
 
 /**
@@ -5458,7 +5518,8 @@ function formatComboMarketplaceCopy(product) {
   }
 
   const NUMBER_EMOJIS = ["1️⃣", "2️⃣", "3️⃣", "4️⃣", "5️⃣", "6️⃣"];
-  const cleanHeaderTitle = formatCatchyMarketplaceTitle(product.title || "", product.category, product.description);
+  const cleanHeaderTitle = formatComboHeaderTitle(product.title || "");
+  const maxBulletsPerItem = comboItems.length >= 3 ? 3 : 4;
 
   let sumUsd = 0;
   let sumNio = 0;
@@ -5479,7 +5540,7 @@ function formatComboMarketplaceCopy(product) {
     sumUsd += itemUsd;
     sumNio += itemNio;
 
-    const bullets = cleanBulletLinesFromText(it.description || "", 4).join("\n");
+    const bullets = cleanBulletLinesFromText(it.description || "", maxBulletsPerItem).join("\n");
     const priceLine = itemUsd > 0
       ? `💵 Precio individual por separado: C$ ${itemNio.toLocaleString("en-US")} ($${itemUsd.toFixed(2)} USD)`
       : `💵 Producto incluido en el paquete`;
@@ -5507,7 +5568,7 @@ function formatComboMarketplaceCopy(product) {
 
   return `${cleanHeaderTitle}
 
-✨ PACK COMBO ${comboItems.length} EN 1 — DESGLOSE DE ARTÍCULOS INCLUIDOS:
+📦 PACK COMBO ${comboItems.length} EN 1 — ${comboItems.length} ARTÍCULOS INCLUIDOS:
 
 ${itemSections.join("\n\n")}
 

@@ -671,8 +671,9 @@ vercel-live-feedback,
     display: none !important;
   }
 
-  /* DRAWER LATERAL OFF-CANVAS: PERFIL & AJUSTES */
-  .drawer-profile-overlay {
+  /* DRAWER LATERAL OFF-CANVAS: PERFIL & CENTRO DE NOTIFICACIONES */
+  .drawer-profile-overlay,
+  .drawer-notifications-overlay {
     display: block !important;
     position: fixed !important;
     inset: 0 !important;
@@ -685,12 +686,14 @@ vercel-live-feedback,
     transition: opacity 0.25s ease !important;
   }
 
-  .drawer-profile-overlay.open {
+  .drawer-profile-overlay.open,
+  .drawer-notifications-overlay.open {
     opacity: 1 !important;
     pointer-events: auto !important;
   }
 
-  .drawer-mobile-profile {
+  .drawer-mobile-profile,
+  .drawer-notifications {
     display: flex !important;
     flex-direction: column !important;
     position: fixed !important;
@@ -707,7 +710,8 @@ vercel-live-feedback,
     overflow: hidden !important;
   }
 
-  .drawer-mobile-profile.open {
+  .drawer-mobile-profile.open,
+  .drawer-notifications.open {
     transform: translateX(0) !important;
   }
 

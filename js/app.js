@@ -78,10 +78,12 @@ import {
   openAdminAssignModal,
   closeAdminAssignModal,
   submitAdminAssignFromScan,
-  // 5. Drawer de Perfil Móvil y Notificaciones
+  // 5. Drawer de Perfil y Centro Dedicado de Notificaciones
   openMobileProfileDrawer,
   closeMobileProfileDrawer,
   openMobileNotifications,
+  openNotificationsCenter,
+  closeNotificationsCenter,
   saveProfileDisplayName,
   applyDrawerCurrency,
   toggleBannerPresetPicker,
@@ -93,7 +95,6 @@ import {
   handleBannerFileInput,
   executeProfilePinUpdate,
   toggleProfilePinForm,
-  toggleProfileNotifications,
   toggleProfileLogoutConfirm,
   cancelProfilePinUpdate,
   enableProfileNameEditing,
@@ -103,7 +104,8 @@ import {
   requestChromePushPermission,
   testChromePushNotification,
   renderProfileDrawer,
-  renderProfileSection
+  renderProfileSection,
+  renderNotificationsCenter
 } from "./views/customer/index.js";
 import {
   initCustomerPreOrderModalView,
@@ -462,9 +464,10 @@ function render(model) {
   // 6. Libro Mayor (Ledger)
   renderLedger(model.ledger);
 
-  // 7. Drawer de Perfil, Sección Perfil y Notificaciones
+  // 7. Drawer de Perfil, Sección Perfil y Centro Dedicado de Notificaciones
   renderProfileDrawer();
   renderProfileSection();
+  renderNotificationsCenter();
 }
 
 let renderScheduled = false;
@@ -500,12 +503,14 @@ document.addEventListener("DOMContentLoaded", () => {
   // Suscribirse a cambios en el ViewModel con renderizado unificado por frame
   vm.subscribe(batchedRender);
 
-  // Drawer de Perfil Móvil y Notificaciones
+  // Drawer de Perfil y Centro Dedicado de Notificaciones
   window.openMobileProfileDrawer = openMobileProfileDrawer;
   window.closeMobileProfileDrawer = closeMobileProfileDrawer;
   window.openClientProfileDrawer = openMobileProfileDrawer;
   window.closeClientProfileDrawer = closeMobileProfileDrawer;
   window.openMobileNotifications = openMobileNotifications;
+  window.openNotificationsCenter = openNotificationsCenter;
+  window.closeNotificationsCenter = closeNotificationsCenter;
   window.saveProfileDisplayName = saveProfileDisplayName;
   window.enableProfileNameEditing = enableProfileNameEditing;
   window.cancelProfileNameEditing = cancelProfileNameEditing;
@@ -519,7 +524,6 @@ document.addEventListener("DOMContentLoaded", () => {
   window.handleBannerFileInput = handleBannerFileInput;
   window.executeProfilePinUpdate = executeProfilePinUpdate;
   window.toggleProfilePinForm = toggleProfilePinForm;
-  window.toggleProfileNotifications = toggleProfileNotifications;
   window.toggleProfileLogoutConfirm = toggleProfileLogoutConfirm;
   window.cancelProfilePinUpdate = cancelProfilePinUpdate;
   window.handleNotificationClick = handleNotificationClick;
@@ -528,6 +532,7 @@ document.addEventListener("DOMContentLoaded", () => {
   window.testChromePushNotification = testChromePushNotification;
   window.renderProfileDrawer = renderProfileDrawer;
   window.renderProfileSection = renderProfileSection;
+  window.renderNotificationsCenter = renderNotificationsCenter;
 
   // Vincular funciones a window para eventos HTML onclick
   window.openAuthModal = openAuthModal;

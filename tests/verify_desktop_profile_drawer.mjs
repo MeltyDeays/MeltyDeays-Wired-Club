@@ -11,7 +11,10 @@
 import path from 'path';
 import fs from 'fs';
 import { fileURLToPath, pathToFileURL } from 'url';
-import { setupTestEnvironment, TestContext, expect } from './e2e/harness.mjs';
+import assert from 'assert';
+import { setupTestEnvironment, TestContext } from './e2e/harness.mjs';
+
+const expect = (cond, msg) => assert.ok(cond, msg);
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -131,7 +134,7 @@ async function runTests() {
     expect(drawerBody.innerHTML.includes('Valeria Ríos (Demo)'), 'Drawer must display user name');
     expect(drawerBody.innerHTML.includes('Cambiar Fondo'), 'Drawer must contain Cambiar Fondo button');
     expect(drawerBody.innerHTML.includes('MONEDA PREFERIDA'), 'Drawer must contain currency section');
-    expect(drawerBody.innerHTML.includes('NOTIFICACIONES'), 'Drawer must contain notifications section');
+    expect(!drawerBody.innerHTML.includes('NOTIFICACIONES'), 'Profile drawer must NOT contain notifications section');
     expect(drawerBody.innerHTML.includes('SEGURIDAD Y PIN') || drawerBody.innerHTML.includes('Cambiar PIN'), 'Drawer must contain PIN security section');
 
     // Test Escape key closes drawer

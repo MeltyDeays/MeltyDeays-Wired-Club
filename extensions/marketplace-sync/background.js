@@ -795,20 +795,131 @@ function buildLocalProductTags(product = {}) {
   return sanitizeSeoTags(candidates, product, 20);
 }
 
-function buildComboMarketplaceDescription({ title = "", comboItems = [], priceUsd = 0, priceNio = 0 }) {
+function isComboNoiseLineBg(line) {
+  if (!line) return true;
+  const low = line.toLowerCase();
+  if (low.includes("precio") || low.includes("$") || low.includes("c$") || /\bnio\b/i.test(low)) return true;
+  if (low.includes("whatsapp") || low.includes("contacto:") || low.includes("5843") || low.includes("teléfono") || low.includes("pedidos")) return true;
+  if (low.includes("entrega gratis") || low.includes("cargotrans") || low.includes("envíos a todo") || low.includes("entregas personales") || low.includes("puntos céntricos") || low.includes("entregas y envíos")) return true;
+  if (low.includes("30 días de garantía") || low.includes("garantía:") || low.includes("garantía directa") || low.includes("garantía & respaldo") || low.includes("cobertura oficial")) return true;
+  if (low.includes("características principales") || low.includes("lo que incluye y") || low.includes("the wired club")) return true;
+  if (low.includes("especificaciones técnicas") || low.includes("especificaciones:") || low.includes("¿qué incluye") || low.includes("contenido del paquete") || low.includes("paquete incluye")) return true;
+  if (/^(¡?olvídate|¡?dile adiós|¡?despídete|bienvenido|disfruta de|excelente para|este paquete especial)/i.test(low)) return true;
+  if (/manual de usuario|manual de fábrica|manual del usuario/i.test(low)) return true;
+  return false;
+}
+
+function pickComboEmojiBg(txt) {
+  const t = String(txt || "").toLowerCase();
+  if (/viento|soplador|turbo|aire|fan|ventilad/.test(t)) return "🌪️";
+  if (/dpi|sensor|polling|anti-ghosting|precisi[oó]n|e-?sports/.test(t)) return "🎯";
+  if (/teclado|teclas|switch|mec[aá]nic|membrana/.test(t)) return "⌨️";
+  if (/compacto|tama[ñn]o|medidas|dimensi|ultraport[aá]til|\bcm\b|\bmm\b/.test(t)) return "📐";
+  if (/rgb|led|luz|iluminaci[oó]n|chroma|arco[ií]ris/.test(t)) return "🌈";
+  if (/watt|potencia|carga|pd|qc|hz|velocidad/.test(t)) return "⚡";
+  if (/bater|mah|autonom/.test(t)) return "🔋";
+  if (/usb|cable|type-c|inal[aá]mbric|bluetooth|wifi|plug/.test(t)) return "🔌";
+  if (/ergon[oó]m|agarre|diseño|port[aá]til|trenzad/.test(t)) return "🖐️";
+  if (/laptop|pc|consola|celular|iphone|samsung|windows|android|compatible/.test(t)) return "💻";
+  if (/protecci[oó]n|garant|seguridad|resistente|ign[ií]fuga/.test(t)) return "🛡️";
+  return "⚡";
+}
+
+function condenseComboBulletSentenceBg(rawLine) {
+  let clean = String(rawLine || "")
+    .replace(/^[•\-\*–—●▪▫‣◦▸►]\s*(?:🚀\s*)?/g, "")
+    .replace(/^\d+[\.\)]\s*/, "")
+    .replace(/¡(?:[dD]ile adiós|[oO]lvídate|[dD]espídete|adiós)[^!]+!\s*/gi, "")
+    .replace(/\bVelocidad de Transferencia\s+Blazing Fast\b/gi, "Alta Velocidad")
+    .replace(/\bBlazing Fast\b/gi, "Alta Velocidad")
+    .replace(/\bExpansión Masiva de\s*/gi, "")
+    .replace(/¡([^!]+)!/g, "$1")
+    .replace(/\s+/g, " ")
+    .trim();
+  if (clean.length < 5) return "";
+
+  // Conservar oraciones completas en viñetas largas sin cortar palabras ni usar "..."
+  const sentences = clean
+    .replace(/([.!?])(\s+)(?=[A-ZÁÉÍÓÚÑ])/g, "$1\n")
+    .split("\n")
+    .map(s => s.trim())
+    .filter(Boolean);
+  if (sentences.length > 1) {
+    clean = (sentences[0].length < 40 && (sentences[0].length + 1 + sentences[1].length) <= 115)
+      ? `${sentences[0]} ${sentences[1]}`
+      : sentences[0];
+  }
+
+  if (clean.length > 120) {
+    clean = clean.replace(/,?\s+(?:ideal|perfecto|diseñado|pensado)\s+para\s+(?:que\s+)?(?:disfrutes|eleves|lleves|aproveches|obtener)\b[^.]*(\.?)$/i, "$1").trim();
+  }
+  return clean;
+}
+
+function formatComboBulletsListBg(rawLines = [], maxBullets = 4) {
+  const out = [];
+  const seen = new Set();
+  const EMOJI_START_RE = /^(\u00a9|\u00ae|[\u2100-\u3300]|\ud83c[\ud000-\udfff]|\ud83d[\ud000-\udfff]|\ud83e[\ud000-\udfff])/;
+
+  for (const raw of rawLines) {
+    if (isComboNoiseLineBg(raw)) continue;
+    const clean = condenseComboBulletSentenceBg(raw);
+    if (clean.length < 5 || /\.{3}\s*$|…\s*$/.test(clean)) continue;
+    const key = clean.replace(EMOJI_START_RE, "").toLowerCase().trim();
+    if (!key || seen.has(key)) continue;
+    seen.add(key);
+    out.push(EMOJI_START_RE.test(clean) ? `• ${clean}` : `• ${pickComboEmojiBg(clean)} ${clean}`);
+    if (out.length >= maxBullets) break;
+  }
+  return out;
+}
+
+function cleanComboItemBulletsBg(rawDesc = "", maxBullets = 4) {
+  let lines = String(rawDesc || "")
+    .split("\n")
+    .map(l => l.trim())
+    .filter(l => l && !isComboNoiseLineBg(l));
+
+  if (lines.length === 1) {
+    const splitParagraph = lines[0]
+      .replace(/\s+(?=[•▸►]\s*\S)/g, "\n")
+      .replace(/\.(\s+)(?=[A-ZÁÉÍÓÚÑ0-9•])/g, ".\n")
+      .split("\n")
+      .map(s => s.trim())
+      .filter(Boolean);
+    if (splitParagraph.length > 1) lines = splitParagraph;
+  }
+
+  const isFeatureLine = (l) => /^[•\-\*–—●▪▫‣◦▸►]|^(\u00a9|\u00ae|[\u2100-\u3300]|\ud83c[\ud000-\udfff]|\ud83d[\ud000-\udfff]|\ud83e[\ud000-\udfff])/.test(l) || /^[^:]{3,45}:\s+\S/.test(l);
+  if (lines.length > 2 && lines.filter(isFeatureLine).length >= 2 && !isFeatureLine(lines[0])) {
+    lines = lines.slice(1);
+  }
+
+  return formatComboBulletsListBg(lines, maxBullets);
+}
+
+function formatComboHeaderTitleBg(rawTitle = "") {
+  const clean = String(rawTitle || "Combo Especial")
+    .replace(/(\$|c\$|\busd\b)\s*\d+(?:[.,]\d+)?(?:\s*\busd\b)?/gi, "")
+    .replace(/\(\s*\)/g, "")
+    .replace(/\s+/g, " ")
+    .trim() || "Combo Especial";
+  const startsWithEmoji = /^(\u00a9|\u00ae|[\u2100-\u3300]|\ud83c[\ud000-\udfff]|\ud83d[\ud000-\udfff]|\ud83e[\ud000-\udfff])/.test(clean);
+  return startsWithEmoji ? clean : `✨ ${clean}`;
+}
+
+function isValidComboCopyWithoutTruncationBg(text, comboItems = []) {
+  if (!text || typeof text !== "string") return false;
+  const low = text.toLowerCase();
+  const hasComparison = low.includes("comparativa") || (low.includes("separado") && low.includes("combo"));
+  const hasIndividualPrices = (text.match(/(?:C\$|\$)\s*\d+/g) || []).length >= (comboItems.length + 1);
+  const hasTruncatedBullets = text.split("\n").some(l => /^\s*[•\-\*]/.test(l) && /(?:\.{3}|…)\s*$/.test(l.trim()));
+  return hasComparison && hasIndividualPrices && !hasTruncatedBullets;
+}
+
+function buildComboMarketplaceDescription({ title = "", comboItems = [], priceUsd = 0, priceNio = 0, aiBulletsByItem = null }) {
   const NUMBER_EMOJIS = ["1️⃣", "2️⃣", "3️⃣", "4️⃣", "5️⃣", "6️⃣"];
-  const pickEmoji = (txt) => {
-    const t = String(txt || "").toLowerCase();
-    if (/viento|soplador|turbo|aire|fan|ventilad/.test(t)) return "🌪️";
-    if (/watt|potencia|carga|pd|qc|dpi|hz|velocidad/.test(t)) return "⚡";
-    if (/bater|mah|autonom/.test(t)) return "🔋";
-    if (/usb|cable|type-c|inal[aá]mbric|bluetooth|wifi|plug/.test(t)) return "🔌";
-    if (/rgb|led|luz|iluminaci[oó]n/.test(t)) return "🌈";
-    if (/ergon[oó]m|agarre|diseño|compacto|port[aá]til|trenzad/.test(t)) return "🖐️";
-    if (/laptop|pc|consola|celular|iphone|samsung|windows|android|compatible/.test(t)) return "💻";
-    if (/protecci[oó]n|garant|seguridad|resistente|ign[ií]fuga/.test(t)) return "🛡️";
-    return "⚡";
-  };
+  const maxBulletsPerItem = comboItems.length >= 3 ? 3 : 4;
 
   let sumUsd = 0;
   let sumNio = 0;
@@ -828,16 +939,10 @@ function buildComboMarketplaceDescription({ title = "", comboItems = [], priceUs
     sumUsd += itemUsd;
     sumNio += itemNio;
 
-    const bullets = String(it?.description || "")
-      .split("\n")
-      .map(l => l.trim().replace(/^[•\-\*]\s*/, ""))
-      .filter(l => l.length >= 5 && !/\b(whatsapp|5843|cargotrans|precio)\b/i.test(l) && !/[$]|c\$/i.test(l))
-      .slice(0, 4)
-      .map(line => {
-        const hasInitialEmoji = /^(\u00a9|\u00ae|[\u2000-\u3300]|\ud83c[\ud000-\udfff]|\ud83d[\ud000-\udfff]|\ud83e[\ud000-\udfff])/.test(line);
-        const clean = line.length > 95 ? line.slice(0, 92).replace(/[,;.\s]+$/, "") + "..." : line;
-        return hasInitialEmoji ? `• ${clean}` : `• ${pickEmoji(clean)} ${clean}`;
-      });
+    const aiList = Array.isArray(aiBulletsByItem) && Array.isArray(aiBulletsByItem[idx])
+      ? formatComboBulletsListBg(aiBulletsByItem[idx], maxBulletsPerItem)
+      : [];
+    const bullets = aiList.length > 0 ? aiList : cleanComboItemBulletsBg(it?.description || "", maxBulletsPerItem);
 
     const finalBullets = bullets.length > 0
       ? bullets.join("\n")
@@ -864,9 +969,9 @@ function buildComboMarketplaceDescription({ title = "", comboItems = [], priceUs
     compLines.push(`• 🔥 ¡Ahorras C$ ${savingsNio.toLocaleString("en-US")} ($${savingsUsd.toFixed(2)} USD · ${savingsPct}% OFF) llevando el combo completo!`);
   }
 
-  return `✨ ${String(title || "Combo Especial").trim()}
+  return `${formatComboHeaderTitleBg(title)}
 
-✨ PACK COMBO ${comboItems.length} EN 1 — DESGLOSE DE ARTÍCULOS INCLUIDOS:
+📦 PACK COMBO ${comboItems.length} EN 1 — ${comboItems.length} ARTÍCULOS INCLUIDOS:
 
 ${sections.join("\n\n")}
 
@@ -913,10 +1018,24 @@ ${compLines.join("\n")}
         });
         if (backendRes.ok) {
           const bData = await backendRes.json();
-          if (bData && (bData.marketDescription || bData.seoTags)) {
+          if (bData && (bData.marketDescription || bData.comboItemsBullets || bData.seoTags)) {
             const backendTags = sanitizeSeoTags(bData.seoTags, productMeta, 20);
+            let comboBackendDesc = comboStructuredDesc;
+            if (isComboListing) {
+              if (Array.isArray(bData.comboItemsBullets) && bData.comboItemsBullets.length > 0) {
+                comboBackendDesc = buildComboMarketplaceDescription({
+                  title,
+                  comboItems,
+                  priceUsd,
+                  priceNio,
+                  aiBulletsByItem: bData.comboItemsBullets
+                });
+              } else if (isValidComboCopyWithoutTruncationBg(bData.marketDescription, comboItems)) {
+                comboBackendDesc = bData.marketDescription;
+              }
+            }
             backendResult = {
-              description: isComboListing ? comboStructuredDesc : (bData.marketDescription || ""),
+              description: isComboListing ? comboBackendDesc : (bData.marketDescription || ""),
               title: bData.marketTitle || "",
               tags: backendTags,
               category: bData.categorySuggestion || ""
@@ -986,7 +1105,24 @@ REGLAS ESTRICTAS DE REDACCIÓN DIRECTA (ZERO-FLUFF & SIN RELLENO):
 
 Responde ÚNICAMENTE un objeto JSON válido con las claves: "marketTitle", "marketDescription", "categorySuggestion", "seoTags".`;
 
-      const userPrompt = `Producto: ${title}${category ? `\nCategoría: ${category}` : ""}${brand ? `\nMarca: ${brand}` : ""}\nDetalles técnicos: ${description}`;
+      const comboBulletsPerItemBg = isComboListing && comboItems.length >= 3 ? 3 : 4;
+      const activeSystemPrompt = isComboListing ? `Eres un redactor comercial técnico y conciso para Facebook Marketplace en Nicaragua (MeltyDeays · The Wired Club).
+Tu tarea es generar título, categoría, 20 etiquetas SEO y viñetas clave POR SEPARADO de cada producto de un COMBO (${comboItems.length} productos), optimizadas para lectura rápida en móvil.
+
+REGLAS ESTRICTAS:
+1. "marketTitle": Máximo 75 caracteres. Claro, atractivo y sin precios.
+2. "comboItemsBullets": Arreglo de EXACTAMENTE ${comboItems.length} arreglos (uno por cada producto del combo, en el mismo orden).
+   - Cada producto debe tener de 3 a ${comboBulletsPerItemBg} viñetas con sus mejores datos clave técnicos/funcionales (NUNCA mezcles datos de un producto en otro).
+   - Cada viñeta debe ser una FRASE COMPLETA, RÁPIDA Y ESCANEABLE (~45 a 85 caracteres, máx. 1 línea), iniciando con 1 emoji contextual adecuado (📐, ⌨️, 🎯, ⚡, 🖐️, 🌈, 🔋, 🔌, 💻, etc.).
+   - PROHIBIDO cortar palabras o frases, PROHIBIDO terminar con "..." o "etc.", PROHIBIDO relleno publicitario y PROHIBIDO mencionar precios, WhatsApp, envíos o garantía en las viñetas.
+3. "categorySuggestion": Categoría recomendada de Facebook Marketplace.
+4. "seoTags": EXACTAMENTE 20 etiquetas en minúsculas relevantes a los productos del combo (máx. 3 palabras por tag, sin '#' ni comas).
+
+Responde ÚNICAMENTE un objeto JSON válido con las claves: "marketTitle", "comboItemsBullets", "categorySuggestion", "seoTags".` : systemPrompt;
+
+      const userPrompt = isComboListing
+        ? `Combo (${comboItems.length} productos): ${title}\n\nProductos incluidos:\n${comboItems.map((it, idx) => `Producto ${idx + 1}: ${it?.title || it?.name || `Artículo ${idx + 1}`}\nDetalles: ${it?.description || "Sin detalles"}`).join("\n\n")}`
+        : `Producto: ${title}${category ? `\nCategoría: ${category}` : ""}${brand ? `\nMarca: ${brand}` : ""}\nDetalles técnicos: ${description}`;
 
       for (const apiKey of GROQ_KEYS) {
         for (const model of ["qwen/qwen3.8-27b", "openai/gpt-oss-120b"]) {
@@ -1000,10 +1136,10 @@ Responde ÚNICAMENTE un objeto JSON válido con las claves: "marketTitle", "mark
               body: JSON.stringify({
                 model,
                 temperature: 0.3,
-                max_tokens: 800,
+                max_tokens: 900,
                 response_format: { type: "json_object" },
                 messages: [
-                  { role: "system", content: systemPrompt },
+                  { role: "system", content: activeSystemPrompt },
                   { role: "user", content: userPrompt }
                 ]
               })
@@ -1013,11 +1149,20 @@ Responde ÚNICAMENTE un objeto JSON válido con las claves: "marketTitle", "mark
               const content = data.choices?.[0]?.message?.content;
               if (content) {
                 const parsed = JSON.parse(content);
-                if (parsed && (parsed.marketDescription || parsed.seoTags)) {
+                if (parsed && (parsed.marketDescription || parsed.comboItemsBullets || parsed.seoTags)) {
                   const aiTags = sanitizeSeoTags(parsed.seoTags, productMeta, 20);
+                  const finalComboDesc = isComboListing
+                    ? buildComboMarketplaceDescription({
+                        title,
+                        comboItems,
+                        priceUsd,
+                        priceNio,
+                        aiBulletsByItem: parsed.comboItemsBullets
+                      })
+                    : (parsed.marketDescription || backendResult?.description || "");
                   sendResponse({
                     success: true,
-                    description: isComboListing ? comboStructuredDesc : (parsed.marketDescription || backendResult?.description || ""),
+                    description: finalComboDesc,
                     title: parsed.marketTitle || backendResult?.title || "",
                     tags: aiTags.length > 0 ? aiTags : buildLocalProductTags(productMeta),
                     category: parsed.categorySuggestion || backendResult?.category || ""
@@ -1036,7 +1181,7 @@ Responde ÚNICAMENTE un objeto JSON válido con las claves: "marketTitle", "mark
       const localTags = buildLocalProductTags(productMeta);
       sendResponse({
         success: true,
-        description: isComboListing ? comboStructuredDesc : (backendResult?.description || ""),
+        description: isComboListing ? (backendResult?.description || comboStructuredDesc) : (backendResult?.description || ""),
         title: backendResult?.title || "",
         tags: backendResult?.tags?.length > 0 ? backendResult.tags : localTags,
         category: backendResult?.category || "",

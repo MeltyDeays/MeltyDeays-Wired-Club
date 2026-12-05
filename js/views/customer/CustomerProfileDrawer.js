@@ -1,6 +1,6 @@
 /**
- * Subcontrolador: Drawer Lateral de Perfil Móvil, Personalización y Notificaciones
- * The Wired Club - Mobile Experience (v2026)
+ * Subcontrolador: Drawer Lateral de Perfil, Personalización, Seguridad y Centro de Notificaciones Dedicado
+ * The Wired Club - Desktop & Mobile Experience (v2026)
  */
 import { FirestoreService } from "../../services/FirestoreService.js";
 import { PushNotificationService } from "../../services/PushNotificationService.js";
@@ -15,7 +15,6 @@ let openClaimModal = () => {};
 let isPinFormOpen = false;
 let isEditingProfileName = false;
 let isEditingPageName = false;
-let isNotificationsOpen = false;
 let isLogoutConfirmOpen = false;
 
 export const DEFAULT_NEUTRAL_AVATAR_SVG = "data:image/svg+xml;utf8," + encodeURIComponent(
@@ -54,14 +53,26 @@ function handleDrawerKeyDown(e) {
   }
 }
 
+function handleNotificationsKeyDown(e) {
+  if (e.key === "Escape") {
+    closeNotificationsCenter();
+  }
+}
+
 export function openMobileProfileDrawer() {
   const drawer = document.getElementById("drawer-mobile-profile");
   const overlay = document.getElementById("drawer-profile-overlay");
   const fab = document.getElementById("fab-mobile-menu");
   if (!drawer) return;
 
+  const notifDrawer = document.getElementById("drawer-notifications");
+  const wasNotifOpen = Boolean(notifDrawer && notifDrawer.classList.contains("open"));
+  if (wasNotifOpen) {
+    closeNotificationsCenter({ fromPopState: true });
+  }
+
   if (typeof window !== "undefined" && window._modalHistoryManager) {
-    window._modalHistoryManager.pushModalHistory("drawer-mobile-profile");
+    window._modalHistoryManager.pushModalHistory("drawer-mobile-profile", null, { replace: wasNotifOpen });
   }
 
   if (fab) {
@@ -74,31 +85,39 @@ export function openMobileProfileDrawer() {
   if (overlay) overlay.classList.add("open");
   document.body.style.overflow = "hidden";
   document.addEventListener("keydown", handleDrawerKeyDown);
+  const closeBtn = drawer.querySelector(".btn-drawer-close");
+  if (closeBtn && typeof closeBtn.focus === "function") {
+    closeBtn.focus({ preventScroll: true });
+  }
 }
 
 export function closeMobileProfileDrawer(options = {}) {
   const fromPopState = options && options.fromPopState === true;
   const drawer = document.getElementById("drawer-mobile-profile");
   const overlay = document.getElementById("drawer-profile-overlay");
+  const notifDrawer = document.getElementById("drawer-notifications");
   const fab = document.getElementById("fab-mobile-menu");
   if (!drawer) return;
 
   document.removeEventListener("keydown", handleDrawerKeyDown);
   cancelProfilePinUpdate(false);
   cancelProfileNameEditing();
-  isNotificationsOpen = false;
   drawer.classList.remove("open");
   if (overlay) overlay.classList.remove("open");
-  if (fab) {
-    fab.classList.remove("is-hidden");
-    if (typeof fab.style.removeProperty === "function") {
-      fab.style.removeProperty("display");
-    } else {
-      fab.style.display = "";
+
+  const isNotifOpen = Boolean(notifDrawer && notifDrawer.classList.contains("open"));
+  if (!isNotifOpen) {
+    if (fab) {
+      fab.classList.remove("is-hidden");
+      if (typeof fab.style.removeProperty === "function") {
+        fab.style.removeProperty("display");
+      } else {
+        fab.style.display = "";
+      }
     }
+    document.body.classList.remove("drawer-open");
+    document.body.style.overflow = "";
   }
-  document.body.classList.remove("drawer-open");
-  document.body.style.overflow = "";
 
   if (!fromPopState && typeof window !== "undefined" && window._modalHistoryManager) {
     window._modalHistoryManager.popModalHistory("drawer-mobile-profile");
@@ -108,15 +127,71 @@ export function closeMobileProfileDrawer(options = {}) {
 export const openClientProfileDrawer = openMobileProfileDrawer;
 export const closeClientProfileDrawer = closeMobileProfileDrawer;
 
-export function openMobileNotifications() {
-  isNotificationsOpen = true;
-  openMobileProfileDrawer();
-  setTimeout(() => {
-    const notifSection = document.getElementById("profile-notifications-section");
-    if (notifSection && typeof notifSection.scrollIntoView === "function") {
-      notifSection.scrollIntoView({ behavior: "smooth", block: "start" });
+export function openNotificationsCenter() {
+  const notifDrawer = document.getElementById("drawer-notifications");
+  const notifOverlay = document.getElementById("drawer-notifications-overlay");
+  const fab = document.getElementById("fab-mobile-menu");
+  if (!notifDrawer) return;
+
+  const profileDrawer = document.getElementById("drawer-mobile-profile");
+  const wasProfileOpen = Boolean(profileDrawer && profileDrawer.classList.contains("open"));
+  if (wasProfileOpen) {
+    closeMobileProfileDrawer({ fromPopState: true });
+  }
+
+  if (typeof window !== "undefined" && window._modalHistoryManager) {
+    window._modalHistoryManager.pushModalHistory("drawer-notifications", null, { replace: wasProfileOpen });
+  }
+
+  if (fab) {
+    fab.classList.add("is-hidden");
+    fab.style.setProperty("display", "none", "important");
+  }
+  document.body.classList.add("drawer-open");
+  renderNotificationsCenter();
+  notifDrawer.classList.add("open");
+  if (notifOverlay) notifOverlay.classList.add("open");
+  document.body.style.overflow = "hidden";
+  document.addEventListener("keydown", handleNotificationsKeyDown);
+  const closeBtn = notifDrawer.querySelector(".btn-drawer-close");
+  if (closeBtn && typeof closeBtn.focus === "function") {
+    closeBtn.focus({ preventScroll: true });
+  }
+}
+
+export function closeNotificationsCenter(options = {}) {
+  const fromPopState = options && options.fromPopState === true;
+  const notifDrawer = document.getElementById("drawer-notifications");
+  const notifOverlay = document.getElementById("drawer-notifications-overlay");
+  const profileDrawer = document.getElementById("drawer-mobile-profile");
+  const fab = document.getElementById("fab-mobile-menu");
+  if (!notifDrawer) return;
+
+  document.removeEventListener("keydown", handleNotificationsKeyDown);
+  notifDrawer.classList.remove("open");
+  if (notifOverlay) notifOverlay.classList.remove("open");
+
+  const isProfileOpen = Boolean(profileDrawer && profileDrawer.classList.contains("open"));
+  if (!isProfileOpen) {
+    if (fab) {
+      fab.classList.remove("is-hidden");
+      if (typeof fab.style.removeProperty === "function") {
+        fab.style.removeProperty("display");
+      } else {
+        fab.style.display = "";
+      }
     }
-  }, 60);
+    document.body.classList.remove("drawer-open");
+    document.body.style.overflow = "";
+  }
+
+  if (!fromPopState && typeof window !== "undefined" && window._modalHistoryManager) {
+    window._modalHistoryManager.popModalHistory("drawer-notifications");
+  }
+}
+
+export function openMobileNotifications() {
+  openNotificationsCenter();
 }
 
 export function renderProfileDrawer() {
@@ -133,14 +208,14 @@ export function renderProfileDrawer() {
         <div class="drawer-guest-icon">👤</div>
         <h3 class="drawer-guest-title">THE WIRED CLUB</h3>
         <p class="drawer-guest-desc">Inicia sesión con tu teléfono o crea tu CyberPass para canjear recompensas, consultar tus puntos y personalizar tu perfil de socio.</p>
-        <button type="button" class="btn-primary drawer-auth-btn" onclick="closeMobileProfileDrawer(); openAuthModal('login');">
+        <button type="button" class="btn-primary drawer-auth-btn" onclick="closeMobileProfileDrawer({ fromPopState: true }); openAuthModal('login');">
           ⚡ INICIAR SESIÓN / REGISTRO
         </button>
         <div class="drawer-quick-actions" style="margin-top: 1.5rem;">
-          <button type="button" class="drawer-action-btn" onclick="closeMobileProfileDrawer(); openClientCameraScanner();">
+          <button type="button" class="drawer-action-btn" onclick="closeMobileProfileDrawer({ fromPopState: true }); openClientCameraScanner();">
             <span>📷</span> <span>Escanear QR de Factura</span>
           </button>
-          <button type="button" class="drawer-action-btn" onclick="closeMobileProfileDrawer(); openClaimModal();">
+          <button type="button" class="drawer-action-btn" onclick="closeMobileProfileDrawer({ fromPopState: true }); openClaimModal();">
             <span>➕</span> <span>Reclamar Factura Manual</span>
           </button>
         </div>
@@ -152,10 +227,6 @@ export function renderProfileDrawer() {
   const currentCurrency = (vm.preferredCurrency || user.currency || "USD").toUpperCase();
   const avatarUrl = user.avatarUrl || DEFAULT_NEUTRAL_AVATAR_SVG;
   const bannerUrl = user.bannerUrl || "https://images.unsplash.com/photo-1508739773434-c26b3d09e071?auto=format&fit=crop&w=900&q=80";
-  const userNotifications = getComputedUserNotifications(user);
-  const unreadCount = userNotifications.filter(n => !n.read).length;
-  const pushPerm = PushNotificationService.getPermission();
-  const isPushGranted = pushPerm === "granted";
 
   drawerContent.innerHTML = `
     <!-- CABECERA DE PERFIL: BANNER + AVATAR -->
@@ -250,75 +321,6 @@ export function renderProfileDrawer() {
       <div class="profile-field-hint">Tu preferencia se guardará en tu cuenta y se mantendrá en todos tus dispositivos.</div>
     </div>
 
-    <!-- CENTRO DE NOTIFICACIONES COLAPSABLE -->
-    <div class="drawer-section" id="profile-notifications-section">
-      <div class="profile-security-header" onclick="toggleProfileNotifications()" style="cursor: pointer; user-select: none;">
-        <div class="drawer-section-title" style="margin: 0; display: flex; align-items: center; gap: 6px;">
-          <span>🔔 NOTIFICACIONES</span>
-          ${unreadCount > 0 ? `<span class="notifications-count-badge">${unreadCount} NUEVAS</span>` : ''}
-        </div>
-        <button type="button" class="btn-toggle-pin-form ${isNotificationsOpen ? 'active' : ''}" id="btn-toggle-notifications" onclick="event.stopPropagation(); toggleProfileNotifications();">
-          <span id="notif-toggle-label">${isNotificationsOpen ? '✕ Ocultar' : `👁️ Ver (${userNotifications.length})`}</span>
-          <span id="notif-toggle-icon">${isNotificationsOpen ? '▴' : '▾'}</span>
-        </button>
-      </div>
-
-      <div id="profile-notifications-body" style="display: ${isNotificationsOpen ? 'block' : 'none'}; margin-top: 0.65rem;">
-        ${unreadCount > 0 ? `
-          <div style="display: flex; justify-content: flex-end; margin-bottom: 0.45rem;">
-            <button type="button" class="btn-mark-all-read" onclick="markAllNotificationsRead()" title="Marcar todas como leídas">
-              ✓ Marcar todas leídas
-            </button>
-          </div>
-        ` : ''}
-
-        <!-- LISTA DE NOTIFICACIONES INTERACTIVAS (SIN SCROLL INTERNO / CERO BLOQUEO) -->
-        <div class="profile-notifications-list">
-          ${userNotifications.map(n => `
-            <div class="profile-notification-card ${n.read ? 'read' : 'unread'}" onclick="handleNotificationClick('${n.id}')" title="${n.read ? 'Notificación leída (Tocar para ver)' : 'Tocar para ir directamente al producto'}">
-              <div class="notif-icon-col">${n.icon}</div>
-              <div class="notif-body-col">
-                <div class="notif-title-row">
-                  <span class="notif-title">${n.title}</span>
-                  <div style="display: flex; align-items: center; gap: 4px;">
-                    ${!n.read ? '<span class="notif-unread-dot" title="No leída">●</span>' : ''}
-                    <span class="notif-time">${n.time}</span>
-                  </div>
-                </div>
-                <div class="notif-desc">${n.desc}</div>
-                <div class="notif-action-row">
-                  ${n.badgeText ? `<span class="notif-badge-pill">${n.badgeText}</span>` : ''}
-                  ${n.targetRewardId ? `<span class="notif-link-hint">Ver producto ➔</span>` : ''}
-                </div>
-              </div>
-            </div>
-          `).join("")}
-        </div>
-
-        <!-- NOTIFICACIONES WEB PUSH EN GOOGLE CHROME (MÓVIL / SISTEMA) -->
-        <div class="chrome-push-box ${isPushGranted ? 'granted' : 'pending'}" style="margin-top: 0.75rem;">
-          <div class="chrome-push-header">
-            <span class="chrome-push-icon">${isPushGranted ? '🟢' : '📲'}</span>
-            <span class="chrome-push-title">${isPushGranted ? 'Avisos en Google Chrome: ACTIVOS' : 'Avisos en Google Chrome (Móvil)'}</span>
-          </div>
-          <div class="chrome-push-desc">
-            ${isPushGranted 
-              ? 'Recibirás avisos en tu teléfono sobre nuevos artículos y descuentos en MeltyDeays aunque tengas otra aplicación abierta.'
-              : 'Activa los avisos de Chrome para enterarte inmediatamente cuando hayan nuevos productos o promociones especiales en tu teléfono.'}
-          </div>
-          ${isPushGranted ? `
-            <button type="button" class="btn-chrome-push-test" onclick="testChromePushNotification()">
-              🔔 Probar aviso en mi teléfono
-            </button>
-          ` : `
-            <button type="button" class="btn-chrome-push-enable" onclick="requestChromePushPermission()">
-              ⚡ Activar Avisos en Chrome
-            </button>
-          `}
-        </div>
-      </div>
-    </div>
-
     <!-- SEGURIDAD: ACTUALIZAR PIN CON CANCELAR MEJORADO -->
     <div class="drawer-section">
       <div class="profile-security-header" onclick="toggleProfilePinForm()">
@@ -388,10 +390,10 @@ export function renderProfileDrawer() {
         <button type="button" class="drawer-action-btn" onclick="closeMobileProfileDrawer(); if(typeof switchTab === 'function') switchTab('profile');">
           <span>👤</span> <span>Abrir Apartado de Mi Perfil</span>
         </button>
-        <button type="button" class="drawer-action-btn" onclick="closeMobileProfileDrawer(); openClientCameraScanner();">
+        <button type="button" class="drawer-action-btn" onclick="closeMobileProfileDrawer({ fromPopState: true }); openClientCameraScanner();">
           <span>📷</span> <span>Escanear QR de Factura</span>
         </button>
-        <button type="button" class="drawer-action-btn" onclick="closeMobileProfileDrawer(); openClaimModal();">
+        <button type="button" class="drawer-action-btn" onclick="closeMobileProfileDrawer({ fromPopState: true }); openClaimModal();">
           <span>➕</span> <span>Reclamar Factura Manual</span>
         </button>
         <button type="button" class="drawer-action-btn btn-danger-action" onclick="closeMobileProfileDrawer(); logoutClient();">
@@ -400,31 +402,6 @@ export function renderProfileDrawer() {
       </div>
     </div>
   `;
-}
-
-export function toggleProfileNotifications() {
-  isNotificationsOpen = !isNotificationsOpen;
-  const body = document.getElementById("profile-notifications-body");
-  const toggleBtn = document.getElementById("btn-toggle-notifications");
-  const label = document.getElementById("notif-toggle-label");
-  const icon = document.getElementById("notif-toggle-icon");
-
-  if (body) {
-    body.style.display = isNotificationsOpen ? "block" : "none";
-  }
-  if (toggleBtn) {
-    if (isNotificationsOpen) {
-      toggleBtn.classList.add("active");
-    } else {
-      toggleBtn.classList.remove("active");
-    }
-  }
-  if (label && icon) {
-    const user = vm ? vm.currentUser : null;
-    const notifs = getComputedUserNotifications(user);
-    label.textContent = isNotificationsOpen ? "✕ Ocultar" : `👁️ Ver (${notifs.length})`;
-    icon.textContent = isNotificationsOpen ? "▴" : "▾";
-  }
 }
 
 export function toggleProfilePinForm() {
@@ -907,9 +884,9 @@ export async function handleNotificationClick(notifId) {
   const notifs = getComputedUserNotifications(user);
   const notif = notifs.find(n => n.id === notifId);
 
-  // Cerrar el drawer si estaba abierto y refrescar vistas
-  closeMobileProfileDrawer();
-  renderProfileSection();
+  // Cerrar el centro de notificaciones si estaba abierto y refrescar vistas
+  closeNotificationsCenter();
+  renderNotificationsCenter();
 
   // Si tiene un producto destino, abrir directamente su vista detallada
   if (notif && notif.targetRewardId) {
@@ -930,8 +907,7 @@ export async function markAllNotificationsRead() {
   await persistReadNotificationIds(user, notifIds);
   updateNotificationsBadge();
   showToast("✓ Todas las notificaciones marcadas como leídas", "info");
-  renderProfileDrawer();
-  renderProfileSection();
+  renderNotificationsCenter();
 }
 
 export function updateNotificationsBadge() {
@@ -954,6 +930,105 @@ export function updateNotificationsBadge() {
       if (el.classList) el.classList.add("is-empty");
     }
   });
+
+  const headerPill = document.getElementById("notifications-drawer-unread-pill");
+  if (headerPill) {
+    if (unread > 0) {
+      headerPill.textContent = `${unread} NUEVAS`;
+      headerPill.style.display = "inline-flex";
+    } else {
+      headerPill.textContent = "0";
+      headerPill.style.display = "none";
+    }
+  }
+}
+
+export function renderNotificationsCenter() {
+  const user = vm ? vm.currentUser : null;
+  const body = document.getElementById("notifications-center-body");
+  updateNotificationsBadge();
+  if (!body) return;
+
+  const userNotifications = getComputedUserNotifications(user);
+  const unreadCount = user ? userNotifications.filter(n => !n.read).length : 0;
+  const pushPerm = PushNotificationService.getPermission();
+  const isPushGranted = pushPerm === "granted";
+  const canMarkAll = userNotifications.some(n => !n.read);
+
+  body.innerHTML = `
+    ${!user ? `
+      <div class="notifications-guest-hint">
+        <div class="notifications-guest-hint-text">
+          Inicia sesión para sincronizar tus alertas leídas en todos tus dispositivos.
+        </div>
+        <button type="button" class="btn-primary notifications-guest-login-btn" onclick="closeNotificationsCenter({ fromPopState: true }); openAuthModal('login');">
+          ⚡ Iniciar Sesión
+        </button>
+      </div>
+    ` : ""}
+
+    <div class="notifications-center-toolbar">
+      <span class="notifications-center-status ${unreadCount > 0 ? 'has-unread' : 'all-read'}">
+        ${user ? (unreadCount > 0 ? `${unreadCount} sin leer` : '✓ Todo al día') : `${userNotifications.length} novedades del club`}
+      </span>
+      ${canMarkAll ? `
+        <button type="button" class="btn-mark-all-read" onclick="markAllNotificationsRead()" title="Marcar todas como leídas">
+          ✓ Marcar todas leídas
+        </button>
+      ` : ''}
+    </div>
+
+    ${userNotifications.length > 0 ? `
+      <div class="profile-notifications-list">
+        ${userNotifications.map(n => `
+          <div class="profile-notification-card ${n.read ? 'read' : 'unread'}" onclick="handleNotificationClick('${n.id}')" title="${n.read ? 'Notificación leída (Tocar para ver)' : 'Tocar para ir directamente al producto'}">
+            <div class="notif-icon-col">${n.icon}</div>
+            <div class="notif-body-col">
+              <div class="notif-title-row">
+                <span class="notif-title">${n.title}</span>
+                <div style="display: flex; align-items: center; gap: 4px;">
+                  ${!n.read ? '<span class="notif-unread-dot" title="No leída">●</span>' : ''}
+                  <span class="notif-time">${n.time}</span>
+                </div>
+              </div>
+              <div class="notif-desc">${n.desc}</div>
+              <div class="notif-action-row">
+                ${n.badgeText ? `<span class="notif-badge-pill">${n.badgeText}</span>` : ''}
+                ${n.targetRewardId ? `<span class="notif-link-hint">Ver producto ➔</span>` : ''}
+              </div>
+            </div>
+          </div>
+        `).join("")}
+      </div>
+    ` : `
+      <div class="notifications-empty-state">
+        <span>🔕</span>
+        <p>No hay notificaciones disponibles en este momento.</p>
+      </div>
+    `}
+
+    <!-- NOTIFICACIONES WEB PUSH EN GOOGLE CHROME (MÓVIL / SISTEMA) -->
+    <div class="chrome-push-box ${isPushGranted ? 'granted' : 'pending'}" style="margin-top: 0.9rem;">
+      <div class="chrome-push-header">
+        <span class="chrome-push-icon">${isPushGranted ? '🟢' : '📲'}</span>
+        <span class="chrome-push-title">${isPushGranted ? 'Avisos en Google Chrome: ACTIVOS' : 'Avisos en Google Chrome (Móvil)'}</span>
+      </div>
+      <div class="chrome-push-desc">
+        ${isPushGranted
+          ? 'Recibirás avisos en tu dispositivo sobre nuevos artículos y descuentos en MeltyDeays aunque tengas otra pestaña abierta.'
+          : 'Activa los avisos de Chrome para enterarte inmediatamente cuando hayan nuevos productos o promociones especiales.'}
+      </div>
+      ${isPushGranted ? `
+        <button type="button" class="btn-chrome-push-test" onclick="testChromePushNotification()">
+          🔔 Probar aviso en mi dispositivo
+        </button>
+      ` : `
+        <button type="button" class="btn-chrome-push-enable" onclick="requestChromePushPermission()">
+          ⚡ Activar Avisos en Chrome
+        </button>
+      `}
+    </div>
+  `;
 }
 
 export function toggleProfileLogoutConfirm() {
@@ -979,7 +1054,7 @@ export function renderProfileSection() {
           <img src="${DEFAULT_NEUTRAL_AVATAR_SVG}" alt="Avatar neutro por defecto" width="84" height="84" class="profile-page-avatar-img">
         </div>
         <h2 class="profile-guest-heading">Tu Apartado de Perfil y Seguridad</h2>
-        <p class="profile-guest-sub">Inicia sesión con tu número de WhatsApp o crea tu CyberPass para personalizar tu avatar, gestionar tu PIN de seguridad y consultar tus notificaciones sincronizadas.</p>
+        <p class="profile-guest-sub">Inicia sesión con tu número de WhatsApp o crea tu CyberPass para personalizar tu avatar, configurar tu moneda preferida y gestionar tu PIN y seguridad de cuenta.</p>
         <div class="profile-guest-cta-row">
           <button type="button" class="btn-primary" onclick="openAuthModal('login')">⚡ Iniciar Sesión / Registro</button>
           <button type="button" class="btn-secondary" onclick="openClientCameraScanner()">📷 Escanear Factura</button>
@@ -992,10 +1067,6 @@ export function renderProfileSection() {
   const currentCurrency = (vm.preferredCurrency || user.currency || "USD").toUpperCase();
   const avatarUrl = user.avatarUrl || DEFAULT_NEUTRAL_AVATAR_SVG;
   const bannerUrl = user.bannerUrl || "https://images.unsplash.com/photo-1508739773434-c26b3d09e071?auto=format&fit=crop&w=900&q=80";
-  const userNotifications = getComputedUserNotifications(user);
-  const unreadCount = userNotifications.filter(n => !n.read).length;
-  const pushPerm = PushNotificationService.getPermission();
-  const isPushGranted = pushPerm === "granted";
   const phoneDisplay = user.phone ? `+505 ${FirestoreService.formatPhoneDisplay(user.phone)}` : "No registrado";
 
   container.innerHTML = `
@@ -1192,49 +1263,6 @@ export function renderProfileSection() {
             `}
           </div>
         </div>
-
-        <div class="lain-card profile-notifications-card">
-          <div class="tech-corner top-left">+</div>
-          <div class="tech-corner top-right">+</div>
-          <div class="profile-card-head">
-            <span class="badge-navi">🔔 CENTRO DE NOTIFICACIONES</span>
-            ${unreadCount > 0 ? `<button type="button" class="btn-mark-all-read" onclick="markAllNotificationsRead()">✓ Marcar todas leídas (${unreadCount})</button>` : '<span class="profile-all-read-tag">✓ Al día</span>'}
-          </div>
-
-          <div class="profile-notifications-list">
-            ${userNotifications.map(n => `
-              <div class="profile-notification-card ${n.read ? 'read' : 'unread'}" onclick="handleNotificationClick('${n.id}')">
-                <div class="notif-icon-col">${n.icon}</div>
-                <div class="notif-body-col">
-                  <div class="notif-title-row">
-                    <span class="notif-title">${n.title}</span>
-                    <div style="display: flex; align-items: center; gap: 4px;">
-                      ${!n.read ? '<span class="notif-unread-dot" title="No leída">●</span>' : ''}
-                      <span class="notif-time">${n.time}</span>
-                    </div>
-                  </div>
-                  <div class="notif-desc">${n.desc}</div>
-                  <div class="notif-action-row">
-                    ${n.badgeText ? `<span class="notif-badge-pill">${n.badgeText}</span>` : ''}
-                    ${n.targetRewardId ? `<span class="notif-link-hint">Ver producto ➔</span>` : ''}
-                  </div>
-                </div>
-              </div>
-            `).join("")}
-          </div>
-
-          <div class="chrome-push-box ${isPushGranted ? 'granted' : 'pending'}" style="margin-top: 0.75rem;">
-            <div class="chrome-push-header">
-              <span class="chrome-push-icon">${isPushGranted ? '🟢' : '📲'}</span>
-              <span class="chrome-push-title">${isPushGranted ? 'Avisos en Google Chrome: ACTIVOS' : 'Avisos en Google Chrome (Móvil)'}</span>
-            </div>
-            ${isPushGranted ? `
-              <button type="button" class="btn-chrome-push-test" onclick="testChromePushNotification()">🔔 Probar aviso en mi teléfono</button>
-            ` : `
-              <button type="button" class="btn-chrome-push-enable" onclick="requestChromePushPermission()">⚡ Activar Avisos en Chrome</button>
-            `}
-          </div>
-        </div>
       </div>
     </div>
   `;
@@ -1253,8 +1281,7 @@ export async function requestChromePushPermission() {
         : "🎉 ¡Avisos en Chrome activados! Te avisaremos de nuevos productos y descuentos gaming en tu teléfono.",
       rewardId: targetProd?.id || null
     });
-    renderProfileDrawer();
-    renderProfileSection();
+    renderNotificationsCenter();
   } else if (res === "denied") {
     showToast("Las notificaciones están bloqueadas en tu Google Chrome. Habilítalas en Configuración de sitios.", "error");
   }

@@ -13,16 +13,24 @@ export function isAnyModalOpen() {
   return configs.some(cfg => cfg.isOpen());
 }
 
-export function pushModalHistory(modalId, customUrl = null) {
+export function pushModalHistory(modalId, customUrl = null, options = {}) {
   if (typeof window === "undefined" || !window.history || typeof window.history.pushState !== "function") return;
   const currentModalId = window.history.state?.modalId;
-  if (window.history.state?.modalOpen && currentModalId === modalId) {
-    if (customUrl && window.location.hash !== customUrl && !window.location.href.endsWith(customUrl)) {
-      window.history.replaceState({ modalOpen: true, modalId }, document.title, customUrl);
-    }
-    return;
-  }
   const targetUrl = customUrl || window.location.href;
+  if (window.history.state?.modalOpen) {
+    if (currentModalId === modalId) {
+      if (customUrl && window.location.hash !== customUrl && !window.location.href.endsWith(customUrl)) {
+        window.history.replaceState({ modalOpen: true, modalId }, document.title, targetUrl);
+      }
+      return;
+    }
+    const currentCfg = currentModalId ? getModalConfigs().find(cfg => cfg.id === currentModalId) : null;
+    const shouldReplace = options?.replace === true || (!_isProgrammaticBack && currentCfg && !currentCfg.isOpen());
+    if (shouldReplace && typeof window.history.replaceState === "function") {
+      window.history.replaceState({ modalOpen: true, modalId }, document.title, targetUrl);
+      return;
+    }
+  }
   window.history.pushState({ modalOpen: true, modalId }, document.title, targetUrl);
 }
 
@@ -149,10 +157,21 @@ function getModalConfigs() {
       id: "drawer-mobile-profile",
       isOpen: () => {
         const drawer = document.getElementById("drawer-mobile-profile");
-        return Boolean(drawer && (drawer.classList.contains("open") || document.body.classList.contains("drawer-open")));
+        return Boolean(drawer && drawer.classList.contains("open"));
       },
       close: () => {
         if (typeof window.closeMobileProfileDrawer === "function") window.closeMobileProfileDrawer({ fromPopState: true });
+      }
+    },
+    // 11. Drawer lateral dedicado de notificaciones
+    {
+      id: "drawer-notifications",
+      isOpen: () => {
+        const drawer = document.getElementById("drawer-notifications");
+        return Boolean(drawer && drawer.classList.contains("open"));
+      },
+      close: () => {
+        if (typeof window.closeNotificationsCenter === "function") window.closeNotificationsCenter({ fromPopState: true });
       }
     }
   ];
