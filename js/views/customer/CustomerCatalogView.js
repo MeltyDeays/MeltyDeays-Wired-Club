@@ -39,16 +39,20 @@ function escapeHtml(str) {
     .replace(/'/g, "&#039;");
 }
 
-let formatPrice = (usd) => {
+let formatPrice = (usd, explicitNio = null) => {
   const num = Number(usd || 0);
+  if (vm && vm.preferredCurrency === "NIO") {
+    const nio = (explicitNio != null && Number(explicitNio) > 0) ? Number(explicitNio) : Math.round(num * 37.0);
+    return `C$ ${formatNio(nio)} NIO`;
+  }
   return `$${num.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })} USD`;
 };
-let formatDualPrice = (usd) => {
+let formatDualPrice = (usd, explicitNio = null) => {
   if (vm && typeof vm.formatDualMoney === "function") {
-    return vm.formatDualMoney(usd);
+    return vm.formatDualMoney(usd, explicitNio);
   }
   const num = Number(usd || 0);
-  const nioVal = num * 37.0;
+  const nioVal = (explicitNio != null && Number(explicitNio) > 0) ? Number(explicitNio) : (num * 37.0);
   const nioStr = (Math.abs(nioVal - Math.round(nioVal)) < 0.25)
     ? Math.round(nioVal).toLocaleString("en-US")
     : nioVal.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
@@ -2055,7 +2059,7 @@ export function initCustomerCatalogView(deps) {
 let selectedRewardId = null;
 let selectedPointsToApply = 0;
 let currentRedeemReward = null;
-let selectedDeliveryMethod = "PICKUP";
+let selectedDeliveryMethod = "DELIVERY";
 
 let catalogSearchQuery = "";
 let catalogCategoryFilter = "ALL";
@@ -3010,16 +3014,18 @@ export function confirmRedeem(rewardId) {
   selectedRewardId = rewardId;
   currentRedeemReward = reward;
   selectedComboOption = "FULL_COMBO";
-  selectedDeliveryMethod = "PICKUP";
+  selectedDeliveryMethod = "DELIVERY";
   const pickupRadio = document.getElementById("confirm-delivery-pickup");
   const deliveryRadio = document.getElementById("confirm-delivery-juigalpa");
-  if (pickupRadio) pickupRadio.checked = true;
-  if (deliveryRadio) deliveryRadio.checked = false;
+  if (pickupRadio) pickupRadio.checked = false;
+  if (deliveryRadio) deliveryRadio.checked = true;
 
   // Llenar datos de la recompensa
   const titleEl = document.getElementById("confirm-reward-title");
   const ptsEl = document.getElementById("confirm-reward-points");
+  const imgWrapEl = document.getElementById("confirm-reward-img-wrap");
   const imgEl = document.getElementById("confirm-reward-img");
+  const comboSplitEl = document.getElementById("confirm-reward-combo-split");
   const fallbackEl = document.getElementById("confirm-reward-fallback");
 
   if (titleEl) titleEl.textContent = reward.title;
@@ -3048,19 +3054,39 @@ export function confirmRedeem(rewardId) {
 
   const comboItems = isCombo ? (typeof reward.getComboItems === "function" ? reward.getComboItems() : (reward.comboData?.items || [])) : [];
 
-  if (reward.imageUrl && imgEl) {
-    imgEl.src = reward.imageUrl;
-    imgEl.style.display = "block";
-    if (fallbackEl) fallbackEl.style.display = "none";
-  } else if (isCombo && comboItems.length > 0 && comboItems[0].imageUrl && imgEl) {
-    imgEl.src = comboItems[0].imageUrl;
-    imgEl.style.display = "block";
+  const renderConfirmComboSplitHtml = (items) => items.map((cItem, idx) => `
+    ${idx > 0 ? '<div class="confirm-reward-combo-divider"><span class="confirm-reward-combo-plus">+</span></div>' : ''}
+    <div class="confirm-reward-combo-cell" title="${escapeHtml(cItem.title || '')}">
+      ${cItem.imageUrl ? `<img src="${escapeHtml(cItem.imageUrl)}" alt="${escapeHtml(cItem.title || '')}" referrerpolicy="no-referrer" loading="lazy" decoding="async">` : '<span style="font-size:1rem;">📦</span>'}
+    </div>
+  `).join('');
+
+  if (isCombo && comboItems.length >= 2 && comboSplitEl) {
+    comboSplitEl.innerHTML = renderConfirmComboSplitHtml(comboItems);
+    comboSplitEl.style.display = "flex";
+    if (imgWrapEl) imgWrapEl.classList?.add("is-combo-split");
+    if (imgEl) imgEl.style.display = "none";
     if (fallbackEl) fallbackEl.style.display = "none";
   } else {
-    if (imgEl) imgEl.style.display = "none";
-    if (fallbackEl) {
-      fallbackEl.textContent = isCombo ? "✨" : (isPartial ? "🏷️" : "🎁");
-      fallbackEl.style.display = "block";
+    if (comboSplitEl) {
+      comboSplitEl.innerHTML = "";
+      comboSplitEl.style.display = "none";
+    }
+    if (imgWrapEl) imgWrapEl.classList?.remove("is-combo-split");
+    if (reward.imageUrl && imgEl) {
+      imgEl.src = reward.imageUrl;
+      imgEl.style.display = "block";
+      if (fallbackEl) fallbackEl.style.display = "none";
+    } else if (isCombo && comboItems.length > 0 && comboItems[0].imageUrl && imgEl) {
+      imgEl.src = comboItems[0].imageUrl;
+      imgEl.style.display = "block";
+      if (fallbackEl) fallbackEl.style.display = "none";
+    } else {
+      if (imgEl) imgEl.style.display = "none";
+      if (fallbackEl) {
+        fallbackEl.textContent = isCombo ? "✨" : (isPartial ? "🏷️" : "🎁");
+        fallbackEl.style.display = "block";
+      }
     }
   }
 
@@ -3089,8 +3115,10 @@ export function confirmRedeem(rewardId) {
         <div class="confirm-combo-option-row active" id="combo-opt-full" onclick="selectComboRedeemOption('FULL_COMBO')">
           <div class="combo-opt-main">
             <input type="radio" name="combo-redeem-choice" id="radio-combo-full" value="FULL_COMBO" checked class="combo-opt-radio" aria-label="Canjear combo completo">
-            <div class="combo-opt-thumb-wrap">
-              ${fullComboImg ? `<img src="${fullComboImg}" alt="${reward.title}" class="combo-opt-thumb-img" loading="lazy" decoding="async" onerror="if(this.nextElementSibling) this.nextElementSibling.style.display='block'; this.style.display='none';"><span class="combo-opt-thumb-fallback" style="display:none;">✨</span>` : '<span class="combo-opt-thumb-fallback">✨</span>'}
+            <div class="combo-opt-thumb-wrap ${comboItems.length >= 2 ? 'is-combo-split' : ''}">
+              ${comboItems.length >= 2
+                ? `<div class="confirm-reward-combo-split">${renderConfirmComboSplitHtml(comboItems)}</div>`
+                : (fullComboImg ? `<img src="${fullComboImg}" alt="${reward.title}" class="combo-opt-thumb-img" loading="lazy" decoding="async" onerror="if(this.nextElementSibling) this.nextElementSibling.style.display='block'; this.style.display='none';"><span class="combo-opt-thumb-fallback" style="display:none;">✨</span>` : '<span class="combo-opt-thumb-fallback">✨</span>')}
             </div>
             <div class="combo-opt-info-col">
               <div class="combo-opt-title">✨ Combo Completo (${comboItems.length} productos)</div>
@@ -3100,7 +3128,7 @@ export function confirmRedeem(rewardId) {
           <div class="combo-opt-bottom-strip">
             <div class="combo-opt-tags-wrap">
               <span class="combo-opt-mode-tag combo">✦ PAQUETE COMPLETO</span>
-              ${effRedeemSavingsUsd > 0 ? `<span class="combo-opt-savings-tag">⚡ Ahorras ${effRedeemSavingsUsd.toFixed(2)}${effRedeemSavingsUsd.toFixed(2)} (${effRedeemSavingsPct}% OFF)</span>` : ''}
+              ${effRedeemSavingsUsd > 0 ? `<span class="combo-opt-savings-tag">⚡ Ahorras $${effRedeemSavingsUsd.toFixed(2)} (${effRedeemSavingsPct}% OFF)</span>` : ''}
             </div>
             <div class="combo-opt-price-box">
               <strong class="combo-opt-price-val">${formatDualPrice(reward.priceUsd)}</strong>
@@ -3255,7 +3283,10 @@ export function selectComboRedeemOption(optionId) {
   if (radio) radio.checked = true;
 
   const titleEl = document.getElementById("confirm-reward-title");
+  const imgWrapEl = document.getElementById("confirm-reward-img-wrap");
   const imgEl = document.getElementById("confirm-reward-img");
+  const comboSplitEl = document.getElementById("confirm-reward-combo-split");
+  const fallbackEl = document.getElementById("confirm-reward-fallback");
   const ptsEl = document.getElementById("confirm-reward-points");
 
   let targetPrice = reward.priceUsd || 0;
@@ -3265,17 +3296,42 @@ export function selectComboRedeemOption(optionId) {
 
   if (optionId === "FULL_COMBO") {
     if (titleEl) titleEl.textContent = reward.title;
-    if (imgEl && (reward.imageUrl || comboItems[0]?.imageUrl)) {
+    if (comboItems.length >= 2 && comboSplitEl) {
+      comboSplitEl.style.display = "flex";
+      if (imgWrapEl) imgWrapEl.classList?.add("is-combo-split");
+      if (imgEl) imgEl.style.display = "none";
+      if (fallbackEl) fallbackEl.style.display = "none";
+    } else if (imgEl && (reward.imageUrl || comboItems[0]?.imageUrl)) {
+      if (comboSplitEl) comboSplitEl.style.display = "none";
+      if (imgWrapEl) imgWrapEl.classList?.remove("is-combo-split");
       imgEl.src = reward.imageUrl || comboItems[0].imageUrl;
       imgEl.style.display = "block";
+      if (fallbackEl) fallbackEl.style.display = "none";
+    } else {
+      if (comboSplitEl) comboSplitEl.style.display = "none";
+      if (imgWrapEl) imgWrapEl.classList?.remove("is-combo-split");
+      if (imgEl) imgEl.style.display = "none";
+      if (fallbackEl) {
+        fallbackEl.textContent = "✨";
+        fallbackEl.style.display = "block";
+      }
     }
   } else {
     const selItem = comboItems.find(it => String(it.id) === String(optionId));
     if (selItem) {
       if (titleEl) titleEl.textContent = `${selItem.title} (Individual)`;
+      if (comboSplitEl) comboSplitEl.style.display = "none";
+      if (imgWrapEl) imgWrapEl.classList?.remove("is-combo-split");
       if (imgEl && selItem.imageUrl) {
         imgEl.src = selItem.imageUrl;
         imgEl.style.display = "block";
+        if (fallbackEl) fallbackEl.style.display = "none";
+      } else {
+        if (imgEl) imgEl.style.display = "none";
+        if (fallbackEl) {
+          fallbackEl.textContent = "📦";
+          fallbackEl.style.display = "block";
+        }
       }
       targetPrice = Number(selItem.residualPriceUsd !== undefined ? selItem.residualPriceUsd : (selItem.priceUsd || 0));
       targetMaxPct = Number(selItem.residualMaxDiscountPct || 0);
@@ -3476,8 +3532,10 @@ export function updateConfirmCalculation() {
       const pickupLabelEl = document.getElementById("delivery-opt-pickup-label");
       const deliveryLabelEl = document.getElementById("delivery-opt-delivery-label");
       const deliveryJuigalpaTextEl = document.getElementById("confirm-delivery-juigalpa-text");
+      const deliveryJuigalpaBadgeEl = document.getElementById("confirm-delivery-juigalpa-badge");
       const cashLabelEl = document.getElementById("confirm-cash-label");
       const cashSublabelEl = document.getElementById("confirm-cash-sublabel");
+      const receiptFooterNoteEl = document.querySelector("#confirm-type-callout .receipt-footer-note");
 
       const isEligibleForShippingFee = targetPrice > 0 && productCostNio <= 600;
       const isDelivery = selectedDeliveryMethod === "DELIVERY";
@@ -3488,9 +3546,14 @@ export function updateConfirmCalculation() {
       if (pickupLabelEl) pickupLabelEl.classList.toggle("active", !isDelivery);
       if (deliveryLabelEl) deliveryLabelEl.classList.toggle("active", isDelivery);
       if (deliveryJuigalpaTextEl) {
-        deliveryJuigalpaTextEl.textContent = isEligibleForShippingFee
-          ? "🛵 Envío Juigalpa (+C$ 30)"
-          : "🛵 Envío Juigalpa (Gratis)";
+        deliveryJuigalpaTextEl.textContent = deliveryJuigalpaBadgeEl
+          ? "🛵 Envío Juigalpa"
+          : (isEligibleForShippingFee ? "🛵 Envío Juigalpa (+C$ 30)" : "🛵 Envío Juigalpa (Gratis)");
+      }
+      if (deliveryJuigalpaBadgeEl) {
+        deliveryJuigalpaBadgeEl.textContent = isEligibleForShippingFee ? "+C$ 30" : "GRATIS · C$ 0";
+        deliveryJuigalpaBadgeEl.classList?.toggle("is-fee", isEligibleForShippingFee);
+        deliveryJuigalpaBadgeEl.classList?.toggle("is-free", !isEligibleForShippingFee);
       }
       if (cashLabelEl) {
         cashLabelEl.textContent = isDelivery
@@ -3501,6 +3564,11 @@ export function updateConfirmCalculation() {
         cashSublabelEl.textContent = isDelivery
           ? "Contra entrega local en Juigalpa o transferencia"
           : "En efectivo o transferencia";
+      }
+      if (receiptFooterNoteEl) {
+        receiptFooterNoteEl.textContent = isDelivery
+          ? "* Envío local en Juigalpa seleccionado. Cambia a Mostrador (C$ 0) si prefieres retirarlo en tienda."
+          : "* Muestra este vale digital en mostrador al retirar tu producto para validar el descuento.";
       }
 
       if (shippingNoticeEl) {
@@ -3648,8 +3716,15 @@ export function closeRedeemModal(options = {}) {
   selectedRewardId = null;
   currentRedeemReward = null;
   selectedComboOption = "FULL_COMBO";
-  selectedDeliveryMethod = "PICKUP";
+  selectedDeliveryMethod = "DELIVERY";
   selectedPointsToApply = 0;
+  const imgWrapEl = document.getElementById("confirm-reward-img-wrap");
+  if (imgWrapEl) imgWrapEl.classList?.remove("is-combo-split");
+  const comboSplitEl = document.getElementById("confirm-reward-combo-split");
+  if (comboSplitEl) {
+    comboSplitEl.innerHTML = "";
+    comboSplitEl.style.display = "none";
+  }
   const comboWrap = document.getElementById("confirm-combo-selector-wrap");
   if (comboWrap) comboWrap.style.display = "none";
   const shippingNoticeEl = document.getElementById("confirm-shipping-notice");

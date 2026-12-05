@@ -117,6 +117,16 @@ export class RewardModel {
       rawType = hasExplicitPrice ? "PARTIAL_DISCOUNT" : "FREE_REWARD";
     }
     const isIncomingData = Boolean(data.isIncoming || data.is_incoming || data.status === "INCOMING" || (!isExplicitlyActive && rawType === "INCOMING"));
+    const rawComboData = data.comboData || data.combo_data || null;
+    const rawComboItems = rawComboData
+      ? (Array.isArray(rawComboData.items)
+        ? rawComboData.items
+        : (rawComboData.itemA && rawComboData.itemB ? [rawComboData.itemA, rawComboData.itemB] : []))
+      : [];
+    const hasValidComboData = rawComboItems.length >= 2 && !data.dissolvedFromCombo && !data.dissolved_from_combo;
+    if (!isIncomingData && hasValidComboData && rawType !== "COMBO") {
+      rawType = "COMBO";
+    }
 
     const parseNum = (val, fallback = 0) => {
       const n = Number(val);
@@ -134,7 +144,9 @@ export class RewardModel {
       this.priceUsd = parseNum(data.priceUsd !== undefined ? data.priceUsd : data.price_usd, 0);
       this.maxDiscountPct = parseNum(data.maxDiscountPct !== undefined ? data.maxDiscountPct : data.max_discount_pct, 0);
       this.maxDiscountUsd = parseNum(data.maxDiscountUsd !== undefined ? data.maxDiscountUsd : data.max_discount_usd, 0);
-      this.cashToPayUsd = parseNum(data.cashToPayUsd !== undefined ? data.cashToPayUsd : data.cash_to_pay_usd, 0);
+      const rawCash = data.cashToPayUsd !== undefined ? data.cashToPayUsd : data.cash_to_pay_usd;
+      const fallbackCash = Math.max(0, Number((this.priceUsd - this.maxDiscountUsd).toFixed(2)));
+      this.cashToPayUsd = parseNum(rawCash, fallbackCash);
     } else if (rawType === "PARTIAL_DISCOUNT") {
       this.rewardType = "PARTIAL_DISCOUNT";
       this.priceUsd = parseNum(data.priceUsd !== undefined ? data.priceUsd : data.price_usd, 0);

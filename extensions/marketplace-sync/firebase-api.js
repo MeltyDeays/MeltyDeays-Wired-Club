@@ -120,6 +120,13 @@ export async function getWebProducts(targetCollection = "rewards_catalog") {
       if (parsed.imageUrl) parsed.imageUrl = upgradeImageUrlToMasterHd(parsed.imageUrl);
       if (parsed.image) parsed.image = upgradeImageUrlToMasterHd(parsed.image);
       if (Array.isArray(parsed.images)) parsed.images = parsed.images.map(upgradeImageUrlToMasterHd);
+      if (parsed.comboData && Array.isArray(parsed.comboData.items)) {
+        parsed.comboData.items = parsed.comboData.items.map(it => (it && it.imageUrl ? { ...it, imageUrl: upgradeImageUrlToMasterHd(it.imageUrl) } : it));
+        if (parsed.comboData.items.length >= 2 && !parsed.dissolvedFromCombo && parsed.rewardType !== "INCOMING" && parsed.status !== "INCOMING") {
+          parsed.rewardType = "COMBO";
+          parsed.reward_type = "COMBO";
+        }
+      }
       return parsed;
     });
   } catch (err) {
@@ -167,6 +174,13 @@ export async function getProductById(productId, targetCollection = "rewards_cata
     if (parsed.imageUrl) parsed.imageUrl = upgradeImageUrlToMasterHd(parsed.imageUrl);
     if (parsed.image) parsed.image = upgradeImageUrlToMasterHd(parsed.image);
     if (Array.isArray(parsed.images)) parsed.images = parsed.images.map(upgradeImageUrlToMasterHd);
+    if (parsed.comboData && Array.isArray(parsed.comboData.items)) {
+      parsed.comboData.items = parsed.comboData.items.map(it => (it && it.imageUrl ? { ...it, imageUrl: upgradeImageUrlToMasterHd(it.imageUrl) } : it));
+      if (parsed.comboData.items.length >= 2 && !parsed.dissolvedFromCombo && parsed.rewardType !== "INCOMING" && parsed.status !== "INCOMING") {
+        parsed.rewardType = "COMBO";
+        parsed.reward_type = "COMBO";
+      }
+    }
     return parsed;
   } catch (err) {
     console.warn(`[Haibane Sync] Error buscando producto ${productId} en ${col}:`, err);
@@ -178,27 +192,33 @@ export async function getProductById(productId, targetCollection = "rewards_cata
  * Enlaza un producto web existente con su publicación gemela en Facebook.
  */
 export async function linkProductToFacebook(productId, fbListingId, fbUrl = null, collection = "rewards_catalog") {
+  const options = arguments[4] || {};
   const targetCol = collection || "rewards_catalog";
+  const updateRelistDate = Boolean(options && options.updateRelistDate);
   const maskParams = [
     "updateMask.fieldPaths=facebookListingId",
     "updateMask.fieldPaths=facebook_listing_id",
     "updateMask.fieldPaths=fbUrl",
     "updateMask.fieldPaths=syncStatus",
     "updateMask.fieldPaths=syncSource",
-    "updateMask.fieldPaths=lastSyncedAt",
-    "updateMask.fieldPaths=lastRelistedAt"
+    "updateMask.fieldPaths=lastSyncedAt"
   ];
+  if (updateRelistDate) {
+    maskParams.push("updateMask.fieldPaths=lastRelistedAt");
+  }
   const url = `${BASE_URL}/${targetCol}/${productId}?${maskParams.join("&")}&key=${FIREBASE_CONFIG.apiKey}`;
   const now = new Date().toISOString();
   const fields = {
     facebookListingId: { stringValue: String(fbListingId) },
     facebook_listing_id: { stringValue: String(fbListingId) },
     fbUrl: { stringValue: fbUrl || `https://www.facebook.com/marketplace/item/${fbListingId}/` },
-    syncStatus: { stringValue: "SYNCED_TWIN" },
-    syncSource: { stringValue: "twin_matcher" },
-    lastSyncedAt: { timestampValue: now },
-    lastRelistedAt: { timestampValue: now }
+    syncStatus: { stringValue: updateRelistDate ? "RELISTED_TWIN" : "SYNCED_TWIN" },
+    syncSource: { stringValue: updateRelistDate ? "haibane_relist" : "twin_matcher" },
+    lastSyncedAt: { timestampValue: now }
   };
+  if (updateRelistDate) {
+    fields.lastRelistedAt = { timestampValue: now };
+  }
 
   try {
     let res = await fetch(url, {
@@ -250,7 +270,7 @@ export async function linkProductToFacebook(productId, fbListingId, fbUrl = null
  * @param {string} collection Nombre de la colección ('rewards_catalog' o 'dev_rewards_catalog')
  */
 // export async function updateProductPriceFromFacebook(productId, newPriceUsd, fbListingId = null, collection = "rewards_catalog")
-export async function updateProductPriceFromFacebook(productId, newPriceUsd, newPriceNio = null, fbListingId = null, maxDiscountPct = 10, collection = "rewards_catalog") {
+export async function updateProductPriceFromFacebook(productId, newPriceUsd, newPriceNio = null, fbListingId = null, maxDiscountPct = 10, collection = "rewards_catalog", rewardType = null) {
   // Compatibilidad con firma clásica (productId, newPriceUsd, fbListingId, collection)
   if (typeof newPriceNio === "string" && (typeof fbListingId === "string" || fbListingId === null) && maxDiscountPct === 10 && collection === "rewards_catalog") {
     collection = fbListingId || "rewards_catalog";
@@ -262,11 +282,24 @@ export async function updateProductPriceFromFacebook(productId, newPriceUsd, new
   const numNio = (newPriceNio !== null && newPriceNio !== undefined && Number(newPriceNio) > 0)
     ? Math.round(Number(newPriceNio))
     : Math.round(numUsd * 37.0);
-  const pct = Number(maxDiscountPct) || 10;
-  const maxDiscUsd = Number((numUsd * (pct / 100)).toFixed(2));
+  const pct = (maxDiscountPct !== null && maxDiscountPct !== undefined && !isNaN(Number(maxDiscountPct))) ? Number(maxDiscountPct) : 10;
+  const maxDiscUsd = pct > 0 ? Number((numUsd * (pct / 100)).toFixed(2)) : 0;
   const cashDueUsd = Number((numUsd - maxDiscUsd).toFixed(2));
-  const ptsCost = Math.max(10, Math.round(maxDiscUsd * 50));
+  const ptsCost = pct > 0 ? Math.max(10, Math.round(maxDiscUsd * 50)) : 0;
   const now = new Date().toISOString();
+
+  // Preservar estado COMBO: nunca degradar un combo a PARTIAL_DISCOUNT al sincronizar precio
+  let resolvedRewardType = rewardType === "COMBO" ? "COMBO" : null;
+  if (!resolvedRewardType) {
+    const existing = await getProductById(productId, targetCol).catch(() => null)
+      || await getProductById(productId, targetCol === "rewards_catalog" ? "dev_rewards_catalog" : "rewards_catalog").catch(() => null);
+    const hasComboItems = existing && existing.comboData && Array.isArray(existing.comboData.items) && existing.comboData.items.length >= 2;
+    if (existing && (existing.rewardType === "COMBO" || existing.reward_type === "COMBO" || (hasComboItems && !existing.dissolvedFromCombo))) {
+      resolvedRewardType = "COMBO";
+    } else {
+      resolvedRewardType = "PARTIAL_DISCOUNT";
+    }
+  }
 
   const maskParams = [
     "updateMask.fieldPaths=priceUsd",
@@ -299,8 +332,8 @@ export async function updateProductPriceFromFacebook(productId, newPriceUsd, new
     price_usd: { doubleValue: numUsd },
     priceNio: { integerValue: String(numNio) },
     price_nio: { integerValue: String(numNio) },
-    rewardType: { stringValue: "PARTIAL_DISCOUNT" },
-    reward_type: { stringValue: "PARTIAL_DISCOUNT" },
+    rewardType: { stringValue: resolvedRewardType },
+    reward_type: { stringValue: resolvedRewardType },
     maxDiscountPct: { integerValue: String(pct) },
     max_discount_pct: { integerValue: String(pct) },
     maxDiscountUsd: { doubleValue: maxDiscUsd },

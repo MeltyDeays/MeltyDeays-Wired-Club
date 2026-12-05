@@ -136,6 +136,61 @@ function requireExtensionPower() {
   return false;
 }
 
+export function parseGroqApiKeys(rawValue) {
+  return String(rawValue || "")
+    .split(/[\s,]+/)
+    .map(k => k.trim())
+    .filter(Boolean);
+}
+
+export function normalizeAiCopyEndpoint(rawUrl) {
+  const trimmed = String(rawUrl || "").trim();
+  if (!trimmed) return "";
+  if (/^https:\/\/[^\s]+$/i.test(trimmed) || /^http:\/\/(?:localhost|127\.0\.0\.1)(?::\d+)?(?:\/[^\s]*)?$/i.test(trimmed)) {
+    return trimmed;
+  }
+  return null;
+}
+
+function loadAiSettingsUI() {
+  const endpointInput = document.getElementById("inp-ai-endpoint");
+  const keyInput = document.getElementById("inp-groq-api-key");
+  if (!endpointInput && !keyInput) return;
+  chrome.storage?.local?.get?.(["aiCopyEndpoint", "groqApiKey", "groqApiKeys"], (d) => {
+    if (endpointInput && d?.aiCopyEndpoint) {
+      endpointInput.value = String(d.aiCopyEndpoint);
+    }
+    if (keyInput) {
+      const keys = Array.isArray(d?.groqApiKeys) && d.groqApiKeys.length > 0
+        ? d.groqApiKeys
+        : parseGroqApiKeys(d?.groqApiKey);
+      if (keys.length > 0) keyInput.value = keys.join(", ");
+    }
+  });
+}
+
+loadAiSettingsUI();
+
+document.getElementById("btn-save-ai-settings")?.addEventListener("click", () => {
+  const endpointRaw = document.getElementById("inp-ai-endpoint")?.value || "";
+  const keysRaw = document.getElementById("inp-groq-api-key")?.value || "";
+  const normalizedEndpoint = normalizeAiCopyEndpoint(endpointRaw);
+  if (normalizedEndpoint === null) {
+    log("⚠️ Endpoint inválido. Usa https://... o http://localhost:...");
+    return;
+  }
+  const keys = parseGroqApiKeys(keysRaw);
+  chrome.storage?.local?.set?.({
+    aiCopyEndpoint: normalizedEndpoint,
+    groqApiKey: keys[0] || "",
+    groqApiKeys: keys
+  }, () => {
+    log(keys.length > 0 || normalizedEndpoint
+      ? "✓ Configuración de endpoint/clave IA guardada para etiquetas."
+      : "✓ Configuración IA limpiada (usará endpoint oficial o respaldo local).");
+  });
+});
+
 document.getElementById("btn-settings-toggle")?.addEventListener("click", () => {
   const pop = document.getElementById("settings-popover");
   if (!pop) return;
@@ -219,10 +274,11 @@ const STOPWORDS = new Set([
 ]);
 
 const NON_MODEL_PREFIXES = new Set([
-  "lote", "combo", "pack", "set", "caja", "top", "paso", "opcion",
+  "lote", "combo", "pack", "paquete", "kit", "set", "caja", "top", "paso", "opcion",
   "parte", "item", "articulo", "numero", "no", "nro", "dia", "dias",
   "mes", "meses", "ano", "anos", "hora", "horas", "cuota", "cuotas",
-  "par", "pares", "pieza", "piezas"
+  "par", "pares", "pieza", "piezas",
+  "metros", "metro", "cm", "mm", "dpi", "hz", "gb", "tb", "mah", "teclas", "keys", "botones", "en", "edition", "edicion"
 ]);
 
 function getDistinctiveTokens(title) {
@@ -299,8 +355,9 @@ function computeProductMatchScore(titleA, titleB) {
   }
 
   // Conflicto de tipo Combo vs Accesorio individual
-  const isComboA = setA.has("combo");
-  const isComboB = setB.has("combo");
+  const COMBO_WORDS = new Set(["combo", "pack", "paquete", "kit"]);
+  const isComboA = tokensA.some(t => COMBO_WORDS.has(t));
+  const isComboB = tokensB.some(t => COMBO_WORDS.has(t));
   if (isComboA !== isComboB) {
     return 0; // Un combo no se fusiona con un componente individual
   }
@@ -1301,15 +1358,43 @@ function renderManualRelistListings(listings) {
   }
   const syncedListings = (Array.isArray(listings) ? listings : []).map(item => {
     if (!item || typeof item !== "object") return item;
+    const findBestTwinByTitle = () => {
+      let best = null;
+      let bestScore = 0;
+      for (const p of cachedWebStoreProducts) {
+        if (!p) continue;
+        const score = computeProductMatchScore(p.title || "", item.fbTitle || "");
+        if (score >= 0.70 && score > bestScore) {
+          bestScore = score;
+          best = p;
+        }
+      }
+      return best;
+    };
     const twin = (item.twinId && webById.get(String(item.twinId))) ||
                  (item.fbListingId && webByFbId.get(String(item.fbListingId))) ||
+                 findBestTwinByTitle() ||
                  null;
     if (!twin) return item;
     const twinStock = twin.stock !== undefined && twin.stock !== null
       ? (typeof twin.stock === "object" ? Number(twin.stock?.integerValue) : Number(twin.stock))
       : item.twinStock;
+    let resolvedDays = item.daysElapsed;
+    if ((resolvedDays === null || resolvedDays === undefined) && twin.lastRelistedAt && twin.syncSource !== "twin_matcher") {
+      const relistMs = new Date(twin.lastRelistedAt).getTime();
+      if (Number.isFinite(relistMs) && relistMs > 0) {
+        const nowD = new Date();
+        const pubD = new Date(relistMs);
+        resolvedDays = Math.max(0, Math.floor((Date.UTC(nowD.getFullYear(), nowD.getMonth(), nowD.getDate()) - Date.UTC(pubD.getFullYear(), pubD.getMonth(), pubD.getDate())) / 86400000));
+      }
+    }
+    const isTwinCombo = Boolean(twin.rewardType === "COMBO" || (Array.isArray(twin.comboData?.items) && twin.comboData.items.length >= 2));
     return {
       ...item,
+      twinId: item.twinId || twin.id || null,
+      isTwinLinked: true,
+      twinIsCombo: item.twinIsCombo || isTwinCombo,
+      daysElapsed: resolvedDays !== undefined ? resolvedDays : null,
       twinStatus: twin.status || item.twinStatus || null,
       twinStock: Number.isFinite(twinStock) ? twinStock : item.twinStock
     };
@@ -1388,6 +1473,7 @@ function renderManualRelistListings(listings) {
             <div style="display: flex; align-items: center; gap: 4px; font-size: 8.5px; margin-top: 1px; flex-wrap: wrap;">
               <span style="color: #38bdf8; font-family: monospace; font-weight: 700;">${escapeHtml(displayPrice)}</span>
               <span style="font-size: 8px; background: rgba(30,41,59,0.8); color: #cbd5e1; padding: 0 4px; border-radius: 3px;">🕒 ${daysText} · 👁 ${clicksText} · ${isLinked ? '✓ Gemelo' : '⚠️ Solo FB'}</span>
+              ${item.twinIsCombo ? `<span style="font-size: 8px; background: rgba(245,158,11,0.2); color: #fbbf24; padding: 0 4px; border-radius: 3px; border: 1px solid rgba(245,158,11,0.4);">✦ COMBO</span>` : ''}
               ${item.isDuplicateRejected ? `<span style="font-size: 8px; background: rgba(239,68,68,0.2); color: #fca5a5; padding: 0 4px; border-radius: 3px; border: 1px solid rgba(239,68,68,0.4);">⚠️ Duplicado</span>` : ''}
             </div>
           </div>

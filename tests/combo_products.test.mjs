@@ -1075,9 +1075,204 @@ export async function runComboProductsTestSuite() {
     expect(vDelivery.cashToPayUsd).toBe(8.81, 'Cash due must include $0.81 USD (C$ 30) shipping fee');
 
     const vPickup = await vm.redeemReward('prod-under-600', 100, { deliveryMethod: 'PICKUP' });
-    expect(vPickup.deliveryMethod).toBe('PICKUP', 'Voucher must persist deliveryMethod PICKUP');
+    expect(vPickup.deliveryMethod).toBe('PICKUP', 'PICKUP must have C$ 0 shipping fee');
     expect(vPickup.shippingFeeNio).toBe(0, 'PICKUP must have C$ 0 shipping fee');
     expect(vPickup.cashToPayUsd).toBe(8.00, 'PICKUP cash due must not include shipping fee');
+  });
+
+  await t4Ctx.test('T4.R1.7: Corrupted combo rewardType auto-heals, modal renders split combo visual, and DELIVERY is default in RESUMEN DE PAGO', async () => {
+    const corruptedCombo = new RewardModel({
+      id: 'REW-5NSG31-TEST',
+      title: 'Combo Carga Rápida Essager 30W + Cable Toocki USB-C a USB-C (2 Metros)',
+      rewardType: 'PARTIAL_DISCOUNT',
+      priceUsd: 13.51,
+      priceNio: 500,
+      maxDiscountPct: 10,
+      maxDiscountUsd: 1.35,
+      pointsCost: 68,
+      stock: 3,
+      status: 'ACTIVE',
+      comboData: {
+        items: [
+          { id: 'item-1', title: 'Cargador Essager 30W', priceUsd: 13, residualPriceUsd: 16.21, imageUrl: 'https://img.test/essager.jpg', description: 'Potencia 30W\nProtocolos PD y QC 3.0' },
+          { id: 'item-2', title: 'Cable Toocki USB-C 2M', priceUsd: 4, residualPriceUsd: 5.4, imageUrl: 'https://img.test/toocki.jpg', description: 'Carga 60W PD\nLongitud 2 metros trenzado' }
+        ]
+      }
+    });
+    expect(corruptedCombo.rewardType).toBe('COMBO', 'Corrupted combo must auto-heal to COMBO');
+    expect(corruptedCombo.isCombo()).toBe(true, 'Auto-healed combo must return isCombo() === true');
+
+    const dissolvedItem = new RewardModel({
+      id: 'standalone-1',
+      title: 'Cable Toocki Suelto',
+      rewardType: 'PARTIAL_DISCOUNT',
+      priceUsd: 5.4,
+      dissolvedFromCombo: { comboId: 'REW-5NSG31-TEST' },
+      comboData: { items: [{ id: 'a' }, { id: 'b' }] }
+    });
+    expect(dissolvedItem.isCombo()).toBe(false, 'Dissolved standalone item must never become a ghost combo');
+
+    const over600Combo = new RewardModel({
+      id: 'REW-ZWGIKU-TEST',
+      title: 'Combo Gamer White Edition: Teclado Compacto 60% RGB + Mouse Inphic PG1 (12800 DPI)',
+      rewardType: 'COMBO',
+      priceUsd: 29.73,
+      priceNio: 1100,
+      maxDiscountPct: 4,
+      maxDiscountUsd: 1.19,
+      pointsCost: 60,
+      stock: 1,
+      status: 'ACTIVE',
+      comboData: {
+        items: [
+          { id: 'item-1', title: 'Teclado 60% RGB', priceUsd: 20, residualPriceUsd: 24.32, imageUrl: 'https://img.test/kb.jpg' },
+          { id: 'item-2', title: 'Mouse Inphic PG1', priceUsd: 14, residualPriceUsd: 16.21, imageUrl: 'https://img.test/pg1.jpg' }
+        ]
+      }
+    });
+
+    const catalogView = await loadModule('js/views/customer/CustomerCatalogView.js');
+    const vm = new CustomerViewModel();
+    vm.currentUser = new UserModel({ uid: 'CLIENT-R4', displayName: 'Tester R4', wiredPoints: 151 });
+    vm.catalog = [corruptedCombo, over600Combo];
+    catalogView.initCustomerCatalogView({ vm, showToast: () => {}, openAuthModal: () => {}, showVoucherModal: () => {} });
+
+    catalogView.confirmRedeem('REW-5NSG31-TEST');
+    const splitEl = document.getElementById('confirm-reward-combo-split');
+    const comboWrap = document.getElementById('confirm-combo-selector-wrap');
+    const deliveryRadio = document.getElementById('confirm-delivery-juigalpa');
+    const pickupRadio = document.getElementById('confirm-delivery-pickup');
+    const shippingNotice = document.getElementById('confirm-shipping-notice');
+    const cashEl = document.getElementById('confirm-type-cash');
+
+    expect(splitEl.style.display).toBe('flex', 'Combo split preview must be shown in modal');
+    expect(comboWrap.style.display).toBe('block', 'Combo N+1 selector must be shown');
+    expect(deliveryRadio.checked).toBe(true, 'DELIVERY must be selected by default');
+    expect(pickupRadio.checked).toBe(false, 'PICKUP must be unchecked by default');
+    expect(shippingNotice.style.display).toBe('flex', '+C$ 30 notice must be visible on open for <= C$ 600');
+    expect(cashEl.dataset.shippingFeeNio).toBe('30', 'Shipping fee 30 must apply by default for <= C$ 600');
+    expect(cashEl.innerHTML.includes('480')).toBe(true, 'Total NIO must include +C$ 30 (450 + 30 = 480)');
+
+    catalogView.onDeliveryMethodChange('PICKUP');
+    expect(shippingNotice.style.display).toBe('none', '+C$ 30 notice must hide on PICKUP');
+    expect(cashEl.dataset.shippingFeeNio).toBe('0', 'PICKUP must clear shipping fee');
+    expect(cashEl.innerHTML.includes('450')).toBe(true, 'PICKUP total must drop back to C$ 450');
+
+    catalogView.confirmRedeem('REW-ZWGIKU-TEST');
+    expect(deliveryRadio.checked).toBe(true, 'DELIVERY selected by default for > C$ 600 too');
+    expect(shippingNotice.style.display).toBe('none', '> C$ 600 must have free shipping (no +C$ 30 notice)');
+    expect(cashEl.dataset.shippingFeeNio).toBe('0', '> C$ 600 shipping fee must be 0');
+    // Switching to single item without imageUrl hides split and shows fallback, then FULL_COMBO restores split
+    catalogView.selectComboRedeemOption('item-1');
+    expect(splitEl.style.display).toBe('none', 'Single item hides combo split preview');
+    catalogView.selectComboRedeemOption('FULL_COMBO');
+    expect(splitEl.style.display).toBe('flex', 'FULL_COMBO restores combo split preview');
+    catalogView.closeRedeemModal();
+  });
+
+  await t4Ctx.test('T4.R1.8: marketplace-sync generates combo breakdown copy, collage cover helper, and Nov 7 relist detection', async () => {
+    const fs = await import('fs');
+    const csPath = path.join(PROJECT_ROOT, 'extensions/marketplace-sync/content-script.js');
+    const csCode = fs.readFileSync(csPath, 'utf8');
+    const prevChrome = globalThis.chrome;
+    globalThis.chrome = undefined;
+    try {
+      const fn = new Function(csCode);
+      fn();
+    } finally {
+      globalThis.chrome = prevChrome;
+    }
+
+    const h = globalThis.__haibaneHelpers;
+    expect(Boolean(h)).toBe(true, '__haibaneHelpers must be exposed');
+
+    const comboProd = {
+      id: 'REW-ZWGIKU',
+      title: '🎮 Combo Gamer White Edition: Teclado Compacto 60% RGB + Mouse Inphic PG1 (12800 DPI)',
+      rewardType: 'COMBO',
+      priceUsd: 29.73,
+      priceNio: 1100,
+      comboData: {
+        items: [
+          {
+            id: 'item-1',
+            title: '⌨️ Teclado Gamer HOMEFISH 60% RGB (61 Teclas)',
+            description: '📐 Formato compacto 60%\n🌈 Retroiluminación RGB Chroma',
+            priceUsd: 20,
+            residualPriceUsd: 24.32
+          },
+          {
+            id: 'item-2',
+            title: '🖱️ Mouse Gamer Ergonómico Inphic PG1 RGB',
+            description: '🎯 Sensor hasta 12,800 DPI\n🧵 Cable paracord 1.8m',
+            priceUsd: 14,
+            residualPriceUsd: 16.21
+          }
+        ]
+      }
+    };
+
+    expect(h.isComboProduct(comboProd)).toBe(true, 'isComboProduct must detect combo');
+    const copy = h.formatComboMarketplaceCopy(comboProd);
+    expect(copy.includes('1️⃣')).toBe(true, 'Combo copy must separate item 1');
+    expect(copy.includes('2️⃣')).toBe(true, 'Combo copy must separate item 2');
+    expect(copy.includes('C$ 900')).toBe(true, 'Combo copy must include item 1 individual NIO price');
+    expect(copy.includes('C$ 600')).toBe(true, 'Combo copy must include item 2 individual NIO price');
+    expect(copy.includes('COMPARATIVA DE PRECIO')).toBe(true, 'Combo copy must include price comparison closing');
+    expect(copy.includes('C$ 1,500') && copy.includes('C$ 1,100')).toBe(true, 'Combo copy must compare accumulated individual vs combo price');
+
+    // R3: Date parsing & relist filtering for Nov 7 combo
+    const refNow = new Date(2026, 11, 4); // Dec 4, 2026
+    const nov7Meta = h.parseMarketplaceListingMeta(
+      '🎮 Combo Gamer White Edition: Teclado Compacto 60% RGB + Mouse Inphic PG1 (\n🕹️ ✨\nC$1.100 C$1.260\nDisponible · Publicado el 7/11\nPublicado en Marketplace y al menos 1 grupo · 47 clics en la publicación',
+      [],
+      refNow
+    );
+    expect(nov7Meta.daysElapsed).toBe(27, 'Publicado el 7/11 on Dec 4 must be 27 days elapsed');
+    expect(nov7Meta.listingStatus).toBe('Disponible', 'Status must be Disponible');
+
+    const esMonthMeta = h.parseMarketplaceListingMeta('Disponible · Publicado el 7 de noviembre', [], refNow);
+    expect(esMonthMeta.daysElapsed).toBe(27, 'Spanish named month 7 de noviembre must parse to 27 days');
+
+    const listingObj = {
+      fbTitle: '🎮 Combo Gamer White Edition: Teclado Compacto 60% RGB + Mouse Inphic PG1 (',
+      fbListingId: '39916275881350325',
+      daysElapsed: nov7Meta.daysElapsed,
+      listingStatus: nov7Meta.listingStatus,
+      clicksCount: nov7Meta.clicksCount
+    };
+    expect(h.filterMarketplaceListings([listingObj], '7d').length).toBe(1, '7d filter must include Nov 7 combo');
+    expect(h.filterMarketplaceListings([listingObj], '14d').length).toBe(1, '14d filter must include Nov 7 combo');
+    expect(h.computeProductMatchScore(comboProd.title, listingObj.fbTitle) >= 0.70).toBe(true, 'Twin matcher must pair truncated FB combo title');
+    expect(h.computeProductMatchScore(comboProd.title, 'Mouse Gamer Ergonómico Inphic PG1 RGB')).toBe(0, 'Twin matcher must not merge combo with single item');
+
+    // Regression checks: 'aluminio' not dropped by 'nio' filter, 'name' fallback supported, and fetchCleanFbPhotoBlob never hangs without chrome.runtime
+    const matCopy = h.formatComboMarketplaceCopy({
+      title: 'Combo Aluminio Test',
+      rewardType: 'COMBO',
+      priceUsd: 20,
+      priceNio: 740,
+      comboData: {
+        items: [
+          { id: 'a', name: 'Base de Aluminio', description: '• Chasis de aluminio reforzado', priceUsd: 15 },
+          { id: 'b', title: 'Cable', description: '• Cable trenzado', priceUsd: 10 }
+        ]
+      }
+    });
+    expect(matCopy.includes('Base de Aluminio')).toBe(true, 'Combo copy must support item.name fallback');
+    expect(matCopy.includes('aluminio reforzado')).toBe(true, 'Combo copy must not drop bullets containing aluminio');
+
+    const prevFetch = globalThis.fetch;
+    globalThis.fetch = async () => { throw new Error('CORS blocked'); };
+    try {
+      const blobRes = await Promise.race([
+        h.fetchCleanFbPhotoBlob('https://cdn.example.com/item.jpg'),
+        new Promise((_, reject) => setTimeout(() => reject(new Error('fetchCleanFbPhotoBlob hung')), 500))
+      ]);
+      expect(blobRes).toBe(null, 'fetchCleanFbPhotoBlob must resolve to null cleanly without chrome.runtime');
+    } finally {
+      globalThis.fetch = prevFetch;
+    }
   });
 
   summaries.push(t4Ctx.summary());

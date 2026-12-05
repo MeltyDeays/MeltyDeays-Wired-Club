@@ -133,10 +133,11 @@ const STOPWORDS = new Set([
 ]);
 
 const NON_MODEL_PREFIXES = new Set([
-  "lote", "combo", "pack", "set", "caja", "top", "paso", "opcion",
+  "lote", "combo", "pack", "paquete", "kit", "set", "caja", "top", "paso", "opcion",
   "parte", "item", "articulo", "numero", "no", "nro", "dia", "dias",
   "mes", "meses", "ano", "anos", "hora", "horas", "cuota", "cuotas",
-  "par", "pares", "pieza", "piezas"
+  "par", "pares", "pieza", "piezas",
+  "metros", "metro", "cm", "mm", "dpi", "hz", "gb", "tb", "mah", "teclas", "keys", "botones", "en", "edition", "edicion"
 ]);
 
 function getDistinctiveTokens(title) {
@@ -216,8 +217,9 @@ function computeProductMatchScore(titleA, titleB) {
   }
 
   // Conflicto de tipo Combo vs Accesorio individual
-  const isComboA = setA.has("combo");
-  const isComboB = setB.has("combo");
+  const COMBO_WORDS = new Set(["combo", "pack", "paquete", "kit"]);
+  const isComboA = tokensA.some(t => COMBO_WORDS.has(t));
+  const isComboB = tokensB.some(t => COMBO_WORDS.has(t));
   if (isComboA !== isComboB) {
     return 0; // Un combo no se fusiona con un componente individual
   }
@@ -627,9 +629,11 @@ function isListingDuplicateRejected(textContent) {
 }
 
 function parseMarketplaceListingMeta(textContent, lines = [], now = new Date()) {
-  const rawText = String(textContent || "");
+  const rawText = String(textContent || "")
+    .replace(/[\u200e\u200f\u200b\ufeff]/g, "")
+    .replace(/\u00a0/g, " ");
   const safeLines = Array.isArray(lines) && lines.length > 0
-    ? lines
+    ? lines.map(l => String(l || "").replace(/[\u200e\u200f\u200b\ufeff]/g, "").replace(/\u00a0/g, " ").trim()).filter(Boolean)
     : rawText.split("\n").map(l => l.trim()).filter(Boolean);
 
   const isDuplicateRejected = isListingDuplicateRejected(rawText);
@@ -646,14 +650,10 @@ function parseMarketplaceListingMeta(textContent, lines = [], now = new Date()) 
   let publishedDateLabel = null;
   let daysElapsed = null;
 
-  const dateMatch = rawText.match(/(?:publicado|listed)\s+(?:el\s+|on\s+)?(\d{1,2})[\/\-](\d{1,2})(?:[\/\-](\d{2,4}))?/i);
-  if (dateMatch) {
-    const day = parseInt(dateMatch[1], 10);
-    const month = parseInt(dateMatch[2], 10);
+  const computeElapsedFromParts = (day, month, explicitYear = null) => {
     let year = now.getFullYear();
-    if (dateMatch[3]) {
-      const parsedYear = parseInt(dateMatch[3], 10);
-      year = dateMatch[3].length === 2 ? 2000 + parsedYear : parsedYear;
+    if (explicitYear !== null && !isNaN(explicitYear)) {
+      year = explicitYear < 100 ? 2000 + explicitYear : explicitYear;
     } else {
       const candidate = new Date(year, month - 1, day);
       if (candidate.getTime() - now.getTime() > 86400000) {
@@ -667,10 +667,58 @@ function parseMarketplaceListingMeta(textContent, lines = [], now = new Date()) 
       daysElapsed = Math.max(0, Math.floor((todayUtc - pubUtc) / 86400000));
       publishedDateLabel = `${String(day).padStart(2, "0")}/${String(month).padStart(2, "0")}`;
     }
+  };
+
+  const MONTH_MAP = {
+    ene: 1, enero: 1, jan: 1, january: 1,
+    feb: 2, febrero: 2, february: 2,
+    mar: 3, marzo: 3, march: 3,
+    abr: 4, abril: 4, apr: 4, april: 4,
+    may: 5, mayo: 5,
+    jun: 6, junio: 6, june: 6,
+    jul: 7, julio: 7, july: 7,
+    ago: 8, agosto: 8, aug: 8, august: 8,
+    sep: 9, sept: 9, septiembre: 9, setiembre: 9, september: 9,
+    oct: 10, octubre: 10, october: 10,
+    nov: 11, noviembre: 11, november: 11,
+    dic: 12, diciembre: 12, dec: 12, december: 12
+  };
+
+  const dateMatch = rawText.match(/(publicado|listed)\s+(?:el\s+|on\s+)?(\d{1,2})[\/\-](\d{1,2})(?:[\/\-](\d{2,4}))?/i);
+  const namedMonthEsMatch = !dateMatch && rawText.match(/(?:publicado|listed)\s+(?:el\s+|on\s+)?(\d{1,2})\s+(?:de\s+)?([a-záéíóúñ]+)\.?(?:\s+(?:de\s+)?(\d{2,4}))?/i);
+  const namedMonthEnMatch = !dateMatch && !namedMonthEsMatch && rawText.match(/(?:publicado|listed)\s+(?:el\s+|on\s+)?([a-z]+)\.?\s+(\d{1,2})(?:,?\s+(\d{2,4}))?/i);
+
+  if (dateMatch) {
+    const verb = (dateMatch[1] || "").toLowerCase();
+    let day = parseInt(dateMatch[2], 10);
+    let month = parseInt(dateMatch[3], 10);
+    if (verb === "listed" && month > 12 && day <= 12) {
+      const tmp = day;
+      day = month;
+      month = tmp;
+    }
+    const yr = dateMatch[4] ? parseInt(dateMatch[4], 10) : null;
+    computeElapsedFromParts(day, month, yr);
+  } else if (namedMonthEsMatch && MONTH_MAP[namedMonthEsMatch[2].toLowerCase().replace(/\./g, "")]) {
+    const day = parseInt(namedMonthEsMatch[1], 10);
+    const month = MONTH_MAP[namedMonthEsMatch[2].toLowerCase().replace(/\./g, "")];
+    const yr = namedMonthEsMatch[3] ? parseInt(namedMonthEsMatch[3], 10) : null;
+    computeElapsedFromParts(day, month, yr);
+  } else if (namedMonthEnMatch && MONTH_MAP[namedMonthEnMatch[1].toLowerCase().replace(/\./g, "")]) {
+    const month = MONTH_MAP[namedMonthEnMatch[1].toLowerCase().replace(/\./g, "")];
+    const day = parseInt(namedMonthEnMatch[2], 10);
+    const yr = namedMonthEnMatch[3] ? parseInt(namedMonthEnMatch[3], 10) : null;
+    computeElapsedFromParts(day, month, yr);
   } else {
-    const agoMatch = rawText.match(/(?:publicado\s+hace|listed)\s+(\d+)\s*(?:d[ií]as?|days?)/i);
-    if (agoMatch && agoMatch[1]) {
-      daysElapsed = parseInt(agoMatch[1], 10);
+    const agoDaysMatch = rawText.match(/(?:publicado\s+hace|listed)\s+(\d+)\s*(?:d[ií]as?|days?)/i);
+    const agoWeeksMatch = rawText.match(/(?:publicado\s+hace|listed)\s+(\d+)\s*(?:semanas?|weeks?)/i);
+    const agoMonthsMatch = rawText.match(/(?:publicado\s+hace|listed)\s+(\d+)\s*(?:mes(?:es)?|months?)/i);
+    if (agoDaysMatch && agoDaysMatch[1]) {
+      daysElapsed = parseInt(agoDaysMatch[1], 10);
+    } else if (agoWeeksMatch && agoWeeksMatch[1]) {
+      daysElapsed = parseInt(agoWeeksMatch[1], 10) * 7;
+    } else if (agoMonthsMatch && agoMonthsMatch[1]) {
+      daysElapsed = parseInt(agoMonthsMatch[1], 10) * 30;
     } else if (/(?:publicado|listed)\s+(?:hoy|today)/i.test(rawText)) {
       daysElapsed = 0;
     } else if (/(?:publicado|listed)\s+(?:ayer|yesterday)/i.test(rawText)) {
@@ -859,21 +907,24 @@ function getScannableListings(allowDuplicates = false, includeSold = false) {
     const isDuplicateCard = isListingDuplicateRejected(textContent);
     if (!allowDuplicates && !isDuplicateCard && seenTitles.has(normKey)) return null;
 
-    // Buscar ID de publicación exclusivo de Marketplace
+    // Buscar ID de publicación exclusivo de Marketplace sin invadir tarjetas hermanas
     let fbListingId = defaultId;
     if (!fbListingId) {
-      // Expandir búsqueda a contenedor y ancestros cercanos (hasta 3 niveles)
       let searchScope = container;
-      for (let i = 0; i < 2; i++) {
-        if (searchScope.parentElement && searchScope.parentElement !== document.body) {
-          searchScope = searchScope.parentElement;
-        }
+      const isSingleCardScope = (el) => {
+        if (!el) return false;
+        const txt = (el.innerText || el.textContent || "").toLowerCase();
+        const actionCount = (txt.match(/\b(?:marcar como|mark as|promocionar|boost listing)\b/g) || []).length;
+        return actionCount <= 2;
+      };
+      if (container.parentElement && container.parentElement !== document.body && isSingleCardScope(container.parentElement)) {
+        searchScope = container.parentElement;
       }
 
       const allLinks = [
         ...Array.from(container.querySelectorAll("a[href]")),
         container.closest("a[href]"),
-        ...Array.from(searchScope.querySelectorAll("a[href]"))
+        ...(searchScope !== container ? Array.from(searchScope.querySelectorAll("a[href]")) : [])
       ].filter(Boolean);
 
       for (const a of allLinks) {
@@ -887,8 +938,8 @@ function getScannableListings(allowDuplicates = false, includeSold = false) {
       }
 
       if (!fbListingId && (container.innerHTML || searchScope.innerHTML)) {
-        const combinedHtml = (container.innerHTML || "") + " " + (searchScope.innerHTML || "");
-        const htmlMatch = combinedHtml.match(/(?:listing_id|listingID|for_sale_item_id|item_id|story_fbid|target_id|edit_listing_id|edit_listing|"id")[":=\s]+["']?(\d{10,})/i) ||
+        const combinedHtml = (container.innerHTML || "") + (searchScope !== container ? (" " + (searchScope.innerHTML || "")) : "");
+        const htmlMatch = combinedHtml.match(/(?:listing_id|listingID|for_sale_item_id|item_id|story_fbid|target_id|edit_listing_id|edit_listing)[":=\s]+["']?(\d{10,})/i) ||
                           combinedHtml.match(/(?:marketplace\/item\/|\/item\/|\/items\/)(\d{10,})/i);
         if (htmlMatch && htmlMatch[1]) {
           fbListingId = htmlMatch[1];
@@ -898,13 +949,18 @@ function getScannableListings(allowDuplicates = false, includeSold = false) {
 
     // Resolver con gemelos web en Firestore si ya fue enlazado previamente (solo en escaneo único; en duplicados podría confundir tarjeta nueva vs vieja)
     if (!fbListingId && !allowDuplicates && !isDuplicateCard && Array.isArray(cachedWebProducts)) {
-      const match = cachedWebProducts.find(p => 
-        computeProductMatchScore(p.title, fbTitle) >= 0.70 ||
-        (p.title && fbTitle.toLowerCase().includes(p.title.toLowerCase().slice(0, 12))) ||
-        (fbTitle && p.title.toLowerCase().includes(fbTitle.toLowerCase().slice(0, 12)))
-      );
-      if (match && match.facebookListingId) {
-        fbListingId = String(match.facebookListingId);
+      let bestMatch = null;
+      let bestScore = 0;
+      for (const p of cachedWebProducts) {
+        if (!p || !p.facebookListingId || seenIds.has(String(p.facebookListingId))) continue;
+        const score = computeProductMatchScore(p.title, fbTitle);
+        if (score >= 0.70 && score > bestScore) {
+          bestScore = score;
+          bestMatch = p;
+        }
+      }
+      if (bestMatch) {
+        fbListingId = String(bestMatch.facebookListingId);
       }
     }
 
@@ -971,7 +1027,8 @@ function getScannableListings(allowDuplicates = false, includeSold = false) {
       const hasPrice = txt.includes("$") || txtLower.includes("c$") || txtLower.includes("nio") || txtLower.includes("vendido") || txtLower.includes("agotado") || txtLower.includes("sold");
       const hasMeta = txtLower.includes("publicado") || txtLower.includes("clics") || txtLower.includes("marcar como") || txtLower.includes("promocionar") || txtLower.includes("disponible") || txtLower.includes("activo") || txtLower.includes("vendido") || txtLower.includes("agotado") || txtLower.includes("sold") || isListingDuplicateRejected(txtLower);
 
-      if (hasPrice && hasMeta && txt.length >= 30 && txt.length < 1500) {
+      const multiCardMarkerCount = (txtLower.match(/\b(?:marcar como|mark as)\b/g) || []).length;
+      if (hasPrice && hasMeta && txt.length >= 30 && txt.length < 1500 && multiCardMarkerCount <= 1) {
         if (!isCardAlreadyProcessed(curr)) {
           processedCards.add(curr);
           const data = extractListingDataFromElement(curr);
@@ -1051,6 +1108,54 @@ function getScannableListings(allowDuplicates = false, includeSold = false) {
   }
 
   return listings;
+}
+
+/**
+ * Recopila todas las publicaciones en /marketplace/you/selling haciendo scroll progresivo
+ * (soporta listas virtualizadas donde Facebook monta/desmonta tarjetas al desplazar).
+ */
+async function collectScannableListingsWithScroll(allowDuplicates = false, includeSold = false, maxSteps = 8) {
+  const merged = [];
+  const seenKeys = new Set();
+
+  const mergeBatch = (batch) => {
+    for (const item of batch) {
+      if (!item) continue;
+      const key = item.fbListingId
+        ? `id:${item.fbListingId}`
+        : `t:${normalizeTitle(item.fbTitle)}|p:${item.priceLine || ""}|d:${item.publishedDateLabel || ""}`;
+      if (!seenKeys.has(key)) {
+        seenKeys.add(key);
+        merged.push(item);
+      }
+    }
+  };
+
+  mergeBatch(getScannableListings(allowDuplicates, includeSold));
+
+  const isSelling = typeof window !== "undefined" && String(window.location?.href || "").includes("/marketplace/you/selling");
+  const docHeight = typeof document !== "undefined" ? (document.body?.scrollHeight || 0) : 0;
+  const viewH = typeof window !== "undefined" ? (window.innerHeight || 720) : 720;
+
+  if (isSelling && docHeight > viewH + 100 && typeof window.scrollTo === "function") {
+    let prevHeight = docHeight;
+    let y = 0;
+    const stepPx = Math.max(450, Math.round(viewH * 0.8));
+    for (let i = 0; i < maxSteps; i++) {
+      y += stepPx;
+      window.scrollTo(0, y);
+      await new Promise(r => setTimeout(r, 480));
+      mergeBatch(getScannableListings(allowDuplicates, includeSold));
+      const newHeight = document.body?.scrollHeight || prevHeight;
+      if (y >= newHeight && newHeight <= prevHeight) break;
+      prevHeight = newHeight;
+    }
+    window.scrollTo(0, 0);
+    await new Promise(r => setTimeout(r, 200));
+    mergeBatch(getScannableListings(allowDuplicates, includeSold));
+  }
+
+  return merged;
 }
 
 /**
@@ -2311,7 +2416,7 @@ async function linkExistingMarketplaceTwins() {
   }
 
   const isSellingPage = window.location.href.includes("/marketplace/you/selling");
-  const listings = getScannableListings();
+  const listings = await collectScannableListingsWithScroll(false, false, 8);
 
   if (listings.length === 0) {
     if (info) {
@@ -2442,7 +2547,7 @@ async function auditMarketplaceListings() {
     if (!cachedWebProducts || cachedWebProducts.length === 0) {
       await loadCatalogProducts();
     }
-    listings = getScannableListings(false, true);
+    listings = await collectScannableListingsWithScroll(false, true, 8);
 
     if (listings.length === 0) {
       if (info) info.textContent = "No hay publicaciones visibles para auditar.";
@@ -2554,6 +2659,7 @@ async function auditMarketplaceListings() {
                   newPriceNio: newNio,
                   fbListingId: fbListingId || prod.facebookListingId || "",
                   maxDiscountPct: prod.maxDiscountPct !== undefined ? prod.maxDiscountPct : 10,
+                  rewardType: isComboProduct(prod) ? "COMBO" : (prod.rewardType || null),
                   collection: prod._collection || activeSyncCollection
                 }, 8000);
                 if (res && res.success) {
@@ -3055,15 +3161,15 @@ async function fetchCleanFbPhotoBlob(url) {
   }
 
   // 5. Fallback seguro mediante Service Worker para sortear posibles restricciones CORS
-  try {
-    const bgRes = await new Promise(resolve => {
-      chrome.runtime?.sendMessage({ action: "FETCH_IMAGE_BLOB", url: cleanUrl }, resolve);
-    });
-    if (bgRes && bgRes.success && bgRes.dataUrl) {
-      return dataUrlToBlob(bgRes.dataUrl);
+  if (typeof chrome?.runtime?.sendMessage === "function") {
+    try {
+      const bgRes = await safeSendMessageWithTimeout({ action: "FETCH_IMAGE_BLOB", url: cleanUrl }, 8000);
+      if (bgRes && bgRes.success && bgRes.dataUrl) {
+        return dataUrlToBlob(bgRes.dataUrl);
+      }
+    } catch (bgErr) {
+      console.warn("Haibane: Fallback de Service Worker no disponible:", bgErr);
     }
-  } catch (bgErr) {
-    console.warn("Haibane: Fallback de Service Worker no disponible:", bgErr);
   }
 
   return null;
@@ -3233,14 +3339,17 @@ function findFacebookMarketplaceInputs() {
 }
 
 function scrollFormContainer(distance = 450) {
-  const scrollables = Array.from(document.querySelectorAll('div, form, main')).filter(el => {
-    const style = window.getComputedStyle(el);
-    return (style.overflowY === 'auto' || style.overflowY === 'scroll') && el.scrollHeight > el.clientHeight;
-  });
-  scrollables.forEach(s => {
-    s.scrollTop += distance;
-  });
-  window.scrollBy(0, distance);
+  if (typeof document === "undefined" || typeof window === "undefined") return;
+  if (typeof window.getComputedStyle === "function") {
+    const scrollables = Array.from(document.querySelectorAll('div, form, main')).filter(el => {
+      const style = window.getComputedStyle(el);
+      return style && (style.overflowY === 'auto' || style.overflowY === 'scroll') && el.scrollHeight > el.clientHeight;
+    });
+    scrollables.forEach(s => {
+      s.scrollTop += distance;
+    });
+  }
+  window.scrollBy?.(0, distance);
 }
 
 async function autoSelectCategory(product) {
@@ -3421,6 +3530,9 @@ async function expandAndFillDescription(product) {
     console.log("✓ Campo de descripción localizado:", descInput.tagName);
     descInput.scrollIntoView({ block: "center" });
 
+    const comboProduct = isComboProduct(product);
+    const comboItemsList = comboProduct ? getComboItemsList(product) : [];
+
     let formattedDesc = "";
     try {
       const aiResponse = await new Promise((resolve) => {
@@ -3428,7 +3540,13 @@ async function expandAndFillDescription(product) {
         safeSendMessage({
           action: "GENERATE_AI_DESCRIPTION",
           title: product.title || "",
-          description: product.description || product.rawDescription || ""
+          description: product.description || product.rawDescription || "",
+          category: product.category || "",
+          brand: detectProductBrand(product),
+          isCombo: comboProduct,
+          comboItems: comboItemsList,
+          priceUsd: Number(product.priceUsd) || 0,
+          priceNio: Number(product.priceNio) || 0
         }, (res) => {
           clearTimeout(timeout);
           resolve(res);
@@ -3436,12 +3554,15 @@ async function expandAndFillDescription(product) {
       });
       if (aiResponse && aiResponse.success) {
         if (aiResponse.description) {
-          formattedDesc = compactMarketplaceDescription(aiResponse.description);
-          console.log("✓ Descripción generada con LLM.");
+          const candidateDesc = compactMarketplaceDescription(aiResponse.description);
+          if (!comboProduct || isValidComboMarketplaceDescription(candidateDesc, comboItemsList)) {
+            formattedDesc = candidateDesc;
+            console.log("✓ Descripción generada con LLM.");
+          }
         }
         if (Array.isArray(aiResponse.tags) && aiResponse.tags.length > 0) {
-          product._aiTags = aiResponse.tags;
-          console.log(`✓ Retenidas ${aiResponse.tags.length} etiquetas generadas con IA para el paso de tags.`);
+          product._aiTags = sanitizeSeoTags(aiResponse.tags, product, 20);
+          console.log(`✓ Retenidas ${product._aiTags.length} etiquetas generadas con IA para el paso de tags.`);
         }
       }
     } catch (e) {
@@ -3449,7 +3570,7 @@ async function expandAndFillDescription(product) {
     }
 
     if (!formattedDesc) {
-      formattedDesc = formatAiMarketplaceCopy(product);
+      formattedDesc = comboProduct ? formatComboMarketplaceCopy(product) : formatAiMarketplaceCopy(product);
     }
 
     if (descInput.tagName.toLowerCase() === 'textarea') {
@@ -3495,28 +3616,83 @@ function getSmartRoundedPrice(rawNio) {
   }
 }
 
-/**
- * Genera hasta 20 etiquetas SEO estratégicas, priorizando IA (Groq / OmniRoute) y con fallback contextual estricto
- */
-async function generateProductSeoTags(product) {
-  // 1. Si ya se obtuvieron tags por IA en el paso de descripción, usarlas directamente
-  if (Array.isArray(product._aiTags) && product._aiTags.length >= 8) {
-    console.log(`✓ Usando ${product._aiTags.length} etiquetas contextuales generadas previamente con IA.`);
-    return product._aiTags.slice(0, 20);
+function normalizeTagKey(tag) {
+  return String(tag || "")
+    .toLowerCase()
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .replace(/[^a-z0-9\s]/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+function normalizeSeoTag(tag) {
+  return String(tag || "")
+    .toLowerCase()
+    .replace(/[#,\n\r\t]+/g, " ")
+    .replace(/[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}]/gu, " ")
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, 30);
+}
+
+function sanitizeSeoTags(rawTags, product = null, maxTags = 20) {
+  const prodNorm = product
+    ? normalizeTagKey(`${product.title || ""} ${product.description || product.rawDescription || ""} ${product.category || ""} ${product.brand || product.marca || ""}`)
+    : "";
+  const out = [];
+  const seen = new Set();
+
+  for (const raw of Array.isArray(rawTags) ? rawTags : []) {
+    const clean = normalizeSeoTag(raw);
+    if (clean.length < 2) continue;
+    if (clean.split(/\s+/).length > 4) continue;
+    const key = normalizeTagKey(clean);
+    if (!key || key.length < 2 || seen.has(key)) continue;
+    if (prodNorm && /\b(mando|gamepad|joystick|auricular|audifono|headset)\b/.test(key) && !prodNorm.includes(key.split(" ")[0])) {
+      continue;
+    }
+    seen.add(key);
+    out.push(clean);
+    if (out.length >= maxTags) break;
   }
 
-  // 2. Solicitar al servicio de IA generación inteligente basada en título y descripción
+  return out;
+}
+
+/**
+ * Genera hasta 20 etiquetas SEO estratégicas, priorizando IA/endpoint configurado y con fallback local basado en el producto
+ */
+async function generateProductSeoTags(product) {
+  if (!product || typeof product !== "object") return [];
+
+  // 1. Si el catálogo trae etiquetas explícitas o ya se obtuvieron tags válidas en el paso de descripción
+  const presetTags = sanitizeSeoTags(
+    [
+      ...(Array.isArray(product._aiTags) ? product._aiTags : []),
+      ...(Array.isArray(product.seoTags) ? product.seoTags : []),
+      ...(Array.isArray(product.tags) ? product.tags : [])
+    ],
+    product,
+    20
+  );
+  if (Array.isArray(product._aiTags) && presetTags.length >= 8) {
+    console.log(`✓ Usando ${presetTags.length} etiquetas contextuales generadas previamente con IA.`);
+    return presetTags.slice(0, 20);
+  }
+
+  // 2. Solicitar al servicio de IA / endpoint configurado generación basada en los datos del producto
   try {
     const res = await safeSendMessageWithTimeout({
       action: "GENERATE_AI_TAGS",
       title: product.title || "",
-      description: product.description || product.rawDescription || ""
+      description: product.description || product.rawDescription || "",
+      category: product.category || "",
+      brand: detectProductBrand(product)
     }, 6000);
 
     if (res && res.success && Array.isArray(res.tags) && res.tags.length > 0) {
-      const cleanTags = res.tags
-        .map(t => String(t).toLowerCase().replace(/#/g, "").trim())
-        .filter(t => t.length >= 2 && t.length <= 30);
+      const cleanTags = sanitizeSeoTags([...res.tags, ...presetTags], product, 20);
       if (cleanTags.length >= 5) {
         console.log(`✓ IA generó ${cleanTags.length} etiquetas contextuales exclusivas del producto.`);
         product._aiTags = cleanTags.slice(0, 20);
@@ -3527,99 +3703,80 @@ async function generateProductSeoTags(product) {
     console.warn("[Haibane Sync] Fallo solicitando tags por IA, usando fallback contextual:", err);
   }
 
-  // 3. Fallback inteligente y contextual estricto (SIN cruce de categorías)
-  return generateContextualFallbackTags(product);
+  // 3. Fallback local estricto basado en los datos del producto (SIN cruce de categorías)
+  const localTags = generateContextualFallbackTags(product);
+  if (presetTags.length > 0) {
+    return sanitizeSeoTags([...presetTags, ...localTags], product, 20);
+  }
+  return localTags;
 }
 
 function generateContextualFallbackTags(product) {
-  const title = (product.title || "").toLowerCase();
-  const desc = (product.description || product.rawDescription || "").toLowerCase();
-  const tags = new Set();
+  const comboItems = isComboProduct(product) ? getComboItemsList(product) : [];
+  const comboExtraTitle = comboItems.map(it => it.title || "").join(" ");
+  const comboExtraDesc = comboItems.map(it => it.description || "").join(" ");
+  const title = `${product?.title || ""} ${comboExtraTitle}`.toLowerCase();
+  const desc = `${product?.description || product?.rawDescription || ""} ${comboExtraDesc}`.toLowerCase();
+  const category = (product?.category || "").toLowerCase();
+  const brand = detectProductBrand(product);
+  const fullText = `${title} ${desc} ${category}`;
+  const candidates = [];
 
   const isCoolingPad = /base|cooler|refrigerac|cooling|enfriad|disipad|soporte.*laptop/i.test(title);
-  const isHub = /hub|adaptador|dock|multipuer/i.test(title);
-  const isController = /\b(mando|gamepad|joystick)\b/i.test(title) || /\bcontrol\s+(gamer|inalambrico|para|bluetooth|hall|type-c|gamesir)\b/i.test(title);
-  const isHeadphones = /auricular|audifono|audífono|headset|earphone|headphone|earbuds/i.test(title);
-  const isKeyboard = /teclado|keyboard/i.test(title) && !/combo/i.test(title);
-  const isMouse = /mouse|raton|ratón/i.test(title) && !/combo/i.test(title);
-  const isCombo = /combo|pack|kit\s*gamer/i.test(title);
+  const isHub = /\bhub\b|adaptador|dock|multipuer/i.test(title);
+  const isJetFan = /jet\s*fan|soplador|turbina|aspiradora|aire\s*comprimido|duster/i.test(title);
+  const isController = /\b(mando|gamepad|joystick)\b/i.test(title) || /\bcontrol\s+(gamer|inalambrico|para|bluetooth|hall|type-c|gamesir|xbox|ps4|ps5|switch)\b/i.test(title);
+  const isHeadphones = /auricular|aud[ií]fono|headset|earphone|headphone|earbud|airpod/i.test(title);
+  const isMousepad = /mousepad|mouse\s*pad|alfombrilla/i.test(title);
+  const isKeyboard = /teclado|keyboard/i.test(title);
+  const isMouse = /\b(mouse|rat[oó]n)\b/i.test(title) && !isMousepad;
+  const isCombo = /combo|pack|paquete|kit\s*gamer/i.test(title) || isComboProduct(product);
+  const isPower = /power\s*bank|powerbank|cargador|cable|usb-c|bater[ií]a/i.test(title);
+  const isWifi = /repetidor|extensor|router|wi-?fi/i.test(title);
+  const isSpeaker = /parlante|bocina|speaker|altavoz/i.test(title);
+  const isWatch = /smartwatch|reloj/i.test(title);
+  const isLaptop = /laptop|notebook|computadora|pc\s*gamer|monitor/i.test(title);
 
-  if (isCoolingPad) {
-    tags.add("base refrigeradora");
-    tags.add("cooler laptop");
-    tags.add("soporte laptop");
-    tags.add("refrigeracion laptop");
-    tags.add("base gamer");
-    tags.add("cooler pad");
-    tags.add("enfriador laptop");
-    tags.add("accesorios laptop");
-    tags.add("soporte ajustable");
-    tags.add("ventilador laptop");
-    tags.add("cooler rgb");
-    tags.add("disipador laptop");
-  } else if (isHub) {
-    tags.add("hub usb");
-    tags.add("adaptador usb");
-    tags.add("hub multipuerto");
-    tags.add("hub usb 3 0");
-    tags.add("divisor usb");
-    tags.add("puertos usb");
-    tags.add("adaptador laptop");
-    tags.add("accesorios pc");
-  } else if (isController) {
-    tags.add("mando gamer");
-    tags.add("control gamer");
-    tags.add("control inalambrico");
-    tags.add("gamepad pc");
-    tags.add("joystick");
-    tags.add("control android");
-  } else if (isHeadphones) {
-    tags.add("audifonos gamer");
-    tags.add("auriculares");
-    tags.add("audifonos inalambricos");
-    tags.add("headset gamer");
-    tags.add("audio hifi");
-  } else if (isKeyboard) {
-    tags.add("teclado gamer");
-    tags.add("teclado mecanico");
-    tags.add("teclado rgb");
-    tags.add("perifericos pc");
-  } else if (isMouse) {
-    tags.add("mouse gamer");
-    tags.add("mouse optico");
-    tags.add("mouse rgb");
-    tags.add("perifericos pc");
-  } else if (isCombo) {
-    tags.add("combo gamer");
-    tags.add("kit gamer");
-    tags.add("perifericos pc");
-    tags.add("setup gamer");
+  if (isCombo) candidates.push("combo gamer", "kit gamer", "paquete oferta", "perifericos pc", "setup gamer", "accesorios pc");
+  if (isCoolingPad) candidates.push("base refrigeradora", "cooler laptop", "soporte laptop", "refrigeracion laptop", "base gamer", "cooler pad", "enfriador laptop", "accesorios laptop", "soporte ajustable", "ventilador laptop", "cooler rgb", "disipador laptop");
+  if (isHub) candidates.push("hub usb", "adaptador usb", "hub multipuerto", "hub usb 3 0", "divisor usb", "puertos usb", "adaptador laptop", "accesorios pc");
+  if (isJetFan) candidates.push("soplador de aire", "jet fan", "mini soplador", "limpiador pc", "aspiradora portatil", "aire comprimido", "limpieza electronica", "accesorios pc");
+  if (isController) candidates.push("mando gamer", "control gamer", "control inalambrico", "gamepad pc", "joystick", "control android");
+  if (isHeadphones) candidates.push("audifonos gamer", "auriculares", "audifonos inalambricos", "headset gamer", "audio hifi", "accesorios audio");
+  if (isMousepad) candidates.push("mousepad gamer", "alfombrilla mouse", "tapete gamer", "perifericos pc", "accesorios setup");
+  if (isKeyboard) candidates.push("teclado gamer", "teclado mecanico", "teclado rgb", "perifericos pc", "accesorios pc");
+  if (isMouse) candidates.push("mouse gamer", "mouse optico", "mouse rgb", "perifericos pc", "accesorios pc");
+  if (isPower) candidates.push("power bank", "cargador rapido", "cable usb c", "carga rapida", "accesorios celular");
+  if (isWifi) candidates.push("repetidor wifi", "router wifi", "extensor wifi", "redes internet", "accesorios red");
+  if (isSpeaker) candidates.push("parlante bluetooth", "bocina portatil", "altavoz", "audio portatil");
+  if (isWatch) candidates.push("smartwatch", "reloj inteligente", "reloj deportivo", "accesorios celular");
+  if (isLaptop) candidates.push("laptop", "computadora", "pc gamer", "computacion");
+
+  if (brand) {
+    candidates.push(brand.toLowerCase());
   }
 
-  // Tags generales de confianza y localidad
-  tags.add("gamer");
-  tags.add("gaming");
-  tags.add("tecnologia");
-  tags.add("juigalpa");
-  tags.add("managua");
-  tags.add("nicaragua");
-  tags.add("nuevo en caja");
-  tags.add("the wired club");
-  tags.add("meltydeays");
-
-  // Extracción de tokens limpios del título que no choquen
-  const titleTokens = title
-    .replace(/[\u{1F300}-\u{1F9FF}\u{2600}-\u{26FF}\u{2700}-\u{27BF}]/gu, " ")
-    .replace(/[^\w\sáéíóúñ]/gi, " ")
+  const stop = new Set(["con", "para", "por", "las", "los", "una", "uno", "este", "nuevo", "nueva", "caja", "del", "que", "original", "garantia"]);
+  const titleTokens = normalizeTagKey(title)
     .split(/\s+/)
-    .filter(w => w.length >= 3 && !["con", "para", "por", "las", "los", "del", "una", "uno", "este", "nuevo", "caja"].includes(w));
+    .filter(w => (w.length >= 3 || /\d/.test(w)) && !stop.has(w));
 
-  for (const w of titleTokens) {
-    if (tags.size >= 20) break;
-    tags.add(w);
+  for (let i = 0; i < titleTokens.length - 1; i++) {
+    candidates.push(`${titleTokens[i]} ${titleTokens[i + 1]}`);
   }
+  candidates.push(...titleTokens);
 
-  return Array.from(tags).slice(0, 20);
+  if (/gamer|gaming|rgb|fps|consola|switch|xbox|playstation/i.test(fullText)) {
+    candidates.push("gamer", "gaming");
+  }
+  candidates.push("tecnologia", "nuevo en caja", "juigalpa", "managua", "nicaragua");
+
+  const descTokens = normalizeTagKey(desc)
+    .split(/\s+/)
+    .filter(w => w.length >= 4 && !stop.has(w));
+  candidates.push(...descTokens);
+
+  return sanitizeSeoTags(candidates, product, 20);
 }
 
 let isAutofillPipelineActive = false;
@@ -3776,68 +3933,286 @@ async function injectProductBrand(product) {
   }
 }
 
+function isEligibleTagInputElement(el) {
+  if (!el || isBrandInputElement(el)) return false;
+  const type = (el.getAttribute?.('type') || '').toLowerCase();
+  if (type === 'hidden' || type === 'file' || type === 'checkbox' || type === 'radio' || type === 'button' || type === 'submit') {
+    return false;
+  }
+  const aria = (el.getAttribute?.('aria-label') || '').toLowerCase();
+  const placeholder = (el.getAttribute?.('placeholder') || '').toLowerCase();
+  if (aria.includes('descrip') || placeholder.includes('descrip') || aria.includes('título') || aria.includes('title') || aria.includes('precio') || aria.includes('price')) {
+    return false;
+  }
+  return true;
+}
+
 function findProductTagsInput() {
   // 1. Selector directo por aria-label o placeholder excluyendo explícitamente el campo Marca
   const directCandidates = Array.from(document.querySelectorAll(
     'input[aria-label*="etiquetas de productos" i], ' +
+    'input[aria-label*="product tags" i], ' +
     'input[aria-label*="etiquetas" i], ' +
     'input[placeholder*="etiquetas de productos" i], ' +
+    'input[placeholder*="product tags" i], ' +
     'input[placeholder*="etiquetas" i], ' +
     'textarea[aria-label*="etiquetas de productos" i], ' +
-    'textarea[aria-label*="etiquetas" i]'
-  )).filter(i => !isBrandInputElement(i));
+    'textarea[aria-label*="product tags" i], ' +
+    'textarea[aria-label*="etiquetas" i], ' +
+    'div[role="textbox"][aria-label*="etiquetas" i], ' +
+    'div[role="textbox"][aria-label*="product tags" i]'
+  )).filter(isEligibleTagInputElement);
   if (directCandidates.length > 0) return directCandidates[0];
 
-  // 2. Buscar por label específico de texto "Etiquetas de productos"
+  // 2. Buscar por label específico de texto "Etiquetas de productos" / "Product tags"
   const tagLabels = Array.from(document.querySelectorAll('label, div, span, p')).filter(el => {
-    const txt = (el.innerText || '').trim().toLowerCase();
-    return (txt === 'etiquetas de productos' || txt === 'product tags' || txt.startsWith('etiquetas de productos')) && el.children.length <= 2;
+    const txt = (el.innerText || el.textContent || '').trim().toLowerCase();
+    return (txt === 'etiquetas de productos' || txt === 'product tags' || txt.startsWith('etiquetas de productos') || txt.startsWith('product tags')) && (el.children?.length || 0) <= 2;
   });
 
   for (const tagLabel of tagLabels) {
-    const parentContainer = tagLabel.closest('label') || tagLabel.closest('div[role="none"]') || tagLabel.parentElement;
-    const input = parentContainer?.querySelector('input:not([type="hidden"]):not([type="file"]), textarea');
-    if (input && !isBrandInputElement(input)) return input;
+    if (tagLabel.tagName === 'LABEL' && tagLabel.htmlFor) {
+      const linked = document.getElementById(tagLabel.htmlFor);
+      if (isEligibleTagInputElement(linked)) return linked;
+    }
+    const candidates = [
+      tagLabel.closest?.('label'),
+      tagLabel.closest?.('div[role="none"]'),
+      tagLabel.parentElement,
+      tagLabel.parentElement?.parentElement,
+      tagLabel.parentElement?.parentElement?.parentElement
+    ].filter(Boolean);
+    for (const container of candidates) {
+      const inputs = Array.from(container.querySelectorAll?.('input:not([type="hidden"]):not([type="file"]), textarea, div[contenteditable="true"]') || [])
+        .filter(isEligibleTagInputElement);
+      if (inputs.length === 1) return inputs[0];
+    }
   }
 
   // 3. Buscar por el texto descriptivo "Opcional. Límite: 20"
-  const limitGuide = Array.from(document.querySelectorAll('span, div')).find(el => {
-    const txt = (el.innerText || '').trim().toLowerCase();
-    return (txt.includes('límite: 20') || txt.includes('limite: 20')) && el.children.length === 0;
+  const limitGuide = Array.from(document.querySelectorAll('span, div, p')).find(el => {
+    const txt = (el.innerText || el.textContent || '').trim().toLowerCase();
+    return /(?:l[ií]mite|limit)\s*:\s*20/i.test(txt) && (el.children?.length || 0) === 0;
   });
   if (limitGuide) {
-    const parent = limitGuide.parentElement;
-    if (parent) {
-      const prevBox = limitGuide.previousElementSibling || parent.querySelector('label') || parent.previousElementSibling;
-      const input = prevBox?.querySelector('input:not([type="hidden"]):not([type="file"]), textarea');
-      if (input && !isBrandInputElement(input)) return input;
+    const boxes = [
+      limitGuide.previousElementSibling,
+      limitGuide.parentElement?.querySelector?.('label'),
+      limitGuide.parentElement?.previousElementSibling,
+      limitGuide.parentElement,
+      limitGuide.parentElement?.parentElement
+    ].filter(Boolean);
+    for (const box of boxes) {
+      const inputs = Array.from(box.querySelectorAll?.('input:not([type="hidden"]):not([type="file"]), textarea, div[contenteditable="true"]') || [])
+        .filter(isEligibleTagInputElement);
+      if (inputs.length === 1) return inputs[0];
     }
   }
 
   return null;
 }
 
+function findProductTagsContainer(tagInput) {
+  if (!tagInput) return null;
+  const labelWrap = tagInput.closest?.('label');
+  let cur = labelWrap || tagInput.parentElement;
+  let fallbackMatch = labelWrap || null;
+
+  for (let depth = 0; cur && depth < 5; depth++) {
+    const tag = String(cur.tagName || '').toUpperCase();
+    if (tag === 'FORM' || tag === 'BODY' || cur.getAttribute?.('role') === 'main') break;
+    const txt = (cur.innerText || cur.textContent || '').toLowerCase();
+    if (/(?:l[ií]mite|limit)\s*:\s*20/i.test(txt) && !txt.includes('descrip') && !txt.includes('título')) {
+      return cur;
+    }
+    if (!fallbackMatch && (txt.includes('etiquetas de productos') || txt.includes('product tags'))) {
+      fallbackMatch = cur;
+    }
+    cur = cur.parentElement;
+  }
+  return fallbackMatch || tagInput.parentElement || null;
+}
+
+function extractRawChipText(chipEl) {
+  if (!chipEl) return '';
+  const dataVal = chipEl.getAttribute?.('data-tag-value');
+  if (dataVal) return String(dataVal).trim();
+
+  const labelChild = chipEl.querySelector?.('[data-tag-label], .tag-label, span');
+  const removeBtn = chipEl.querySelector?.('button, [role="button"], [aria-label*="eliminar" i], [aria-label*="quitar" i], [aria-label*="remove" i], [aria-label*="delete" i]');
+  let raw = '';
+  if (labelChild && labelChild !== removeBtn && !removeBtn?.contains?.(labelChild)) {
+    raw = labelChild.innerText || labelChild.textContent || '';
+  } else {
+    raw = chipEl.innerText || chipEl.textContent || '';
+    if (removeBtn) {
+      const btnTxt = (removeBtn.innerText || removeBtn.textContent || '').trim();
+      if (btnTxt && raw.endsWith(btnTxt)) {
+        raw = raw.slice(0, raw.length - btnTxt.length);
+      }
+    }
+  }
+  return String(raw).replace(/^[\u00d7\u2715\u2716]+|[\u00d7\u2715\u2716]+$/g, '').trim();
+}
+
+function extractChipLabelText(chipEl) {
+  return normalizeSeoTag(extractRawChipText(chipEl));
+}
+
+function getConfirmedProductTagChips(container, tagInput) {
+  if (!container || typeof container.querySelectorAll !== 'function') return [];
+  const rawNodes = Array.from(container.querySelectorAll(
+    '[data-haibane-tag-chip], [data-tag-value], [data-testid*="tag" i], [role="listitem"], [role="option"], [class*="chip" i], [class*="pill" i], [class*="token" i], span, div'
+  ));
+
+  const seenEl = new Set();
+  const candidates = [];
+  for (const el of rawNodes) {
+    if (!el || seenEl.has(el) || el === tagInput || el.contains?.(tagInput)) continue;
+    if (tagInput?.contains?.(el)) continue;
+    if (el.tagName === 'BUTTON' || el.getAttribute?.('role') === 'button') continue;
+
+    const cls = String(el.className || '');
+    const isLabelClass = /(chip|pill|token|tag)[_-]?label/i.test(cls);
+    const hasChipClass = !isLabelClass && /(?:^|[\s_-])(chip|pill|token)(?:$|[\s_-])/i.test(cls);
+    const hasSemanticAttr = (
+      el.getAttribute?.('data-haibane-tag-chip') !== null ||
+      el.getAttribute?.('data-tag-value') !== null ||
+      el.getAttribute?.('role') === 'listitem' ||
+      el.getAttribute?.('role') === 'option' ||
+      hasChipClass
+    );
+
+    const btns = Array.from(el.querySelectorAll?.('button, [role="button"], [aria-label*="eliminar" i], [aria-label*="quitar" i], [aria-label*="remove" i], [aria-label*="delete" i]') || []);
+    const hasSingleRemoveBtn = btns.length === 1 && !/(informaci[oó]n|help|ayuda|info|agregar|a[nñ]adir|add)/i.test(btns[0].getAttribute?.('aria-label') || '');
+
+    if (!hasSemanticAttr && !hasSingleRemoveBtn) continue;
+
+    const rawText = extractRawChipText(el);
+    if (!rawText || rawText.length < 2 || rawText.length > 45) continue;
+
+    const text = normalizeSeoTag(rawText);
+    const key = normalizeTagKey(text);
+    if (!key || key.length < 2) continue;
+    if (key === 'etiquetas de productos' || key === 'product tags' || key.startsWith('opcional') || key.startsWith('limite 20') || key.startsWith('limit 20')) {
+      continue;
+    }
+
+    seenEl.add(el);
+    candidates.push({ element: el, text, key });
+  }
+
+  // Conservar únicamente los nodos chip más internos (evita contar wrappers de fila StyleX como chips extra)
+  return candidates.filter((cand, idx) =>
+    !candidates.some((other, oIdx) => oIdx !== idx && cand.element.contains?.(other.element))
+  );
+}
+
+function readTagInputValue(el) {
+  if (!el) return '';
+  if (el.isContentEditable || el.getAttribute?.('contenteditable') === 'true') {
+    return String(el.innerText || el.textContent || '');
+  }
+  return String(el.value ?? '');
+}
+
+function writeTagInputValue(el, value) {
+  if (!el) return;
+  if (el.isContentEditable || el.getAttribute?.('contenteditable') === 'true') {
+    el.textContent = value;
+  } else {
+    setNativeInputValue(el, value);
+  }
+  if (typeof InputEvent === 'function') {
+    el.dispatchEvent(new InputEvent('input', {
+      bubbles: true,
+      cancelable: false,
+      data: value,
+      inputType: value ? 'insertText' : 'deleteContentBackward'
+    }));
+  }
+}
+
+function dispatchTagKeySequence(el, key, code, keyCode) {
+  const init = {
+    key,
+    code,
+    keyCode,
+    which: keyCode,
+    charCode: keyCode,
+    bubbles: true,
+    cancelable: true,
+    composed: true
+  };
+  const makeEvt = (type) => (typeof KeyboardEvent === 'function' ? new KeyboardEvent(type, init) : { type, ...init });
+  el.dispatchEvent(makeEvt('keydown'));
+  el.dispatchEvent(makeEvt('keypress'));
+  el.dispatchEvent(makeEvt('keyup'));
+}
+
+function trySelectMatchingTagSuggestion(tagInput, tag) {
+  if (typeof document === 'undefined' || !tagInput) return false;
+  const targetKey = normalizeTagKey(tag);
+  const controlledId = tagInput.getAttribute?.('aria-controls') || tagInput.getAttribute?.('aria-owns');
+  const listboxes = controlledId && document.getElementById?.(controlledId)
+    ? [document.getElementById(controlledId)]
+    : Array.from(document.querySelectorAll('div[role="listbox"], ul[role="listbox"]'));
+
+  for (const lb of listboxes) {
+    const opts = Array.from(lb.querySelectorAll?.('[role="option"], li, div[role="button"]') || []);
+    const match = opts.find(opt => {
+      const txtKey = normalizeTagKey(opt.innerText || opt.textContent || '');
+      return txtKey === targetKey || txtKey === `agregar ${targetKey}` || txtKey === `add ${targetKey}` || txtKey === `crear ${targetKey}`;
+    });
+    if (match) {
+      match.click?.();
+      return true;
+    }
+  }
+  return false;
+}
+
+function findProductTagAddButton(container, tagInput) {
+  if (!container || typeof container.querySelectorAll !== 'function') return null;
+  const chipEls = getConfirmedProductTagChips(container, tagInput).map(c => c.element);
+  const buttons = Array.from(container.querySelectorAll('button, [role="button"]')).filter(btn => {
+    if (!btn || btn === tagInput || btn.disabled || btn.getAttribute?.('aria-disabled') === 'true') return false;
+    if (chipEls.some(ch => ch.contains?.(btn))) return false;
+    const aria = (btn.getAttribute?.('aria-label') || '').toLowerCase();
+    if (/(eliminar|quitar|remove|delete|cerrar|close|informaci[oó]n|help|ayuda|info)/i.test(aria)) return false;
+    const rect = typeof btn.getBoundingClientRect === 'function' ? btn.getBoundingClientRect() : null;
+    if (rect && (rect.width === 0 || rect.height === 0)) return false;
+    return true;
+  });
+  if (!buttons.length) return null;
+  return buttons.find(btn => /(agregar|a[nñ]adir|add|crear|etiqueta|tag)/i.test(btn.getAttribute?.('aria-label') || ''))
+    || buttons.find(btn => (btn.innerText || btn.textContent || '').trim() === '+')
+    || buttons.find(btn => Boolean(btn.querySelector?.('svg, i')))
+    || null;
+}
+
 /**
- * Inyecta hasta 20 etiquetas SEO en el campo nativo de Marketplace
+ * Inyecta y confirma hasta 20 etiquetas SEO individuales como chips/píldoras en el campo nativo de Marketplace
  */
 async function injectProductTags(tags) {
-  if (!tags || tags.length === 0) return false;
+  const MAX_TAGS = 20;
+  if (!Array.isArray(tags) || tags.length === 0) return false;
 
   scrollFormContainer(650);
-  await new Promise(r => setTimeout(r, 450));
+  await new Promise(r => setTimeout(r, 250));
 
   let tagInput = findProductTagsInput();
   if (!tagInput) {
     // Si aún no está en foco, buscar el contenedor de texto y hacer clic para montar el input
     const tagLabel = Array.from(document.querySelectorAll('label, div, span')).find(el => {
-      const txt = (el.innerText || '').trim().toLowerCase();
-      return (txt === 'etiquetas de productos' || txt.startsWith('etiquetas de productos')) && el.children.length <= 2;
+      const txt = (el.innerText || el.textContent || '').trim().toLowerCase();
+      return (txt === 'etiquetas de productos' || txt === 'product tags' || txt.startsWith('etiquetas de productos')) && (el.children?.length || 0) <= 2;
     });
     if (tagLabel) {
-      tagLabel.scrollIntoView({ block: "center", behavior: "instant" });
-      tagLabel.click();
-      await new Promise(r => setTimeout(r, 200));
-      if (document.activeElement && (document.activeElement.tagName === 'INPUT' || document.activeElement.tagName === 'TEXTAREA') && !isBrandInputElement(document.activeElement)) {
+      tagLabel.scrollIntoView?.({ block: "center", behavior: "instant" });
+      tagLabel.click?.();
+      await new Promise(r => setTimeout(r, 150));
+      if (isEligibleTagInputElement(document.activeElement) && (document.activeElement.tagName === 'INPUT' || document.activeElement.tagName === 'TEXTAREA' || document.activeElement.isContentEditable)) {
         tagInput = document.activeElement;
       }
     }
@@ -3852,58 +4227,142 @@ async function injectProductTags(tags) {
     return false;
   }
 
-  tagInput.scrollIntoView({ block: "center", behavior: "instant" });
-  await new Promise(r => setTimeout(r, 200));
+  tagInput.scrollIntoView?.({ block: "center", behavior: "instant" });
+  await new Promise(r => setTimeout(r, 100));
 
-  let insertedCount = 0;
-  for (const tag of tags) {
-    if (!tag) continue;
-    try {
-      tagInput.focus();
-      tagInput.click();
+  let container = findProductTagsContainer(tagInput);
+  const existingChips = getConfirmedProductTagChips(container, tagInput);
+  const seenKeys = new Set(existingChips.map(c => c.key));
+  let totalChipsCount = existingChips.length;
 
-      setNativeInputValue(tagInput, tag);
-      tagInput.dispatchEvent(new Event('input', { bubbles: true }));
-      document.execCommand('selectAll', false, null);
-      document.execCommand('insertText', false, tag);
-      tagInput.dispatchEvent(new Event('input', { bubbles: true }));
-      await new Promise(r => setTimeout(r, 60));
-
-      const enterEvtInit = {
-        key: 'Enter',
-        code: 'Enter',
-        keyCode: 13,
-        which: 13,
-        charCode: 13,
-        bubbles: true,
-        cancelable: true,
-        composed: true
-      };
-      tagInput.dispatchEvent(new KeyboardEvent('keydown', enterEvtInit));
-      tagInput.dispatchEvent(new KeyboardEvent('keypress', enterEvtInit));
-      tagInput.dispatchEvent(new KeyboardEvent('keyup', enterEvtInit));
-
-      const commaEvtInit = {
-        key: ',',
-        code: 'Comma',
-        keyCode: 188,
-        which: 188,
-        bubbles: true,
-        cancelable: true,
-        composed: true
-      };
-      tagInput.dispatchEvent(new KeyboardEvent('keydown', commaEvtInit));
-      tagInput.dispatchEvent(new KeyboardEvent('keyup', commaEvtInit));
-
-      insertedCount++;
-      await new Promise(r => setTimeout(r, 130));
-    } catch (e) {
-      console.warn(`Error al inyectar etiqueta '${tag}':`, e);
+  const cleanQueue = sanitizeSeoTags(tags, null, MAX_TAGS);
+  if (totalChipsCount >= MAX_TAGS) {
+    if (readTagInputValue(tagInput).trim() !== '') {
+      writeTagInputValue(tagInput, '');
     }
+    return true;
   }
 
-  console.log(`✓ Haibane: ${insertedCount} etiquetas inyectadas con éxito en Etiquetas de productos.`);
-  return true;
+  const refreshRefs = () => {
+    if (!tagInput || tagInput.isConnected === false) {
+      const refound = findProductTagsInput();
+      if (refound) tagInput = refound;
+    }
+    container = findProductTagsContainer(tagInput) || container;
+    tagInput?.setAttribute?.('data-haibane-tag-input', '1');
+    container?.setAttribute?.('data-haibane-tag-container', '1');
+  };
+
+  // Nunca asumir confirmación por input vacío: exigir incremento o presencia real del chip
+  const isTagConfirmed = (expectedKey, prevChipCount) => {
+    refreshRefs();
+    const currentChips = getConfirmedProductTagChips(container, tagInput);
+    return currentChips.length > prevChipCount || currentChips.some(c => c.key === expectedKey);
+  };
+
+  let insertedCount = 0;
+  refreshRefs();
+  try {
+    for (const tag of cleanQueue) {
+      if (totalChipsCount >= MAX_TAGS) break;
+      const tagKey = normalizeTagKey(tag);
+      if (!tagKey || seenKeys.has(tagKey)) continue;
+
+      try {
+        refreshRefs();
+        const prevChips = getConfirmedProductTagChips(container, tagInput);
+        const prevChipCount = prevChips.length;
+        let confirmed = false;
+
+        // 1. Extensión Chrome real: ejecutar en MAIN world (etiqueta -> flush React -> Enter -> __reactProps -> botón '+')
+        if (isExtensionValid()) {
+          const mwRes = await safeSendMessageWithTimeout({ action: "CONFIRM_TAG_IN_MAIN_WORLD", tag }, 3500);
+          await new Promise(r => setTimeout(r, 70));
+          confirmed = isTagConfirmed(tagKey, prevChipCount) || Boolean(mwRes?.success && mwRes?.result?.success);
+        }
+
+        // 2. Respaldo / DOM local: escribir etiqueta + esperar + Enter (sin usar coma)
+        if (!confirmed) {
+          refreshRefs();
+          if (readTagInputValue(tagInput).trim() !== '') {
+            writeTagInputValue(tagInput, '');
+          }
+          tagInput.focus?.();
+          tagInput.click?.();
+
+          writeTagInputValue(tagInput, tag);
+          await new Promise(r => setTimeout(r, 90));
+          dispatchTagKeySequence(tagInput, 'Enter', 'Enter', 13);
+          await new Promise(r => setTimeout(r, 120));
+          confirmed = isTagConfirmed(tagKey, prevChipCount);
+        }
+
+        // 3. Respaldo B: botón circular '+' dentro del contenedor si Enter no convirtió el chip
+        if (!confirmed) {
+          refreshRefs();
+          if (readTagInputValue(tagInput).trim() !== tag) {
+            writeTagInputValue(tagInput, tag);
+            await new Promise(r => setTimeout(r, 90));
+          }
+          const addBtn = findProductTagAddButton(container, tagInput);
+          if (addBtn) {
+            addBtn.click?.();
+            await new Promise(r => setTimeout(r, 100));
+            confirmed = isTagConfirmed(tagKey, prevChipCount);
+          }
+        }
+
+        // 4. Respaldo C: sugerencia/opción en listbox desplegable si existe
+        if (!confirmed) {
+          if (trySelectMatchingTagSuggestion(tagInput, tag)) {
+            await new Promise(r => setTimeout(r, 80));
+            confirmed = isTagConfirmed(tagKey, prevChipCount);
+          }
+        }
+
+        // 5. Limpiar cualquier texto plano residual sin confirmar para evitar estados como "meltydeays"
+        refreshRefs();
+        if (readTagInputValue(tagInput).trim() !== '') {
+          writeTagInputValue(tagInput, '');
+        }
+
+        if (confirmed) {
+          seenKeys.add(tagKey);
+          insertedCount++;
+          const updatedChipsCount = getConfirmedProductTagChips(container, tagInput).length;
+          totalChipsCount = Math.max(totalChipsCount + 1, updatedChipsCount);
+        }
+        await new Promise(r => setTimeout(r, 60));
+      } catch (e) {
+        console.warn(`Error al inyectar etiqueta '${tag}':`, e);
+        try {
+          if (readTagInputValue(tagInput).trim() !== '') {
+            writeTagInputValue(tagInput, '');
+          }
+        } catch (_) {}
+      }
+    }
+  } finally {
+    try {
+      tagInput?.removeAttribute?.('data-haibane-tag-input');
+      container?.removeAttribute?.('data-haibane-tag-container');
+      document.querySelectorAll?.('[data-haibane-tag-input]').forEach(n => n.removeAttribute('data-haibane-tag-input'));
+      document.querySelectorAll?.('[data-haibane-tag-container]').forEach(n => n.removeAttribute('data-haibane-tag-container'));
+    } catch (_) {}
+  }
+
+  // Limpieza final defensiva de cualquier texto residual sin confirmar
+  refreshRefs();
+  try {
+    tagInput?.removeAttribute?.('data-haibane-tag-input');
+    container?.removeAttribute?.('data-haibane-tag-container');
+  } catch (_) {}
+  if (tagInput && readTagInputValue(tagInput).trim() !== '') {
+    writeTagInputValue(tagInput, '');
+  }
+
+  console.log(`✓ Haibane: ${insertedCount} etiquetas confirmadas como chips en Etiquetas de productos (total: ${totalChipsCount}/20).`);
+  return insertedCount > 0 || existingChips.length > 0;
 }
 
 /**
@@ -4550,6 +5009,16 @@ function initAutoPublishAssistant() {
         }
       }
 
+      const isCombo = isComboProduct(prod);
+      const comboItems = isCombo ? getComboItemsList(prod) : [];
+      if (isCombo) {
+        for (const cIt of comboItems) {
+          if (cIt.imageUrl && !candidateWebImages.includes(cIt.imageUrl)) {
+            candidateWebImages.push(cIt.imageUrl);
+          }
+        }
+      }
+
       if ((preferRealPhotos || isFbFallbackProd) && resolvedFbPhotos.length > 0) {
         prod.images = resolvedFbPhotos.slice(0, 9);
       } else if (candidateWebImages.length > 0) {
@@ -4558,6 +5027,19 @@ function initAutoPublishAssistant() {
       } else if (thumbUrl) {
         console.log("✓ Haibane: Sin fotos en catálogo web; usando foto disponible como contingencia.");
         prod.images = [thumbUrl.replaceAll("&amp;", "&").trim()];
+      }
+
+      if (isCombo && comboItems.length >= 2) {
+        try {
+          const collageDataUrl = await generateComboCollageDataUrl(prod, candidateWebImages);
+          if (collageDataUrl) {
+            const baseList = Array.isArray(prod.images) ? prod.images.filter(u => u && u !== collageDataUrl) : [];
+            prod.images = [collageDataUrl, ...baseList].slice(0, 9);
+            console.log(`✓ Haibane Combo: Portada collage estética generada para ${comboItems.length} artículos.`);
+          }
+        } catch (collageErr) {
+          console.warn("Aviso generando collage de combo:", collageErr);
+        }
       }
 
       if (Array.isArray(prod.images)) {
@@ -4630,10 +5112,427 @@ function compactMarketplaceDescription(desc) {
   return desc.replace(/\r\n/g, "\n").replace(/\n{3,}/g, "\n\n").trim();
 }
 
+function getComboItemsList(product) {
+  if (!product || typeof product !== "object") return [];
+  const rawCombo = product.comboData || product.combo_data || null;
+  let items = [];
+  if (rawCombo) {
+    if (Array.isArray(rawCombo.items)) {
+      items = rawCombo.items;
+    } else if (rawCombo.itemA && rawCombo.itemB) {
+      items = [rawCombo.itemA, rawCombo.itemB];
+    }
+  }
+  return items
+    .filter(it => it && typeof it === "object")
+    .map(it => ({
+      ...it,
+      imageUrl: it.imageUrl ? upgradeImageUrlToMasterHd(String(it.imageUrl).replaceAll("&amp;", "&").trim()) : ""
+    }));
+}
+
+function isComboProduct(product) {
+  if (!product || typeof product !== "object") return false;
+  if (product.dissolvedFromCombo || product.dissolved_from_combo) return false;
+  const items = getComboItemsList(product);
+  if (items.length >= 2 && product.rewardType !== "INCOMING" && product.status !== "INCOMING") {
+    return true;
+  }
+  return product.rewardType === "COMBO" && items.length >= 2;
+}
+
+function stripDecorEmojisForLabel(str = "") {
+  return String(str || "")
+    .replace(/[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}]/gu, "")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+function loadImageFromBlobOrUrl(src) {
+  return new Promise(async (resolve) => {
+    try {
+      let blob = null;
+      if (String(src).startsWith("data:")) {
+        blob = dataUrlToBlob(src);
+      } else {
+        blob = await fetchCleanFbPhotoBlob(src);
+      }
+      if (!blob) return resolve(null);
+      const objUrl = URL.createObjectURL(blob);
+      const img = new Image();
+      img.onload = () => {
+        URL.revokeObjectURL(objUrl);
+        resolve(img);
+      };
+      img.onerror = () => {
+        URL.revokeObjectURL(objUrl);
+        resolve(null);
+      };
+      img.src = objUrl;
+    } catch {
+      resolve(null);
+    }
+  });
+}
+
+function drawRoundedRectPath(ctx, x, y, w, h, r) {
+  const radius = Math.min(r, w / 2, h / 2);
+  ctx.beginPath();
+  if (typeof ctx.roundRect === "function") {
+    ctx.roundRect(x, y, w, h, radius);
+  } else {
+    ctx.moveTo(x + radius, y);
+    ctx.lineTo(x + w - radius, y);
+    ctx.quadraticCurveTo(x + w, y, x + w, y + radius);
+    ctx.lineTo(x + w, y + h - radius);
+    ctx.quadraticCurveTo(x + w, y + h, x + w - radius, y + h);
+    ctx.lineTo(x + radius, y + h);
+    ctx.quadraticCurveTo(x, y + h, x, y + h - radius);
+    ctx.lineTo(x, y + radius);
+    ctx.quadraticCurveTo(x, y, x + radius, y);
+  }
+  ctx.closePath();
+}
+
+/**
+ * Genera una portada collage estética 1080x1080 que muestra juntos los artículos del combo.
+ */
+async function generateComboCollageDataUrl(product, fallbackPool = []) {
+  const items = getComboItemsList(product);
+  if (items.length < 2 || typeof document === "undefined") return null;
+
+  const displayItems = items.slice(0, 4);
+  const loadedImgs = await Promise.all(
+    displayItems.map((it, idx) => {
+      const candidate = it.imageUrl || fallbackPool[idx] || (Array.isArray(product.images) ? product.images[idx] : "") || "";
+      return candidate ? loadImageFromBlobOrUrl(candidate) : Promise.resolve(null);
+    })
+  );
+
+  if (loadedImgs.filter(Boolean).length < 2) {
+    return null;
+  }
+
+  try {
+    const W = 1080;
+    const H = 1080;
+    const canvas = document.createElement("canvas");
+    canvas.width = W;
+    canvas.height = H;
+    const ctx = canvas.getContext("2d");
+    if (!ctx) return null;
+
+    // Fondo estudio oscuro elegante con degradado sutil
+    const bgGrad = ctx.createLinearGradient(0, 0, W, H);
+    bgGrad.addColorStop(0, "#090d16");
+    bgGrad.addColorStop(0.55, "#0f172a");
+    bgGrad.addColorStop(1, "#1e1b4b");
+    ctx.fillStyle = bgGrad;
+    ctx.fillRect(0, 0, W, H);
+
+    // Marco perimetral dorado sutil
+    ctx.strokeStyle = "rgba(245, 158, 11, 0.55)";
+    ctx.lineWidth = 4;
+    drawRoundedRectPath(ctx, 18, 18, W - 36, H - 36, 28);
+    ctx.stroke();
+
+    // Encabezado superior con insignia COMBO N EN 1
+    const pillW = 480;
+    const pillH = 54;
+    const pillX = (W - pillW) / 2;
+    const pillY = 38;
+    const pillGrad = ctx.createLinearGradient(pillX, pillY, pillX + pillW, pillY);
+    pillGrad.addColorStop(0, "#d97706");
+    pillGrad.addColorStop(1, "#f59e0b");
+    ctx.fillStyle = pillGrad;
+    drawRoundedRectPath(ctx, pillX, pillY, pillW, pillH, 27);
+    ctx.fill();
+
+    ctx.fillStyle = "#090d16";
+    ctx.font = "900 26px -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif";
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.fillText(`✦ COMBO ${items.length} EN 1 · PACK ESPECIAL ✦`, W / 2, pillY + pillH / 2 + 1);
+
+    // Subtítulo corto del combo
+    const cleanComboTitle = stripDecorEmojisForLabel(product.title || "Combo Especial");
+    const shortHeader = cleanComboTitle.length > 52 ? cleanComboTitle.slice(0, 49) + "..." : cleanComboTitle;
+    ctx.fillStyle = "#f8fafc";
+    ctx.font = "700 24px -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif";
+    ctx.fillText(shortHeader, W / 2, 118);
+
+    // Calcular celdas para 2, 3 o 4 artículos
+    const padX = 44;
+    const topY = 148;
+    const botPad = 42;
+    const gap = 24;
+    const availW = W - padX * 2;
+    const availH = H - topY - botPad;
+    const cells = [];
+
+    if (displayItems.length === 2) {
+      const cellW = (availW - gap) / 2;
+      cells.push({ x: padX, y: topY, w: cellW, h: availH });
+      cells.push({ x: padX + cellW + gap, y: topY, w: cellW, h: availH });
+    } else if (displayItems.length === 3) {
+      const topH = (availH - gap) * 0.52;
+      const botH = availH - gap - topH;
+      const cellW = (availW - gap) / 2;
+      cells.push({ x: padX, y: topY, w: cellW, h: topH });
+      cells.push({ x: padX + cellW + gap, y: topY, w: cellW, h: topH });
+      cells.push({ x: padX + availW * 0.12, y: topY + topH + gap, w: availW * 0.76, h: botH });
+    } else {
+      const cellW = (availW - gap) / 2;
+      const cellH = (availH - gap) / 2;
+      cells.push({ x: padX, y: topY, w: cellW, h: cellH });
+      cells.push({ x: padX + cellW + gap, y: topY, w: cellW, h: cellH });
+      cells.push({ x: padX, y: topY + cellH + gap, w: cellW, h: cellH });
+      cells.push({ x: padX + cellW + gap, y: topY + cellH + gap, w: cellW, h: cellH });
+    }
+
+    // Dibujar tarjetas blancas de estudio para cada artículo
+    for (let i = 0; i < displayItems.length; i++) {
+      const cell = cells[i];
+      const item = displayItems[i];
+      const img = loadedImgs[i];
+      const footerH = 66;
+
+      ctx.save();
+      ctx.shadowColor = "rgba(0, 0, 0, 0.45)";
+      ctx.shadowBlur = 18;
+      ctx.shadowOffsetY = 6;
+      ctx.fillStyle = "#ffffff";
+      drawRoundedRectPath(ctx, cell.x, cell.y, cell.w, cell.h, 22);
+      ctx.fill();
+      ctx.restore();
+
+      ctx.save();
+      drawRoundedRectPath(ctx, cell.x, cell.y, cell.w, cell.h, 22);
+      ctx.clip();
+
+      if (img) {
+        const imgPad = 18;
+        const boxW = cell.w - imgPad * 2;
+        const boxH = cell.h - footerH - imgPad * 2;
+        const iw = img.naturalWidth || img.width || 1;
+        const ih = img.naturalHeight || img.height || 1;
+        const scale = Math.min(boxW / iw, boxH / ih);
+        const drawW = iw * scale;
+        const drawH = ih * scale;
+        const dx = cell.x + (cell.w - drawW) / 2;
+        const dy = cell.y + imgPad + (boxH - drawH) / 2;
+        ctx.imageSmoothingEnabled = true;
+        ctx.imageSmoothingQuality = "high";
+        ctx.drawImage(img, dx, dy, drawW, drawH);
+      }
+
+      // Banda inferior oscura con nombre limpio del artículo
+      ctx.fillStyle = "#0f172a";
+      ctx.fillRect(cell.x, cell.y + cell.h - footerH, cell.w, footerH);
+      ctx.fillStyle = "#f59e0b";
+      ctx.fillRect(cell.x, cell.y + cell.h - footerH, cell.w, 3);
+
+      const cleanItemName = stripDecorEmojisForLabel(item.title || item.name || `Artículo ${i + 1}`);
+      const maxChars = displayItems.length <= 2 ? 28 : 26;
+      const labelText = cleanItemName.length > maxChars ? cleanItemName.slice(0, maxChars - 3) + "..." : cleanItemName;
+
+      ctx.fillStyle = "#fef08a";
+      ctx.font = "800 20px -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif";
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      ctx.fillText(labelText, cell.x + cell.w / 2, cell.y + cell.h - footerH / 2 + 2);
+      ctx.restore();
+
+      // Borde dorado sutil sobre la tarjeta
+      ctx.strokeStyle = "rgba(217, 119, 6, 0.7)";
+      ctx.lineWidth = 3;
+      drawRoundedRectPath(ctx, cell.x, cell.y, cell.w, cell.h, 22);
+      ctx.stroke();
+    }
+
+    // Insignia '+' central entre tarjetas
+    const drawPlusBadge = (cx, cy) => {
+      ctx.save();
+      ctx.shadowColor = "rgba(0,0,0,0.5)";
+      ctx.shadowBlur = 12;
+      ctx.fillStyle = "#f59e0b";
+      ctx.beginPath();
+      ctx.arc(cx, cy, 32, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+
+      ctx.strokeStyle = "#ffffff";
+      ctx.lineWidth = 4;
+      ctx.beginPath();
+      ctx.arc(cx, cy, 32, 0, Math.PI * 2);
+      ctx.stroke();
+
+      ctx.fillStyle = "#090d16";
+      ctx.font = "900 38px -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif";
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      ctx.fillText("+", cx, cy + 2);
+    };
+
+    if (displayItems.length === 2) {
+      drawPlusBadge(W / 2, topY + (availH - 66) / 2);
+    } else if (displayItems.length === 3) {
+      drawPlusBadge(W / 2, topY + (availH - gap) * 0.24);
+      drawPlusBadge(W / 2, topY + (availH - gap) * 0.52 + gap / 2);
+    } else {
+      drawPlusBadge(W / 2, topY + availH / 2);
+    }
+
+    return canvas.toDataURL("image/jpeg", 0.94);
+  } catch (err) {
+    console.warn("Haibane: Error dibujando collage de combo:", err);
+    return null;
+  }
+}
+
+function cleanBulletLinesFromText(rawText = "", maxBullets = 4) {
+  const lines = String(rawText || "")
+    .split("\n")
+    .map(l => l.trim())
+    .filter(l => {
+      if (!l) return false;
+      const low = l.toLowerCase();
+      if (low.includes("precio") || low.includes("$") || low.includes("c$") || /\bnio\b/i.test(low)) return false;
+      if (low.includes("whatsapp") || low.includes("contacto:") || low.includes("5843") || low.includes("teléfono") || low.includes("pedidos")) return false;
+      if (low.includes("entrega gratis") || low.includes("cargotrans") || low.includes("envíos a todo") || low.includes("entregas personales") || low.includes("puntos céntricos") || low.includes("entregas y envíos")) return false;
+      if (low.includes("30 días de garantía") || low.includes("garantía:") || low.includes("garantía directa") || low.includes("garantía & respaldo") || low.includes("cobertura oficial")) return false;
+      if (low.includes("características principales") || low.includes("lo que incluye y") || low.includes("the wired club")) return false;
+      if (low.includes("especificaciones técnicas") || low.includes("especificaciones:") || low.includes("¿qué incluye") || low.includes("contenido del paquete") || low.includes("paquete incluye")) return false;
+      if (/^(¡?olvídate|¡?dile adiós|¡?despídete|bienvenido|disfruta de|excelente para|este paquete especial)/i.test(low)) return false;
+      if (/manual de usuario|manual de fábrica|manual del usuario/i.test(low)) return false;
+      return true;
+    });
+
+  const cleaned = [];
+  for (const line of lines) {
+    let clean = line
+      .replace(/^[•\-\*]\s*(?:🚀\s*)?/g, "")
+      .replace(/¡(?:[dD]ile adiós|[oO]lvídate|[dD]espídete|adiós)[^!]+!\s*/gi, "")
+      .replace(/\bBlazing Fast\b/gi, "Alta Velocidad")
+      .trim();
+    if (clean.length < 5) continue;
+    clean = clean.replace(/¡([^!]+)!/g, "$1");
+    if (clean.length > 95) {
+      clean = clean.slice(0, 92).replace(/[,;.\s]+$/, "") + "...";
+    }
+    cleaned.push(clean);
+    if (cleaned.length >= maxBullets) break;
+  }
+
+  if (cleaned.length === 0) {
+    return [
+      "• ✅ Producto original verificado y probado físicamente en tienda",
+      "• ⚡ Alto rendimiento y compatibilidad garantizada"
+    ];
+  }
+
+  return cleaned.map(line => {
+    const hasInitialEmoji = /^(\u00a9|\u00ae|[\u2000-\u3300]|\ud83c[\ud000-\udfff]|\ud83d[\ud000-\udfff]|\ud83e[\ud000-\udfff])/.test(line);
+    if (hasInitialEmoji) return `• ${line}`;
+    return `• ${getContextualEmojiForFeature(line)} ${line}`;
+  });
+}
+
+function isValidComboMarketplaceDescription(text, comboItems = []) {
+  if (!text || typeof text !== "string") return false;
+  const low = text.toLowerCase();
+  const hasComparison = low.includes("comparativa") || (low.includes("separado") && low.includes("combo"));
+  const hasIndividualPrices = (text.match(/(?:C\$|\$)\s*\d+/g) || []).length >= (comboItems.length + 1);
+  return hasComparison && hasIndividualPrices;
+}
+
+/**
+ * Formatea la ficha comercial exclusiva para COMBOS en Facebook Marketplace:
+ * - Desglosa por separado cada artículo con sus puntos positivos y precio individual
+ * - Cierra con la comparativa entre el precio individual acumulado y el precio del combo
+ */
+function formatComboMarketplaceCopy(product) {
+  const comboItems = getComboItemsList(product);
+  if (comboItems.length < 2) {
+    return formatAiMarketplaceCopy(product);
+  }
+
+  const NUMBER_EMOJIS = ["1️⃣", "2️⃣", "3️⃣", "4️⃣", "5️⃣", "6️⃣"];
+  const cleanHeaderTitle = formatCatchyMarketplaceTitle(product.title || "", product.category, product.description);
+
+  let sumUsd = 0;
+  let sumNio = 0;
+
+  const itemSections = comboItems.map((it, idx) => {
+    const numEmoji = NUMBER_EMOJIS[idx] || `${idx + 1}.`;
+    const itemTitle = String(it.title || it.name || `Artículo ${idx + 1}`).trim();
+    const rawUsd = Number(
+      it.residualPriceUsd !== undefined && it.residualPriceUsd !== null && it.residualPriceUsd !== "" && Number(it.residualPriceUsd) > 0
+        ? it.residualPriceUsd
+        : (it.priceUsd || 0)
+    );
+    const itemUsd = Number.isFinite(rawUsd) ? Number(rawUsd.toFixed(2)) : 0;
+    const itemNio = (it.residualPriceNio != null && Number(it.residualPriceNio) > 0)
+      ? Math.round(Number(it.residualPriceNio))
+      : Math.round(itemUsd * 37.0);
+
+    sumUsd += itemUsd;
+    sumNio += itemNio;
+
+    const bullets = cleanBulletLinesFromText(it.description || "", 4).join("\n");
+    const priceLine = itemUsd > 0
+      ? `💵 Precio individual por separado: C$ ${itemNio.toLocaleString("en-US")} ($${itemUsd.toFixed(2)} USD)`
+      : `💵 Producto incluido en el paquete`;
+
+    return `${numEmoji} ${itemTitle}\n${bullets}\n${priceLine}`;
+  });
+
+  sumUsd = Number(sumUsd.toFixed(2));
+  const rawComboNio = Number(product.priceNio || Math.round((Number(product.priceUsd) || 0) * 37.0));
+  const comboNio = rawComboNio > 0 ? Math.round(rawComboNio) : 0;
+  const rawComboUsd = Number(product.priceUsd || (comboNio > 0 ? comboNio / 37.0 : 0));
+  const comboUsd = Number(rawComboUsd.toFixed(2));
+
+  const savingsNio = Math.max(0, sumNio - comboNio);
+  const savingsUsd = Math.max(0, Number((sumUsd - comboUsd).toFixed(2)));
+  const savingsPct = sumNio > 0 ? Math.round((savingsNio / sumNio) * 100) : 0;
+
+  const comparisonLines = [
+    `• Precio individual acumulado: C$ ${sumNio.toLocaleString("en-US")} ($${sumUsd.toFixed(2)} USD)`,
+    `• Precio especial en COMBO: C$ ${comboNio.toLocaleString("en-US")} ($${comboUsd.toFixed(2)} USD)`
+  ];
+  if (savingsNio > 0) {
+    comparisonLines.push(`• 🔥 ¡Ahorras C$ ${savingsNio.toLocaleString("en-US")} ($${savingsUsd.toFixed(2)} USD · ${savingsPct}% OFF) llevando el combo completo!`);
+  }
+
+  return `${cleanHeaderTitle}
+
+✨ PACK COMBO ${comboItems.length} EN 1 — DESGLOSE DE ARTÍCULOS INCLUIDOS:
+
+${itemSections.join("\n\n")}
+
+💰 COMPARATIVA DE PRECIO:
+${comparisonLines.join("\n")}
+
+🛡️ GARANTÍA & RESPALDO:
+• Cobertura y garantía oficial MeltyDeays con revisión técnica presencial en tienda física.
+
+🎁 THE WIRED CLUB (OFERTAS EXCLUSIVAS EN NUESTRA WEB):
+• Visita https://meltydeays-wired-club.vercel.app · Bono de Bienvenida: $5 USD en puntos (250 WP) al registrarte desde tu celular.
+• Escanea el código QR en la última fotografía de esta publicación para ingresar directo a la tienda web.
+
+📲 PEDIDOS Y ATENCIÓN DIRECTA:
+• WhatsApp / Teléfono: 5843-8412
+• 📍 Entregas personales en Juigalpa y envíos seguros a toda Nicaragua por CargoTrans o buses`;
+}
+
 /**
  * Formatea la ficha comercial para Facebook Marketplace con iconos contextuales, link web, garantía y WhatsApp
  */
 function formatAiMarketplaceCopy(product) {
+  if (isComboProduct(product)) {
+    return formatComboMarketplaceCopy(product);
+  }
   const raw = product.description || product.rawDescription || "";
   const lines = raw
     .split("\n")
@@ -4642,7 +5541,7 @@ function formatAiMarketplaceCopy(product) {
       if (!l) return false;
       const low = l.toLowerCase();
       // Filtrar precios
-      if (low.includes("precio") || low.includes("$") || low.includes("c$") || low.includes("nio")) return false;
+      if (low.includes("precio") || low.includes("$") || low.includes("c$") || /\bnio\b/i.test(low)) return false;
       // Filtrar WhatsApp / Contacto (se añade en la sección dedicada al final)
       if (low.includes("whatsapp") || low.includes("contacto:") || low.includes("5843") || low.includes("teléfono") || low.includes("pedidos")) return false;
       // Filtrar Envíos / Entregas (se añade en la sección dedicada al final)
@@ -4755,6 +5654,7 @@ function watchForPublishCompletion(productId, collection, oldListingId = "", pro
           productId: productId,
           fbListingId: newListingId,
           fbUrl: href,
+          updateRelistDate: true,
           collection: collection || activeSyncCollection || "rewards_catalog"
         }, 8000);
         firestoreUpdated = Boolean(linkRes && linkRes.success);
@@ -5369,7 +6269,11 @@ async function runAutoRelistCycle(maxDays = 7) {
 
     const expiredListings = products.filter(p => {
       if (!p.facebookListingId || p.status !== "ACTIVE") return false;
-      const pubDate = new Date(p.lastRelistedAt || p.createdAt || 0).getTime();
+      const stockNum = typeof p.stock === "object" ? Number(p.stock?.integerValue ?? 0) : Number(p.stock ?? 1);
+      if (Number.isFinite(stockNum) && stockNum <= 0) return false;
+      const rawDate = (p.syncSource !== "twin_matcher" && p.lastRelistedAt) ? p.lastRelistedAt : (p.createdAt || p.lastRelistedAt || 0);
+      const pubDate = new Date(rawDate).getTime();
+      if (!Number.isFinite(pubDate) || pubDate <= 0) return false;
       return (now - pubDate) >= thresholdMs;
     });
 
@@ -5378,17 +6282,36 @@ async function runAutoRelistCycle(maxDays = 7) {
       return;
     }
 
-    const target = expiredListings[0];
-    if (info) info.textContent = `🔄 Re-publicando: "${target.title}" (> ${maxDays}d sin ventas)...`;
-
-    // 1. Desvincular/Eliminar publicación antigua en Marketplace
-    safeSendMessage({
-      action: "RELIST_EXPIRED_PRODUCT",
-      productId: target.id,
-      oldListingId: target.facebookListingId
-    }, (res) => {
-      console.log(`✓ Iniciando re-publicación limpia para ${target.title}`);
-    });
+    if (expiredListings.length === 1) {
+      const target = expiredListings[0];
+      if (info) info.textContent = `🔄 Re-publicando: "${target.title}" (> ${maxDays}d sin ventas)...`;
+      safeSendMessage({
+        action: "RELIST_EXPIRED_PRODUCT",
+        productId: target.id,
+        oldListingId: target.facebookListingId,
+        title: target.title || "",
+        thumb: target.imageUrl || (Array.isArray(target.images) && target.images[0]) || ""
+      }, () => {
+        console.log(`✓ Iniciando re-publicación limpia para ${target.title}`);
+      });
+    } else {
+      const queue = expiredListings.map(p => ({
+        productId: p.id,
+        oldListingId: String(p.facebookListingId),
+        title: p.title || "",
+        thumb: p.imageUrl || (Array.isArray(p.images) && p.images[0]) || "",
+        preferRealPhotos: false,
+        overridePrice: String(p.priceNio || Math.round((p.priceUsd || 0) * 37) || ""),
+        deleteFirst: true
+      }));
+      if (info) info.textContent = `🔄 Re-publicando ${queue.length} publicaciones (> ${maxDays}d)...`;
+      safeSendMessage({
+        action: "START_BATCH_RELIST",
+        queue
+      }, () => {
+        console.log(`✓ Lote de auto-relist iniciado para ${queue.length} publicaciones.`);
+      });
+    }
   });
 }
 
@@ -5838,15 +6761,21 @@ chrome?.runtime?.onMessage?.addListener((msg, sender, sendResponse) => {
       try {
         const isSellingPage = window.location.href.includes("/marketplace/you/selling");
 
-        const processListings = (prods) => {
-          const listings = getScannableListings(true, false);
+        const processListings = async (prods) => {
+          const listings = await collectScannableListingsWithScroll(true, false, 8);
           console.log(`✦ Haibane Scan: ${listings.length} publicaciones disponibles detectadas en pantalla.`);
           const items = listings.map(l => {
-            const twin = prods.find(p => 
-              (p.facebookListingId && l.fbListingId && String(p.facebookListingId) === String(l.fbListingId)) ||
-              computeTitleSimilarity(p.title, l.fbTitle) >= 0.60 ||
-              (p.title && l.fbTitle && (l.fbTitle.toLowerCase().includes(p.title.toLowerCase().slice(0, 15)) || p.title.toLowerCase().includes(l.fbTitle.toLowerCase().slice(0, 15))))
-            );
+            let twin = (l.fbListingId && prods.find(p => p.facebookListingId && String(p.facebookListingId) === String(l.fbListingId))) || null;
+            if (!twin) {
+              let bestScore = 0;
+              for (const p of prods) {
+                const score = computeProductMatchScore(p.title, l.fbTitle);
+                if (score >= 0.70 && score > bestScore) {
+                  bestScore = score;
+                  twin = p;
+                }
+              }
+            }
 
             const twinStock = twin && twin.stock !== undefined && twin.stock !== null
               ? (typeof twin.stock === "object" ? Number(twin.stock?.integerValue ?? 0) : Number(twin.stock))
@@ -5859,6 +6788,22 @@ chrome?.runtime?.onMessage?.addListener((msg, sender, sendResponse) => {
             // Prioridad a la imagen del catálogo web oficial
             const thumb = webImg || fbImg;
             const canonicalFbId = l.fbListingId || (twin?.facebookListingId ? String(twin.facebookListingId) : null);
+
+            let resolvedDaysElapsed = (l.daysElapsed !== undefined && l.daysElapsed !== null) ? l.daysElapsed : null;
+            let resolvedDateLabel = l.publishedDateLabel || null;
+            if (resolvedDaysElapsed === null && twin?.lastRelistedAt && twin.syncSource !== "twin_matcher") {
+              const relistMs = new Date(twin.lastRelistedAt).getTime();
+              if (Number.isFinite(relistMs) && relistMs > 0) {
+                const nowD = new Date();
+                const pubD = new Date(relistMs);
+                const todayUtc = Date.UTC(nowD.getFullYear(), nowD.getMonth(), nowD.getDate());
+                const pubUtc = Date.UTC(pubD.getFullYear(), pubD.getMonth(), pubD.getDate());
+                resolvedDaysElapsed = Math.max(0, Math.floor((todayUtc - pubUtc) / 86400000));
+                if (!resolvedDateLabel) {
+                  resolvedDateLabel = `${String(pubD.getDate()).padStart(2, "0")}/${String(pubD.getMonth() + 1).padStart(2, "0")}`;
+                }
+              }
+            }
 
             return {
               fbListingId: canonicalFbId,
@@ -5873,9 +6818,10 @@ chrome?.runtime?.onMessage?.addListener((msg, sender, sendResponse) => {
               twinPriceNio: twin ? (twin.priceNio || Math.round((twin.priceUsd || 0) * 37)) : null,
               twinStatus: twin ? (twin.status || null) : null,
               twinStock: twinStock,
+              twinIsCombo: Boolean(twin && isComboProduct(twin)),
               isTwinLinked: Boolean(twin),
-              publishedDateLabel: l.publishedDateLabel || null,
-              daysElapsed: l.daysElapsed !== undefined ? l.daysElapsed : null,
+              publishedDateLabel: resolvedDateLabel,
+              daysElapsed: resolvedDaysElapsed,
               listingStatus: l.listingStatus || "Disponible",
               clicksCount: l.clicksCount !== undefined ? l.clicksCount : 0,
               isDuplicateRejected: Boolean(l.isDuplicateRejected)
@@ -5891,11 +6837,11 @@ chrome?.runtime?.onMessage?.addListener((msg, sender, sendResponse) => {
         };
 
         if (Array.isArray(cachedWebProducts) && cachedWebProducts.length > 0) {
-          processListings(cachedWebProducts);
+          await processListings(cachedWebProducts);
         } else {
-          loadCatalogProducts((products) => {
+          loadCatalogProducts(async (products) => {
             const prods = (Array.isArray(products) && products.length > 0) ? products : cachedWebProducts;
-            processListings(prods);
+            await processListings(prods);
           });
         }
       } catch (err) {
@@ -6377,6 +7323,24 @@ globalThis.__haibaneHelpers = {
   isDeleteSurveyDialog,
   findPreferNotToAnswerOption,
   findSurveyNextButton,
-  completeDeleteSurveyDialog
+  completeDeleteSurveyDialog,
+  normalizeTagKey,
+  normalizeSeoTag,
+  sanitizeSeoTags,
+  generateProductSeoTags,
+  generateContextualFallbackTags,
+  findProductTagsInput,
+  findProductTagsContainer,
+  getConfirmedProductTagChips,
+  injectProductTags,
+  isComboProduct,
+  getComboItemsList,
+  generateComboCollageDataUrl,
+  formatComboMarketplaceCopy,
+  formatAiMarketplaceCopy,
+  isValidComboMarketplaceDescription,
+  collectScannableListingsWithScroll,
+  computeProductMatchScore,
+  fetchCleanFbPhotoBlob
 };
 

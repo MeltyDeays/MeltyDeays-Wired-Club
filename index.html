@@ -519,6 +519,7 @@
           <div class="confirm-product-card" style="display: flex; gap: 1rem; align-items: center; background: #ffffff; border: 1.5px solid var(--dark); border-radius: 6px; padding: 0.85rem; box-shadow: 2px 2px 0px #cbd5e1;">
             <div id="confirm-reward-img-wrap" style="width: 70px; height: 70px; border-radius: 6px; border: 1.5px solid var(--gray-300); overflow: hidden; background: #0f172a; display: flex; align-items: center; justify-content: center; flex-shrink: 0;">
               <img id="confirm-reward-img" src="" alt="Reward" style="width: 100%; height: 100%; object-fit: cover; display: none;">
+              <div id="confirm-reward-combo-split" class="confirm-reward-combo-split" style="display: none;"></div>
               <span id="confirm-reward-fallback" style="font-size: 1.9rem;">🎁</span>
             </div>
             <div style="flex: 1; min-width: 0;">
@@ -614,13 +615,23 @@
               </div>
 
               <div id="confirm-delivery-selector" class="confirm-delivery-selector" role="radiogroup" aria-label="Modalidad de entrega">
-                <label class="delivery-opt-pill active" id="delivery-opt-pickup-label">
-                  <input type="radio" name="confirm-delivery-method" id="confirm-delivery-pickup" value="PICKUP" checked onchange="onDeliveryMethodChange(this.value)" aria-label="Retiro en mostrador sin costo">
-                  <span>🏪 Mostrador (C$ 0)</span>
+                <div class="delivery-selector-header">
+                  <span>📦 MODALIDAD DE ENTREGA</span>
+                  <span class="delivery-selector-hint">Elige envío o retiro</span>
+                </div>
+                <label class="delivery-opt-pill" id="delivery-opt-pickup-label">
+                  <div class="delivery-opt-top">
+                    <input type="radio" name="confirm-delivery-method" id="confirm-delivery-pickup" value="PICKUP" onchange="onDeliveryMethodChange(this.value)" aria-label="Retiro en mostrador sin costo">
+                    <span>🏪 Mostrador</span>
+                  </div>
+                  <span class="delivery-opt-price-badge is-free">GRATIS · C$ 0</span>
                 </label>
-                <label class="delivery-opt-pill" id="delivery-opt-delivery-label">
-                  <input type="radio" name="confirm-delivery-method" id="confirm-delivery-juigalpa" value="DELIVERY" onchange="onDeliveryMethodChange(this.value)" aria-label="Envío local en Juigalpa">
-                  <span id="confirm-delivery-juigalpa-text">🛵 Envío Juigalpa</span>
+                <label class="delivery-opt-pill active" id="delivery-opt-delivery-label">
+                  <div class="delivery-opt-top">
+                    <input type="radio" name="confirm-delivery-method" id="confirm-delivery-juigalpa" value="DELIVERY" checked onchange="onDeliveryMethodChange(this.value)" aria-label="Envío local en Juigalpa">
+                    <span id="confirm-delivery-juigalpa-text">🛵 Envío Juigalpa</span>
+                  </div>
+                  <span id="confirm-delivery-juigalpa-badge" class="delivery-opt-price-badge is-fee">+C$ 30</span>
                 </label>
               </div>
 

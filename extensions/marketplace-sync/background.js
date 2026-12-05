@@ -368,10 +368,10 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
   }
 
   if (request.action === "LINK_PRODUCT_TO_FB") {
-    const { productId, fbListingId, fbUrl, collection } = request;
+    const { productId, fbListingId, fbUrl, collection, updateRelistDate } = request;
     chrome.storage?.local?.get(["targetCollection", "pendingTwinLinks"], (stored) => {
       const col = collection || stored?.targetCollection || "rewards_catalog";
-      linkProductToFacebook(productId, fbListingId, fbUrl, col)
+      linkProductToFacebook(productId, fbListingId, fbUrl, col, { updateRelistDate: Boolean(updateRelistDate) })
         .then(result => {
           const prevQueue = Array.isArray(stored?.pendingTwinLinks) ? stored.pendingTwinLinks : [];
           const nextQueue = prevQueue.filter(item => item && String(item.productId) !== String(productId));
@@ -390,13 +390,13 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
   }
 
   if (request.action === "SYNC_PRICE_TO_FIRESTORE") {
-    const { productId, newPrice, newPriceUsd, newPriceNio, fbListingId, maxDiscountPct, collection } = request;
+    const { productId, newPrice, newPriceUsd, newPriceNio, fbListingId, maxDiscountPct, collection, rewardType } = request;
     const finalUsd = newPriceUsd !== undefined ? newPriceUsd : newPrice;
     const finalNio = newPriceNio !== undefined ? newPriceNio : Math.round(Number(finalUsd) * 37.0);
     const finalPct = maxDiscountPct !== undefined ? maxDiscountPct : 10;
     chrome.storage?.local?.get(["targetCollection"], (stored) => {
       const col = collection || stored?.targetCollection || "rewards_catalog";
-      updateProductPriceFromFacebook(productId, finalUsd, finalNio, fbListingId, finalPct, col)
+      updateProductPriceFromFacebook(productId, finalUsd, finalNio, fbListingId, finalPct, col, rewardType || null)
         .then(result => {
           chrome.tabs.query({ url: "*://*.facebook.com/*" }).then(tabs => {
             for (const t of tabs) {
@@ -450,12 +450,17 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
 
   if (request.action === "FETCH_IMAGE_BLOB") {
     const upgradedUrl = upgradeImageUrlToMasterHd(request.url);
-    fetch(upgradedUrl)
-      .catch(() => fetch(request.url))
-      .then(res => {
-        if (!res.ok) throw new Error(`HTTP ${res.status}`);
-        return res.blob();
-      })
+    const fetchValidImageBlob = async (targetUrl) => {
+      const res = await fetch(targetUrl);
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const blob = await res.blob();
+      if (!blob || (blob.type && !blob.type.includes("image") && blob.type !== "application/octet-stream")) {
+        throw new Error(`Invalid image MIME: ${blob?.type || "unknown"}`);
+      }
+      return blob;
+    };
+    fetchValidImageBlob(upgradedUrl)
+      .catch(() => (upgradedUrl !== request.url ? fetchValidImageBlob(request.url) : Promise.reject(new Error("Image fetch failed"))))
       .then(async blob => {
         const buffer = await blob.arrayBuffer();
         const bytes = new Uint8Array(buffer);
@@ -656,40 +661,288 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
     return true;
   }
 
+const DEFAULT_AI_COPY_ENDPOINT = "https://meltydeays-wired-club.vercel.app/api/groq-copy";
+
+function resolveAiCopyEndpoint(storedEndpoint, requestEndpoint) {
+  const candidates = [requestEndpoint, storedEndpoint];
+  for (const raw of candidates) {
+    if (typeof raw !== "string") continue;
+    const trimmed = raw.trim();
+    if (!trimmed) continue;
+    if (/^https:\/\/[^\s]+$/i.test(trimmed) || /^http:\/\/(?:localhost|127\.0\.0\.1)(?::\d+)?(?:\/[^\s]*)?$/i.test(trimmed)) {
+      return trimmed;
+    }
+  }
+  return DEFAULT_AI_COPY_ENDPOINT;
+}
+
+function normalizeTagKey(tag) {
+  return String(tag || "")
+    .toLowerCase()
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .replace(/[^a-z0-9\s]/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+function normalizeSeoTag(tag) {
+  return String(tag || "")
+    .toLowerCase()
+    .replace(/[#,\n\r\t]+/g, " ")
+    .replace(/[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}]/gu, " ")
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, 30);
+}
+
+function sanitizeSeoTags(rawTags, product = {}, maxTags = 20) {
+  const prodNorm = normalizeTagKey(`${product.title || ""} ${product.description || ""} ${product.category || ""} ${product.brand || ""}`);
+  const out = [];
+  const seen = new Set();
+  for (const raw of Array.isArray(rawTags) ? rawTags : []) {
+    const clean = normalizeSeoTag(raw);
+    if (clean.length < 2) continue;
+    if (clean.split(/\s+/).length > 4) continue;
+    const key = normalizeTagKey(clean);
+    if (!key || key.length < 2 || seen.has(key)) continue;
+    if (/\b(mando|gamepad|joystick|auricular|audifono|headset)\b/.test(key) && !prodNorm.includes(key.split(" ")[0])) {
+      continue;
+    }
+    seen.add(key);
+    out.push(clean);
+    if (out.length >= maxTags) break;
+  }
+  return out;
+}
+
+function buildLocalProductTags(product = {}) {
+  const prodTitle = String(product.title || "");
+  const prodDesc = String(product.description || "");
+  const prodCategory = String(product.category || "");
+  const prodBrand = String(product.brand || "");
+  const titleLower = prodTitle.toLowerCase();
+  const fullLower = `${titleLower} ${prodDesc.toLowerCase()} ${prodCategory.toLowerCase()}`;
+  const candidates = [];
+
+  if (/combo|pack|paquete|kit\s*gamer/i.test(titleLower)) {
+    candidates.push("combo gamer", "kit gamer", "paquete oferta", "perifericos pc", "setup gamer", "accesorios pc");
+  }
+  if (/base|cooler|refrigerac|cooling|enfriad|disipad|soporte.*laptop/i.test(titleLower)) {
+    candidates.push("base refrigeradora", "cooler laptop", "soporte laptop", "refrigeracion laptop", "base gamer", "cooler pad", "enfriador laptop", "accesorios laptop", "soporte ajustable", "ventilador laptop", "cooler rgb", "disipador laptop");
+  }
+  if (/\bhub\b|adaptador|dock|multipuer/i.test(titleLower)) {
+    candidates.push("hub usb", "adaptador usb", "hub multipuerto", "hub usb 3 0", "divisor usb", "puertos usb", "adaptador laptop", "accesorios pc");
+  }
+  if (/jet\s*fan|soplador|turbina|aspiradora|aire\s*comprimido|duster/i.test(titleLower)) {
+    candidates.push("soplador de aire", "jet fan", "mini soplador", "limpiador pc", "aspiradora portatil", "aire comprimido", "limpieza electronica", "accesorios pc");
+  }
+  if (/\b(mando|gamepad|joystick)\b/i.test(titleLower) || /\bcontrol\s+(gamer|inalambrico|para|bluetooth|hall|type-c|gamesir|xbox|ps4|ps5|switch)\b/i.test(titleLower)) {
+    candidates.push("mando gamer", "control gamer", "control inalambrico", "gamepad pc", "joystick", "control android");
+  }
+  if (/auricular|aud[ií]fono|headset|earphone|headphone|earbud|airpod/i.test(titleLower)) {
+    candidates.push("audifonos gamer", "auriculares", "audifonos inalambricos", "headset gamer", "audio hifi", "accesorios audio");
+  }
+  if (/mousepad|mouse\s*pad|alfombrilla/i.test(titleLower)) {
+    candidates.push("mousepad gamer", "alfombrilla mouse", "tapete gamer", "perifericos pc", "accesorios setup");
+  }
+  if (/teclado|keyboard/i.test(titleLower)) {
+    candidates.push("teclado gamer", "teclado mecanico", "teclado rgb", "perifericos pc", "accesorios pc");
+  }
+  if (/\b(mouse|rat[oó]n)\b/i.test(titleLower)) {
+    candidates.push("mouse gamer", "mouse optico", "mouse rgb", "perifericos pc", "accesorios pc");
+  }
+  if (/power\s*bank|powerbank|cargador|cable|usb-c|bater[ií]a/i.test(titleLower)) {
+    candidates.push("power bank", "cargador rapido", "cable usb c", "carga rapida", "accesorios celular");
+  }
+  if (/repetidor|extensor|router|wi-?fi/i.test(titleLower)) {
+    candidates.push("repetidor wifi", "router wifi", "extensor wifi", "redes internet", "accesorios red");
+  }
+  if (/parlante|bocina|speaker|altavoz/i.test(titleLower)) {
+    candidates.push("parlante bluetooth", "bocina portatil", "altavoz", "audio portatil");
+  }
+  if (/smartwatch|reloj/i.test(titleLower)) {
+    candidates.push("smartwatch", "reloj inteligente", "reloj deportivo", "accesorios celular");
+  }
+  if (/laptop|notebook|computadora|pc\s*gamer|monitor/i.test(titleLower)) {
+    candidates.push("laptop", "computadora", "pc gamer", "computacion");
+  }
+
+  if (prodBrand.trim()) {
+    candidates.push(prodBrand.trim().toLowerCase());
+  }
+
+  const stop = new Set(["con", "para", "por", "las", "los", "una", "uno", "este", "nuevo", "nueva", "caja", "del", "que", "original", "garantia"]);
+  const words = normalizeTagKey(prodTitle)
+    .split(/\s+/)
+    .filter(w => (w.length >= 3 || /\d/.test(w)) && !stop.has(w));
+
+  for (let i = 0; i < words.length - 1; i++) {
+    candidates.push(`${words[i]} ${words[i + 1]}`);
+  }
+  candidates.push(...words);
+
+  if (/gamer|gaming|rgb|fps|consola|switch|xbox|playstation/i.test(fullLower)) {
+    candidates.push("gamer", "gaming");
+  }
+  candidates.push("tecnologia", "nuevo en caja", "juigalpa", "managua", "nicaragua");
+
+  const descWords = normalizeTagKey(prodDesc)
+    .split(/\s+/)
+    .filter(w => w.length >= 4 && !stop.has(w));
+  candidates.push(...descWords);
+
+  return sanitizeSeoTags(candidates, product, 20);
+}
+
+function buildComboMarketplaceDescription({ title = "", comboItems = [], priceUsd = 0, priceNio = 0 }) {
+  const NUMBER_EMOJIS = ["1️⃣", "2️⃣", "3️⃣", "4️⃣", "5️⃣", "6️⃣"];
+  const pickEmoji = (txt) => {
+    const t = String(txt || "").toLowerCase();
+    if (/viento|soplador|turbo|aire|fan|ventilad/.test(t)) return "🌪️";
+    if (/watt|potencia|carga|pd|qc|dpi|hz|velocidad/.test(t)) return "⚡";
+    if (/bater|mah|autonom/.test(t)) return "🔋";
+    if (/usb|cable|type-c|inal[aá]mbric|bluetooth|wifi|plug/.test(t)) return "🔌";
+    if (/rgb|led|luz|iluminaci[oó]n/.test(t)) return "🌈";
+    if (/ergon[oó]m|agarre|diseño|compacto|port[aá]til|trenzad/.test(t)) return "🖐️";
+    if (/laptop|pc|consola|celular|iphone|samsung|windows|android|compatible/.test(t)) return "💻";
+    if (/protecci[oó]n|garant|seguridad|resistente|ign[ií]fuga/.test(t)) return "🛡️";
+    return "⚡";
+  };
+
+  let sumUsd = 0;
+  let sumNio = 0;
+
+  const sections = comboItems.map((it, idx) => {
+    const numEmoji = NUMBER_EMOJIS[idx] || `${idx + 1}.`;
+    const itemTitle = String(it?.title || it?.name || `Artículo ${idx + 1}`).trim();
+    const rawUsd = Number(
+      it?.residualPriceUsd !== undefined && it?.residualPriceUsd !== null && it?.residualPriceUsd !== "" && Number(it.residualPriceUsd) > 0
+        ? it.residualPriceUsd
+        : (it?.priceUsd || 0)
+    );
+    const itemUsd = Number.isFinite(rawUsd) ? Number(rawUsd.toFixed(2)) : 0;
+    const itemNio = (it?.residualPriceNio != null && Number(it.residualPriceNio) > 0)
+      ? Math.round(Number(it.residualPriceNio))
+      : Math.round(itemUsd * 37.0);
+    sumUsd += itemUsd;
+    sumNio += itemNio;
+
+    const bullets = String(it?.description || "")
+      .split("\n")
+      .map(l => l.trim().replace(/^[•\-\*]\s*/, ""))
+      .filter(l => l.length >= 5 && !/\b(whatsapp|5843|cargotrans|precio)\b/i.test(l) && !/[$]|c\$/i.test(l))
+      .slice(0, 4)
+      .map(line => {
+        const hasInitialEmoji = /^(\u00a9|\u00ae|[\u2000-\u3300]|\ud83c[\ud000-\udfff]|\ud83d[\ud000-\udfff]|\ud83e[\ud000-\udfff])/.test(line);
+        const clean = line.length > 95 ? line.slice(0, 92).replace(/[,;.\s]+$/, "") + "..." : line;
+        return hasInitialEmoji ? `• ${clean}` : `• ${pickEmoji(clean)} ${clean}`;
+      });
+
+    const finalBullets = bullets.length > 0
+      ? bullets.join("\n")
+      : "• ✅ Artículo original verificado en tienda\n• ⚡ Alto desempeño y compatibilidad garantizada";
+    const priceLine = itemUsd > 0
+      ? `💵 Precio individual por separado: C$ ${itemNio.toLocaleString("en-US")} ($${itemUsd.toFixed(2)} USD)`
+      : `💵 Incluido en el paquete`;
+
+    return `${numEmoji} ${itemTitle}\n${finalBullets}\n${priceLine}`;
+  });
+
+  sumUsd = Number(sumUsd.toFixed(2));
+  const comboNio = Number(priceNio) > 0 ? Math.round(Number(priceNio)) : Math.round((Number(priceUsd) || 0) * 37.0);
+  const comboUsd = Number((Number(priceUsd) > 0 ? Number(priceUsd) : (comboNio / 37.0)).toFixed(2));
+  const savingsNio = Math.max(0, sumNio - comboNio);
+  const savingsUsd = Math.max(0, Number((sumUsd - comboUsd).toFixed(2)));
+  const savingsPct = sumNio > 0 ? Math.round((savingsNio / sumNio) * 100) : 0;
+
+  const compLines = [
+    `• Precio individual acumulado: C$ ${sumNio.toLocaleString("en-US")} ($${sumUsd.toFixed(2)} USD)`,
+    `• Precio especial en COMBO: C$ ${comboNio.toLocaleString("en-US")} ($${comboUsd.toFixed(2)} USD)`
+  ];
+  if (savingsNio > 0) {
+    compLines.push(`• 🔥 ¡Ahorras C$ ${savingsNio.toLocaleString("en-US")} ($${savingsUsd.toFixed(2)} USD · ${savingsPct}% OFF) llevando el combo completo!`);
+  }
+
+  return `✨ ${String(title || "Combo Especial").trim()}
+
+✨ PACK COMBO ${comboItems.length} EN 1 — DESGLOSE DE ARTÍCULOS INCLUIDOS:
+
+${sections.join("\n\n")}
+
+💰 COMPARATIVA DE PRECIO:
+${compLines.join("\n")}
+
+🛡️ GARANTÍA & RESPALDO:
+• Cobertura y garantía oficial MeltyDeays con revisión técnica presencial en tienda física.
+
+🎁 THE WIRED CLUB (OFERTAS EXCLUSIVAS EN NUESTRA WEB):
+• Visita https://meltydeays-wired-club.vercel.app · Bono de Bienvenida: $5 USD en puntos (250 WP) al registrarte desde tu celular.
+• Escanea el código QR en la última fotografía de esta publicación para ingresar directo a la tienda web.
+
+📲 PEDIDOS Y ATENCIÓN DIRECTA:
+• WhatsApp / Teléfono: 5843-8412
+• 📍 Entregas personales en Juigalpa y envíos seguros a toda Nicaragua por CargoTrans o buses`;
+}
+
   if (request.action === "GENERATE_AI_DESCRIPTION" || request.action === "GENERATE_AI_TAGS") {
     (async () => {
-      const { title = "", description = "" } = request;
-      // 1. Intentar primero a través de la API oficial backend sin exponer claves
+      const { title = "", description = "", category = "", brand = "", endpoint = "", isCombo = false, comboItems = [], priceUsd = 0, priceNio = 0 } = request;
+      const comboExtraText = Array.isArray(comboItems) && comboItems.length > 0
+        ? comboItems.map(it => `${it?.title || it?.name || ""} ${it?.description || ""}`).join(" ")
+        : "";
+      const productMeta = { title: `${title} ${comboExtraText}`.trim(), description: `${description} ${comboExtraText}`.trim(), category, brand };
+      const isComboListing = Boolean(isCombo && Array.isArray(comboItems) && comboItems.length >= 2);
+      const comboStructuredDesc = isComboListing
+        ? buildComboMarketplaceDescription({ title, comboItems, priceUsd, priceNio })
+        : "";
+      const stored = (await chrome.storage?.local?.get?.(["groqApiKey", "groqApiKeys", "aiCopyEndpoint"]).catch(() => ({}))) || {};
+      const resolvedEndpoint = resolveAiCopyEndpoint(stored.aiCopyEndpoint, endpoint);
+      const GROQ_KEYS = [
+        ...(Array.isArray(stored.groqApiKeys) ? stored.groqApiKeys : []),
+        ...(stored.groqApiKey ? String(stored.groqApiKey).split(/[\s,]+/) : [])
+      ].map(k => String(k || "").trim()).filter(Boolean);
+
+      let backendResult = null;
+      // 1. Intentar primero a través del endpoint configurado (o endpoint oficial por defecto) sin exponer claves
       try {
-        const backendRes = await fetch("https://meltydeays-wired-club.vercel.app/api/groq-copy", {
+        const backendRes = await fetch(resolvedEndpoint, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ action: "marketplace-listing", title, description })
+          body: JSON.stringify({ action: "marketplace-listing", title, description, category, brand, isCombo: isComboListing, comboItems, priceUsd, priceNio })
         });
         if (backendRes.ok) {
           const bData = await backendRes.json();
           if (bData && (bData.marketDescription || bData.seoTags)) {
-            sendResponse({
-              success: true,
-              description: bData.marketDescription || "",
+            const backendTags = sanitizeSeoTags(bData.seoTags, productMeta, 20);
+            backendResult = {
+              description: isComboListing ? comboStructuredDesc : (bData.marketDescription || ""),
               title: bData.marketTitle || "",
-              tags: Array.isArray(bData.seoTags) ? bData.seoTags : [],
+              tags: backendTags,
               category: bData.categorySuggestion || ""
-            });
-            return;
+            };
+            const hasEnoughTags = backendTags.length >= 5;
+            const isBackendFallback = bData.tagSource === "fallback";
+            const preferUserGroqKeys = GROQ_KEYS.length > 0 && isBackendFallback;
+            if (!preferUserGroqKeys &&
+                ((request.action === "GENERATE_AI_TAGS" && hasEnoughTags) ||
+                (request.action === "GENERATE_AI_DESCRIPTION" && backendResult.description && (hasEnoughTags || GROQ_KEYS.length === 0)))) {
+              sendResponse({
+                success: true,
+                description: backendResult.description,
+                title: backendResult.title,
+                tags: backendTags.length > 0 ? backendTags : buildLocalProductTags(productMeta),
+                category: backendResult.category
+              });
+              return;
+            }
           }
         }
       } catch (err) {
         console.warn("Fallo llamando endpoint seguro de copy, intentando con llaves configuradas:", err);
       }
 
-      // 2. Fallback local / autónomo con Groq Cloud usando claves configuradas en chrome.storage.local
-      const stored = await chrome.storage.local.get(["groqApiKey", "groqApiKeys"]);
-      const GROQ_KEYS = [
-        ...(Array.isArray(stored.groqApiKeys) ? stored.groqApiKeys : []),
-        ...(stored.groqApiKey ? [stored.groqApiKey] : [])
-      ].filter(Boolean);
-
+      // 2. Fallback autónomo con Groq Cloud usando únicamente claves configuradas por el usuario en chrome.storage.local
       const systemPrompt = `Eres un redactor comercial técnico y conciso para Facebook Marketplace en Nicaragua (MeltyDeays · The Wired Club).
 Tu objetivo es redactar publicaciones DIRECTAS, PROFESIONALES y COMPACTAS (MOBILE-FIRST), optimizadas para lectura ágil en teléfonos móviles sin saturar la pantalla.
 
@@ -733,6 +986,8 @@ REGLAS ESTRICTAS DE REDACCIÓN DIRECTA (ZERO-FLUFF & SIN RELLENO):
 
 Responde ÚNICAMENTE un objeto JSON válido con las claves: "marketTitle", "marketDescription", "categorySuggestion", "seoTags".`;
 
+      const userPrompt = `Producto: ${title}${category ? `\nCategoría: ${category}` : ""}${brand ? `\nMarca: ${brand}` : ""}\nDetalles técnicos: ${description}`;
+
       for (const apiKey of GROQ_KEYS) {
         for (const model of ["qwen/qwen3.8-27b", "openai/gpt-oss-120b"]) {
           try {
@@ -749,7 +1004,7 @@ Responde ÚNICAMENTE un objeto JSON válido con las claves: "marketTitle", "mark
                 response_format: { type: "json_object" },
                 messages: [
                   { role: "system", content: systemPrompt },
-                  { role: "user", content: `Producto: ${title}\nDetalles técnicos: ${description}` }
+                  { role: "user", content: userPrompt }
                 ]
               })
             });
@@ -759,12 +1014,13 @@ Responde ÚNICAMENTE un objeto JSON válido con las claves: "marketTitle", "mark
               if (content) {
                 const parsed = JSON.parse(content);
                 if (parsed && (parsed.marketDescription || parsed.seoTags)) {
+                  const aiTags = sanitizeSeoTags(parsed.seoTags, productMeta, 20);
                   sendResponse({
                     success: true,
-                    description: parsed.marketDescription || "",
-                    title: parsed.marketTitle || "",
-                    tags: Array.isArray(parsed.seoTags) ? parsed.seoTags : [],
-                    category: parsed.categorySuggestion || ""
+                    description: isComboListing ? comboStructuredDesc : (parsed.marketDescription || backendResult?.description || ""),
+                    title: parsed.marketTitle || backendResult?.title || "",
+                    tags: aiTags.length > 0 ? aiTags : buildLocalProductTags(productMeta),
+                    category: parsed.categorySuggestion || backendResult?.category || ""
                   });
                   return;
                 }
@@ -776,8 +1032,314 @@ Responde ÚNICAMENTE un objeto JSON válido con las claves: "marketTitle", "mark
         }
       }
 
-      sendResponse({ success: false, error: "Fallo en IA" });
+      // 3. Respaldo local basado en datos del producto cuando no haya API disponible
+      const localTags = buildLocalProductTags(productMeta);
+      sendResponse({
+        success: true,
+        description: isComboListing ? comboStructuredDesc : (backendResult?.description || ""),
+        title: backendResult?.title || "",
+        tags: backendResult?.tags?.length > 0 ? backendResult.tags : localTags,
+        category: backendResult?.category || "",
+        source: backendResult ? "backend_local_tags" : "local_fallback"
+      });
     })();
+    return true;
+  }
+
+  if (request.action === "CONFIRM_TAG_IN_MAIN_WORLD") {
+    const tabId = sender.tab?.id;
+    const tagText = typeof request.tag === "string" ? request.tag.trim() : "";
+    if (!tabId || !tagText || !chrome.scripting?.executeScript) {
+      sendResponse({ success: false, error: "MAIN world execution unavailable" });
+      return true;
+    }
+
+    chrome.scripting.executeScript({
+      target: { tabId },
+      world: "MAIN",
+      args: [tagText],
+      func: async (tag) => {
+        const isEditableEl = (el) => Boolean(
+          el && (el.tagName === "INPUT" || el.tagName === "TEXTAREA" || el.isContentEditable || el.getAttribute?.("contenteditable") === "true" || el.getAttribute?.("role") === "textbox")
+        );
+        const readVal = (el) => (el.isContentEditable || el.getAttribute?.("contenteditable") === "true")
+          ? String(el.innerText || el.textContent || "")
+          : String(el.value ?? "");
+
+        const waitReactFlush = (ms = 90) => new Promise((resolve) => {
+          const raf = typeof requestAnimationFrame === "function"
+            ? requestAnimationFrame
+            : (cb) => setTimeout(cb, 16);
+          raf(() => raf(() => setTimeout(resolve, ms)));
+        });
+
+        const normKey = (s) => String(s || "")
+          .toLowerCase()
+          .normalize("NFD")
+          .replace(/[\u0300-\u036f]/g, "")
+          .replace(/[^a-z0-9]+/g, " ")
+          .trim();
+
+        const findInput = () => {
+          const marked = document.querySelector('[data-haibane-tag-input="1"]');
+          if (isEditableEl(marked)) return marked;
+          const active = document.activeElement;
+          const isTagEl = (el) => {
+            if (!isEditableEl(el)) return false;
+            const aria = (el.getAttribute("aria-label") || "").toLowerCase();
+            const ph = (el.getAttribute("placeholder") || "").toLowerCase();
+            if (aria.includes("marca") || ph.includes("marca")) return false;
+            return aria.includes("etiqueta") || aria.includes("product tag") || ph.includes("etiqueta") || ph.includes("product tag");
+          };
+          if (isTagEl(active)) return active;
+          const direct = Array.from(document.querySelectorAll('input, textarea, div[contenteditable="true"], div[role="textbox"]')).find(isTagEl);
+          if (direct) return direct;
+          const lbl = Array.from(document.querySelectorAll("label, div, span, p")).find(el => {
+            const t = (el.innerText || el.textContent || "").trim().toLowerCase();
+            return (t === "etiquetas de productos" || t === "product tags" || t.startsWith("etiquetas de productos")) && el.children.length <= 2;
+          });
+          if (lbl) {
+            const box = lbl.closest("label") || lbl.closest('div[role="none"]') || lbl.parentElement;
+            const inp = box?.querySelector('input:not([type="hidden"]):not([type="file"]), textarea, div[contenteditable="true"], div[role="textbox"]');
+            if (inp) return inp;
+          }
+          return isEditableEl(active) ? active : null;
+        };
+
+        const findContainer = (el) => {
+          const markedBox = document.querySelector('[data-haibane-tag-container="1"]');
+          if (markedBox && el && markedBox.contains(el)) return markedBox;
+          let cur = el?.closest?.("label") || el?.parentElement || null;
+          for (let d = 0; cur && d < 5; d++) {
+            const tagName = String(cur.tagName || "").toUpperCase();
+            if (tagName === "FORM" || tagName === "BODY" || cur.getAttribute?.("role") === "main") break;
+            const txt = (cur.innerText || cur.textContent || "").toLowerCase();
+            if (/(?:l[ií]mite|limit)\s*:\s*20/i.test(txt) && !txt.includes("descrip") && !txt.includes("título")) {
+              return cur;
+            }
+            cur = cur.parentElement;
+          }
+          return el?.closest?.("label") || el?.parentElement || document.body;
+        };
+
+        const getChipElements = (container, el) => {
+          if (!container) return [];
+          const nodes = Array.from(container.querySelectorAll('[data-haibane-tag-chip], [data-tag-value], [role="listitem"], [role="option"], span, div'));
+          const matched = [];
+          for (const node of nodes) {
+            if (!node || node === el || node.contains(el) || el.contains(node)) continue;
+            if (node.tagName === "BUTTON" || node.getAttribute?.("role") === "button") continue;
+            const btns = Array.from(node.querySelectorAll('button, [role="button"], [aria-label*="eliminar" i], [aria-label*="quitar" i], [aria-label*="remove" i], [aria-label*="delete" i], [aria-label*="cerrar" i], [aria-label*="close" i]'));
+            const removeBtn = btns.find(b => {
+              const al = (b.getAttribute?.("aria-label") || "").toLowerCase();
+              return !/(informaci[oó]n|help|ayuda|info|agregar|a[nñ]adir|add)/i.test(al);
+            });
+            const hasChipAttr = node.getAttribute?.("data-haibane-tag-chip") !== null || node.getAttribute?.("data-tag-value") !== null || node.getAttribute?.("role") === "listitem" || node.getAttribute?.("role") === "option";
+            if (!hasChipAttr && !(btns.length === 1 && removeBtn)) continue;
+            const rawTxt = (node.getAttribute?.("data-tag-value") || node.innerText || node.textContent || "").trim();
+            const k = normKey(rawTxt);
+            if (!k || k.length < 2 || k === "etiquetas de productos" || k === "product tags" || k.startsWith("opcional") || k.startsWith("limite 20") || k.startsWith("limit 20")) continue;
+            matched.push(node);
+          }
+          return matched.filter((n, idx) => !matched.some((o, oIdx) => oIdx !== idx && n.contains(o)));
+        };
+
+        const countChips = (container, el) => getChipElements(container, el).length;
+
+        const hasChipForTag = (container, el, targetTag) => {
+          const targetKey = normKey(targetTag);
+          if (!targetKey) return false;
+          return getChipElements(container, el).some(node => {
+            const raw = (node.getAttribute?.("data-tag-value") || node.innerText || node.textContent || "").replace(/[\u00d7\u2715\u2716]/g, " ");
+            return normKey(raw) === targetKey || normKey(raw).includes(targetKey);
+          });
+        };
+
+        const setControlledText = (el, val) => {
+          el.focus();
+          const isCE = Boolean(el.isContentEditable || el.getAttribute?.("contenteditable") === "true");
+          if (val === "") {
+            if (isCE) {
+              el.textContent = "";
+            } else {
+              try {
+                el.select?.();
+                document.execCommand?.("selectAll", false, null);
+                document.execCommand?.("delete", false, null);
+              } catch (_) {}
+              const proto = Object.getPrototypeOf(el);
+              const setter = Object.getOwnPropertyDescriptor(proto, "value")?.set || Object.getOwnPropertyDescriptor(el, "value")?.set;
+              if (el._valueTracker && typeof el._valueTracker.setValue === "function") {
+                el._valueTracker.setValue("__clear__");
+              }
+              if (setter) setter.call(el, "");
+              else el.value = "";
+            }
+            el.dispatchEvent(new InputEvent("input", { bubbles: true, cancelable: false, data: null, inputType: "deleteContentBackward" }));
+            el.dispatchEvent(new Event("change", { bubbles: true }));
+            return;
+          }
+
+          if (readVal(el) !== "") {
+            setControlledText(el, "");
+          }
+
+          if (isCE) {
+            try {
+              document.execCommand?.("insertText", false, val);
+            } catch (_) {}
+            if (readVal(el).trim() !== val) {
+              el.textContent = val;
+            }
+          } else {
+            let insertedByExec = false;
+            try {
+              el.focus();
+              insertedByExec = Boolean(document.execCommand?.("insertText", false, val));
+            } catch (_) {}
+            if (!insertedByExec || readVal(el).trim() !== val) {
+              const proto = Object.getPrototypeOf(el);
+              const setter = Object.getOwnPropertyDescriptor(proto, "value")?.set || Object.getOwnPropertyDescriptor(el, "value")?.set;
+              if (el._valueTracker && typeof el._valueTracker.setValue === "function") {
+                el._valueTracker.setValue("");
+              }
+              if (setter) setter.call(el, val);
+              else el.value = val;
+            }
+          }
+          el.dispatchEvent(new InputEvent("input", { bubbles: true, cancelable: false, data: val, inputType: "insertText" }));
+          el.dispatchEvent(new Event("change", { bubbles: true }));
+        };
+
+        const dispatchEnterEvents = (el) => {
+          const init = { key: "Enter", code: "Enter", keyCode: 13, which: 13, charCode: 13, bubbles: true, cancelable: true, composed: true };
+          el.dispatchEvent(new KeyboardEvent("keydown", init));
+          el.dispatchEvent(new KeyboardEvent("keypress", init));
+          el.dispatchEvent(new KeyboardEvent("keyup", init));
+        };
+
+        const invokeReactEnterHandlers = (el, container) => {
+          const init = { key: "Enter", code: "Enter", keyCode: 13, which: 13, charCode: 13, bubbles: true, cancelable: true, composed: true };
+          let cur = el;
+          for (let d = 0; cur && d < 6; d++) {
+            const propsKey = Object.keys(cur).find(k => k.startsWith("__reactProps$"));
+            const props = propsKey ? cur[propsKey] : null;
+            if (props) {
+              for (const fnName of ["onKeyDown", "onKeyPress", "onKeyUp"]) {
+                if (typeof props[fnName] === "function") {
+                  let prevented = false;
+                  const typeMap = { onKeyDown: "keydown", onKeyPress: "keypress", onKeyUp: "keyup" };
+                  const nativeEvt = new KeyboardEvent(typeMap[fnName], init);
+                  props[fnName]({
+                    ...init,
+                    type: typeMap[fnName],
+                    defaultPrevented: false,
+                    isDefaultPrevented: () => prevented,
+                    preventDefault: () => { prevented = true; },
+                    stopPropagation: () => {},
+                    persist: () => {},
+                    target: el,
+                    currentTarget: cur,
+                    nativeEvent: nativeEvt
+                  });
+                }
+              }
+            }
+            if (cur === container) break;
+            cur = cur.parentElement;
+          }
+        };
+
+        const findAddButton = (container, el) => {
+          if (!container) return null;
+          const chipEls = getChipElements(container, el);
+          const buttons = Array.from(container.querySelectorAll('button, [role="button"]')).filter(btn => {
+            if (!btn || btn === el || btn.disabled || btn.getAttribute("aria-disabled") === "true") return false;
+            if (chipEls.some(ch => ch.contains(btn))) return false;
+            const aria = (btn.getAttribute("aria-label") || "").toLowerCase();
+            if (/(eliminar|quitar|remove|delete|cerrar|close|informaci[oó]n|help|ayuda|info)/i.test(aria)) return false;
+            const rect = typeof btn.getBoundingClientRect === "function" ? btn.getBoundingClientRect() : null;
+            if (rect && (rect.width === 0 || rect.height === 0)) return false;
+            return true;
+          });
+          if (!buttons.length) return null;
+          return buttons.find(btn => /(agregar|a[nñ]adir|add|crear|etiqueta|tag)/i.test(btn.getAttribute("aria-label") || ""))
+            || buttons.find(btn => (btn.innerText || btn.textContent || "").trim() === "+")
+            || buttons.find(btn => Boolean(btn.querySelector("svg, i")))
+            || null;
+        };
+
+        const el = findInput();
+        if (!el) return { success: false, reason: "Input not found" };
+        let container = findContainer(el);
+        const beforeChips = countChips(container, el);
+        const isChipAdded = () => {
+          container = findContainer(el) || container;
+          return countChips(container, el) > beforeChips || hasChipForTag(container, el, tag);
+        };
+
+        if (readVal(el).trim() !== "") {
+          setControlledText(el, "");
+          await waitReactFlush(40);
+        }
+
+        // 1. Escribir etiqueta + esperar flush de React 18 + Enter nativo
+        setControlledText(el, tag);
+        await waitReactFlush(90);
+        if (readVal(el).trim() !== tag) {
+          const proto = Object.getPrototypeOf(el);
+          const setter = Object.getOwnPropertyDescriptor(proto, "value")?.set || Object.getOwnPropertyDescriptor(el, "value")?.set;
+          if (el._valueTracker && typeof el._valueTracker.setValue === "function") {
+            el._valueTracker.setValue("");
+          }
+          if (setter && !el.isContentEditable) setter.call(el, tag);
+          else if (el.isContentEditable) el.textContent = tag;
+          else el.value = tag;
+          el.dispatchEvent(new InputEvent("input", { bubbles: true, cancelable: false, data: tag, inputType: "insertText" }));
+          el.dispatchEvent(new Event("change", { bubbles: true }));
+          await waitReactFlush(90);
+        }
+        if (readVal(el).trim() === "") return { success: false, reason: "Input rejected value" };
+
+        dispatchEnterEvents(el);
+        await waitReactFlush(120);
+        if (isChipAdded()) return { success: true, method: "enter", chipCount: countChips(container, el) };
+
+        // 2. Respaldo: React synthetic __reactProps$ Enter sobre input/ancestros
+        if (readVal(el).trim() !== tag) {
+          setControlledText(el, tag);
+          await waitReactFlush(90);
+        }
+        invokeReactEnterHandlers(el, container);
+        await waitReactFlush(120);
+        if (isChipAdded()) return { success: true, method: "react-enter", chipCount: countChips(container, el) };
+
+        // 3. Respaldo: clic en botón circular '+' dentro del campo
+        if (readVal(el).trim() !== tag) {
+          setControlledText(el, tag);
+          await waitReactFlush(90);
+        }
+        const addBtn = findAddButton(container, el);
+        if (addBtn) {
+          addBtn.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, cancelable: true }));
+          addBtn.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, cancelable: true }));
+          addBtn.dispatchEvent(new MouseEvent("mouseup", { bubbles: true, cancelable: true }));
+          addBtn.click();
+          await waitReactFlush(120);
+          if (isChipAdded()) return { success: true, method: "add-button", chipCount: countChips(container, el) };
+        }
+
+        const remainingValue = readVal(el);
+        if (remainingValue.trim() !== "") {
+          setControlledText(el, "");
+        }
+        return { success: false, remainingValue };
+      }
+    }).then(results => {
+      sendResponse({ success: true, result: results?.[0]?.result });
+    }).catch(err => {
+      sendResponse({ success: false, error: err.message });
+    });
     return true;
   }
 

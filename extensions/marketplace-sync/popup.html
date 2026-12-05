@@ -517,8 +517,7 @@
       padding: 7px 9px;
       margin-bottom: 8px;
       display: none;
-      align-items: center;
-      justify-content: space-between;
+      flex-direction: column;
       gap: 6px;
     }
     .btn-icon-gear {
@@ -627,12 +626,22 @@
     <button type="button" id="btn-settings-toggle" class="btn-icon-gear" title="Ajustes de entorno (PROD / DEV)">⚙</button>
   </div>
 
-  <!-- Popover de Ajustes (PROD / DEV) -->
+  <!-- Popover de Ajustes (PROD / DEV y Configuración IA) -->
   <div id="settings-popover" class="settings-popover">
-    <span style="font-size: 9px; color: #94a3b8; font-weight: 700;">Entorno Firestore:</span>
-    <div class="env-buttons">
-      <button id="btn-env-prod" class="btn-env" title="rewards_catalog (Producción)">PROD</button>
-      <button id="btn-env-dev" class="btn-env" title="dev_rewards_catalog (Pruebas)">DEV</button>
+    <div style="display: flex; align-items: center; justify-content: space-between; width: 100%; gap: 6px;">
+      <span style="font-size: 9px; color: #94a3b8; font-weight: 700;">Entorno Firestore:</span>
+      <div class="env-buttons">
+        <button id="btn-env-prod" class="btn-env" title="rewards_catalog (Producción)">PROD</button>
+        <button id="btn-env-dev" class="btn-env" title="dev_rewards_catalog (Pruebas)">DEV</button>
+      </div>
+    </div>
+    <div style="display: flex; flex-direction: column; gap: 4px; border-top: 1px solid #1e293b; padding-top: 5px; width: 100%;">
+      <span style="font-size: 8.5px; color: #94a3b8; font-weight: 700;">Endpoint / Clave IA (Etiquetas):</span>
+      <input type="url" id="inp-ai-endpoint" class="custom-select" style="padding: 3px 6px; font-size: 8.5px;" placeholder="https://meltydeays-wired-club.vercel.app/api/groq-copy">
+      <div style="display: flex; gap: 4px;">
+        <input type="password" id="inp-groq-api-key" class="custom-select" style="flex: 1; padding: 3px 6px; font-size: 8.5px;" placeholder="Clave API Groq del usuario (opcional)">
+        <button type="button" id="btn-save-ai-settings" class="btn btn-secondary" style="padding: 3px 8px; font-size: 8.5px;">Guardar</button>
+      </div>
     </div>
   </div>
 
