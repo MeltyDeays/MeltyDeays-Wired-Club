@@ -1623,6 +1623,37 @@ export async function runComboProductsTestSuite() {
     }
   });
 
+  await t4Ctx.test('FirestoreService.syncStandalonePriceIntoCombos syncs standalone item price and rebalances overpriced combo item', async () => {
+    const rewardsMap = {
+      'REW-ZWGIKU': {
+        id: 'REW-ZWGIKU',
+        rewardType: 'COMBO',
+        title: '🎮 Combo Gamer White Edition: Teclado Compacto 60% RGB + Mouse Inphic PG1 (12800 DPI)',
+        priceUsd: 29.73,
+        comboData: {
+          items: [
+            { id: 'item-1', title: '⌨️ Teclado Gamer HOMEFISH 60% RGB (61 Teclas)', priceUsd: 20, residualPriceUsd: 24.32, residualMaxDiscountPct: 0 },
+            { id: 'item-2', title: '🖱️ Mouse Gamer Ergonómico Inphic PG1 RGB', priceUsd: 14, residualPriceUsd: 16.21, residualMaxDiscountPct: 0 }
+          ]
+        }
+      }
+    };
+    const standaloneMouse = {
+      id: 'REW-FRKGGD',
+      rewardType: 'PARTIAL_DISCOUNT',
+      title: '🖱️ Mouse Gamer Ergonómico Inphic PG1 RGB',
+      priceUsd: 13.51,
+      maxDiscountPct: 10
+    };
+    const updated = FirestoreService.syncStandalonePriceIntoCombos(standaloneMouse, rewardsMap);
+    expect(updated.length).toBe(1, 'Matching combo must be returned in updatedCombos');
+    const [item1, item2] = rewardsMap['REW-ZWGIKU'].comboData.items;
+    expect(item2.residualPriceUsd).toBe(13.51, 'Standalone mouse price must sync into combo item residualPriceUsd');
+    expect(item2.residualMaxDiscountPct).toBe(10, 'Standalone mouse maxDiscountPct must sync into residualMaxDiscountPct');
+    expect(item2.priceUsd < item2.residualPriceUsd).toBe(true, 'Rebalanced in-combo mouse price must stay strictly below standalone price');
+    expect(Number((item1.priceUsd + item2.priceUsd).toFixed(2))).toBe(29.73, 'Rebalanced combo item prices must sum to combo priceUsd');
+  });
+
   summaries.push(t4Ctx.summary());
 
   // =========================================================================

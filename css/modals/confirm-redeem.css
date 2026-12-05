@@ -299,14 +299,14 @@
   align-items: center;
   justify-content: center;
   gap: 5px;
-  padding: 0.52rem 0.45rem;
+  padding: 0.5rem 0.35rem;
   min-height: 54px;
   border: 2px solid #cbd5e1;
   border-radius: 6px;
   background: #ffffff;
   color: #334155;
   font-family: var(--font-mono);
-  font-size: 0.72rem;
+  font-size: 0.69rem;
   font-weight: 800;
   cursor: pointer;
   text-align: center;
@@ -320,11 +320,23 @@
 }
 
 .delivery-opt-top {
-  display: flex;
+  display: inline-flex;
   align-items: center;
   justify-content: center;
   gap: 5px;
+  max-width: 100%;
   line-height: 1.15;
+}
+
+.delivery-opt-top > span {
+  text-align: left;
+  white-space: nowrap;
+}
+
+@media (max-width: 380px) {
+  .delivery-opt-top > span {
+    white-space: normal;
+  }
 }
 
 .delivery-opt-pill input[type="radio"] {

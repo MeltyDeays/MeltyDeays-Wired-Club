@@ -224,6 +224,70 @@ export class FirestoreService {
     engine.saveSnapshot(snap);
   }
 
+  static syncStandalonePriceIntoCombos(savedReward, rewardsMap) {
+    if (!savedReward || savedReward.rewardType === "COMBO") return [];
+    const standaloneUsd = Number(savedReward.priceUsd);
+    if (!Number.isFinite(standaloneUsd) || standaloneUsd <= 0 || !savedReward.title) return [];
+
+    const norm = (s) => String(s || "")
+      .replace(/^[\p{Extended_Pictographic}\p{Symbol}\p{Punctuation}\uFE0F\s]+/gu, "")
+      .toLowerCase()
+      .replace(/\s+/g, " ")
+      .trim();
+    const targetTitle = norm(savedReward.title);
+    const maxPctRaw = savedReward.maxDiscountPct ?? savedReward.max_discount_pct;
+    const updatedCombos = [];
+
+    for (const combo of Object.values(rewardsMap || {})) {
+      if (!combo || combo.rewardType !== "COMBO" || !Array.isArray(combo.comboData?.items)) continue;
+      let touched = false;
+      let needsRebalance = false;
+
+      for (const cItem of combo.comboData.items) {
+        if (!cItem) continue;
+        const idMatch = Boolean(cItem.productId && savedReward.id && cItem.productId === savedReward.id);
+        const titleMatch = Boolean(targetTitle && norm(cItem.title) === targetTitle);
+        if (!idMatch && !titleMatch) continue;
+
+        const newSep = Number(standaloneUsd.toFixed(2));
+        const nextMaxPct = maxPctRaw !== undefined && maxPctRaw !== null ? Number(maxPctRaw) : Number(cItem.residualMaxDiscountPct || 0);
+        cItem.residualPriceUsd = newSep;
+        cItem.residualMaxDiscountPct = Number.isFinite(nextMaxPct) ? nextMaxPct : 0;
+        if (Number(cItem.priceUsd) >= newSep) needsRebalance = true;
+        touched = true;
+      }
+
+      const comboUsd = Number(combo.priceUsd);
+      if (needsRebalance && Number.isFinite(comboUsd) && comboUsd > 0) {
+        const items = combo.comboData.items;
+        const weights = items.map(it => {
+          const r = Number(it?.residualPriceUsd);
+          const p = Number(it?.priceUsd);
+          return Number.isFinite(r) && r > 0 ? r : (Number.isFinite(p) && p > 0 ? p : 0);
+        });
+        const totalWeight = weights.reduce((a, b) => a + b, 0);
+        if (totalWeight > 0) {
+          let runningSum = 0;
+          items.forEach((it, idx) => {
+            if (idx === items.length - 1) {
+              it.priceUsd = Number(Math.max(0, comboUsd - runningSum).toFixed(2));
+            } else {
+              const part = Number(((comboUsd * weights[idx]) / totalWeight).toFixed(2));
+              it.priceUsd = part;
+              runningSum = Number((runningSum + part).toFixed(2));
+            }
+          });
+        }
+      }
+
+      if (touched) {
+        combo.updated_at = new Date().toISOString();
+        updatedCombos.push(combo);
+      }
+    }
+    return updatedCombos;
+  }
+
   static async saveReward(reward) {
     const snap = engine.getSnapshot();
     if (!reward.id) {
@@ -231,12 +295,16 @@ export class FirestoreService {
     }
     reward.updated_at = new Date().toISOString();
     snap.rewards[reward.id] = reward;
+    const syncedCombos = this.syncStandalonePriceIntoCombos(reward, snap.rewards);
     engine.saveSnapshot(snap);
 
     if (db) {
       try {
         const sanitized = sanitizeForFirestore(reward);
         await db.collection(getCollectionName("rewards_catalog")).doc(reward.id).set(sanitized, { merge: true });
+        for (const combo of syncedCombos) {
+          await db.collection(getCollectionName("rewards_catalog")).doc(combo.id).set(sanitizeForFirestore(combo), { merge: true });
+        }
       } catch (e) {
         console.warn("Firestore saveReward error:", e.message);
       }
