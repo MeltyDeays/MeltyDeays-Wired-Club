@@ -43,15 +43,23 @@ export default async function handler(req, res) {
   }
 
   async function callAiCascade({ messages, temperature = 0.3, maxTokens = 900, expectJson = false }) {
-    const groqModels = ["llama-3.3-70b-versatile", "openai/gpt-oss-120b", "llama-3.1-8b-instant"];
-    const openRouterModels = ["openrouter/free", "meta-llama/llama-3.3-70b-instruct:free", "google/gemma-3-27b-it:free"];
+    const groqModels = [
+      { model: "qwen/qwen3.8-27b", extra: { reasoning_effort: "none" } },
+      { model: "openai/gpt-oss-120b", extra: { reasoning_effort: "low" } },
+      { model: "openai/gpt-oss-20b", extra: { reasoning_effort: "low" } }
+    ];
+    const openRouterModels = [
+      "openrouter/free",
+      "google/gemma-4-31b-it:free",
+      "google/gemma-4-26b-a4b-it:free"
+    ];
 
-    const invokeProvider = async ({ url, apiKey, model, headers = {}, useJsonFormat = false }) => {
+    const invokeProvider = async ({ url, apiKey, model, headers = {}, extra = {} }) => {
       const controller = typeof AbortController === "function" ? new AbortController() : null;
-      const timer = controller ? setTimeout(() => controller.abort(), 12000) : null;
+      const timer = controller ? setTimeout(() => controller.abort(), 8500) : null;
       try {
-        const body = { model, temperature, max_tokens: maxTokens, messages };
-        if (useJsonFormat) body.response_format = { type: "json_object" };
+        const effectiveMaxTokens = extra.reasoning_effort === "low" ? Math.max(maxTokens, 1400) : maxTokens;
+        const body = { model, temperature, max_tokens: effectiveMaxTokens, messages, ...extra };
         const response = await fetch(url, {
           method: "POST",
           headers: {
@@ -62,9 +70,13 @@ export default async function handler(req, res) {
           body: JSON.stringify(body),
           ...(controller ? { signal: controller.signal } : {})
         });
-        if (!response.ok) return null;
+        if (!response.ok) {
+          console.warn(`Fallo proveedor IA (${model}): HTTP ${response.status}`);
+          return null;
+        }
         const data = await response.json();
-        const content = data?.choices?.[0]?.message?.content?.trim();
+        const rawContent = data?.choices?.[0]?.message?.content || "";
+        const content = rawContent.replace(/<think>[\s\S]*?<\/think>/gi, "").trim();
         if (!content) return null;
         if (expectJson) {
           const parsed = extractJsonObject(content);
@@ -81,12 +93,12 @@ export default async function handler(req, res) {
     };
 
     for (const apiKey of GROQ_KEYS) {
-      for (const model of groqModels) {
+      for (const { model, extra } of groqModels) {
         const out = await invokeProvider({
           url: "https://api.groq.com/openai/v1/chat/completions",
           apiKey,
           model,
-          useJsonFormat: expectJson
+          extra
         });
         if (out) return { ...out, provider: "groq", model };
       }
@@ -101,8 +113,7 @@ export default async function handler(req, res) {
           headers: {
             "HTTP-Referer": "https://meltydeays-wired-club.vercel.app",
             "X-Title": "MeltyDeays Wired Club"
-          },
-          useJsonFormat: false
+          }
         });
         if (out) return { ...out, provider: "openrouter", model };
       }
@@ -688,7 +699,7 @@ Detalles técnicos o descripción web: ${description}
 
   const aiRes = await callAiCascade({
     temperature: 0.3,
-    maxTokens: 900,
+    maxTokens: 1200,
     expectJson: true,
     messages: [
       { role: "system", content: comboSystemPrompt },
