@@ -1,8 +1,5 @@
 import assert from "node:assert/strict";
-import { createRequire } from "node:module";
-
-const require = createRequire(import.meta.url);
-const handler = require("../api/search-product-images.js");
+import handler from "../api/search-product-images.js";
 
 async function runTests() {
   console.log("=== TEST: RESCATE INTELIGENTE DE IMÁGENES WEB CON FALLBACK Y PLACEHOLDERS ===");

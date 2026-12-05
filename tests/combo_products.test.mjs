@@ -1468,10 +1468,7 @@ export async function runComboProductsTestSuite() {
     }
 
     // API endpoint handler check (api/groq-copy.js) for combos (fallback + mocked AI bullets)
-    const groqCopySrc = readFileSync(path.join(PROJECT_ROOT, 'api/groq-copy.js'), 'utf8');
-    const cjsModule = { exports: {} };
-    new Function('module', 'exports', groqCopySrc)(cjsModule, cjsModule.exports);
-    const groqCopyHandler = cjsModule.exports;
+    const { default: groqCopyHandler } = await import('../api/groq-copy.js');
     const createMockRes = () => {
       const state = { statusCode: 200, body: null, headers: {} };
       return {

@@ -96,7 +96,8 @@ const server = http.createServer(async (req, res) => {
           try {
             // Limpiar cache de require en desarrollo
             delete require.cache[require.resolve(apiFile)];
-            const handler = require(apiFile);
+            const mod = require(apiFile);
+            const handler = mod.default || mod;
             await handler(req, mockRes);
           } catch (handlerErr) {
             console.error(`Error ejecutando API ${apiName}:`, handlerErr);
