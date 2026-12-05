@@ -18,6 +18,98 @@ module.exports = async function handler(req, res) {
     .split(",")
     .map(k => k.trim())
     .filter(Boolean);
+  const OPENROUTER_KEYS = (process.env.OPENROUTER_API_KEYS || process.env.OPENROUTER_API_KEY || "")
+    .split(",")
+    .map(k => k.trim())
+    .filter(Boolean);
+
+  function extractJsonObject(rawText) {
+    if (!rawText || typeof rawText !== "string") return null;
+    const stripped = rawText.trim().replace(/^```(?:json)?\s*/i, "").replace(/\s*```$/i, "").trim();
+    try {
+      return JSON.parse(stripped);
+    } catch (_) {
+      const firstBrace = stripped.indexOf("{");
+      const lastBrace = stripped.lastIndexOf("}");
+      if (firstBrace !== -1 && lastBrace > firstBrace) {
+        try {
+          return JSON.parse(stripped.slice(firstBrace, lastBrace + 1));
+        } catch (__) {
+          return null;
+        }
+      }
+      return null;
+    }
+  }
+
+  async function callAiCascade({ messages, temperature = 0.3, maxTokens = 900, expectJson = false }) {
+    const groqModels = ["llama-3.3-70b-versatile", "openai/gpt-oss-120b", "llama-3.1-8b-instant"];
+    const openRouterModels = ["openrouter/free", "meta-llama/llama-3.3-70b-instruct:free", "google/gemma-3-27b-it:free"];
+
+    const invokeProvider = async ({ url, apiKey, model, headers = {}, useJsonFormat = false }) => {
+      const controller = typeof AbortController === "function" ? new AbortController() : null;
+      const timer = controller ? setTimeout(() => controller.abort(), 12000) : null;
+      try {
+        const body = { model, temperature, max_tokens: maxTokens, messages };
+        if (useJsonFormat) body.response_format = { type: "json_object" };
+        const response = await fetch(url, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            "Authorization": `Bearer ${apiKey}`,
+            ...headers
+          },
+          body: JSON.stringify(body),
+          ...(controller ? { signal: controller.signal } : {})
+        });
+        if (!response.ok) return null;
+        const data = await response.json();
+        const content = data?.choices?.[0]?.message?.content?.trim();
+        if (!content) return null;
+        if (expectJson) {
+          const parsed = extractJsonObject(content);
+          if (!parsed || typeof parsed !== "object") return null;
+          return { content, parsed };
+        }
+        return { content, parsed: null };
+      } catch (err) {
+        console.warn(`Fallo proveedor IA (${model}):`, err.message);
+        return null;
+      } finally {
+        if (timer) clearTimeout(timer);
+      }
+    };
+
+    for (const apiKey of GROQ_KEYS) {
+      for (const model of groqModels) {
+        const out = await invokeProvider({
+          url: "https://api.groq.com/openai/v1/chat/completions",
+          apiKey,
+          model,
+          useJsonFormat: expectJson
+        });
+        if (out) return { ...out, provider: "groq", model };
+      }
+    }
+
+    for (const apiKey of OPENROUTER_KEYS) {
+      for (const model of openRouterModels) {
+        const out = await invokeProvider({
+          url: "https://openrouter.ai/api/v1/chat/completions",
+          apiKey,
+          model,
+          headers: {
+            "HTTP-Referer": "https://meltydeays-wired-club.vercel.app",
+            "X-Title": "MeltyDeays Wired Club"
+          },
+          useJsonFormat: false
+        });
+        if (out) return { ...out, provider: "openrouter", model };
+      }
+    }
+
+    return null;
+  }
 
   // MODO 1: Limpieza y estructuración técnica para Catálogo Web (Facebook -> Web)
   if (action === "clean-catalog-description") {
@@ -26,7 +118,7 @@ module.exports = async function handler(req, res) {
 • Garantía: Cobertura oficial MeltyDeays por 30 días
 • Entrega: Entrega física y prueba técnica en mostrador`;
 
-    if (GROQ_KEYS.length === 0) {
+    if (GROQ_KEYS.length === 0 && OPENROUTER_KEYS.length === 0) {
       return res.status(200).json({ catalogDescription: fallbackDesc });
     }
 
@@ -41,34 +133,16 @@ REGLAS ESTRICTAS DE LIMPIEZA:
 - ELIMINAR completamente: números de teléfono, enlaces de WhatsApp, lugares de entrega ("metrocentro", "galerías", etc.), "inbox", "precio negociable", frases de chat informal o emojis.
 - Responde ÚNICAMENTE el texto formateado final, sin saludos ni introducciones.`;
 
-    for (const apiKey of GROQ_KEYS) {
-      try {
-        const response = await fetch("https://api.groq.com/openai/v1/chat/completions", {
-          method: "POST",
-          headers: {
-            "Content-Type": "application/json",
-            "Authorization": `Bearer ${apiKey}`
-          },
-          body: JSON.stringify({
-            model: "llama-3.3-70b-versatile",
-            temperature: 0.2,
-            messages: [
-              { role: "system", content: cleanSystemPrompt },
-              { role: "user", content: `Título: ${title}\nTexto o detalles de Facebook: ${description || title}` }
-            ]
-          })
-        });
-
-        if (response.ok) {
-          const data = await response.json();
-          const content = data.choices?.[0]?.message?.content?.trim();
-          if (content && content.length > 20) {
-            return res.status(200).json({ catalogDescription: content });
-          }
-        }
-      } catch (err) {
-        console.warn("Rotación de clave en clean-catalog-description:", err.message);
-      }
+    const aiRes = await callAiCascade({
+      temperature: 0.2,
+      maxTokens: 700,
+      messages: [
+        { role: "system", content: cleanSystemPrompt },
+        { role: "user", content: `Título: ${title}\nTexto o detalles de Facebook: ${description || title}` }
+      ]
+    });
+    if (aiRes?.content && aiRes.content.length > 20) {
+      return res.status(200).json({ catalogDescription: aiRes.content, aiProvider: aiRes.provider, aiModel: aiRes.model });
     }
 
     return res.status(200).json({ catalogDescription: fallbackDesc });
@@ -81,7 +155,7 @@ REGLAS ESTRICTAS DE LIMPIEZA:
 • Valor: Ahorro exclusivo al adquirir el combo completo.
 • Respaldo: Cada artículo cuenta con su propia garantía MeltyDeays.`;
 
-    if (GROQ_KEYS.length === 0) {
+    if (GROQ_KEYS.length === 0 && OPENROUTER_KEYS.length === 0) {
       return res.status(200).json({ combinedDescription: fallbackCombined });
     }
 
@@ -96,34 +170,16 @@ REGLAS CRÍTICAS DE REDACCIÓN:
 5. MANTÉN EL FORMATO: Responde ÚNICAMENTE el texto final (Intro + Viñetas).
 6. CANTIDAD DE DETALLES: Asegúrate de extraer al menos 6-8 puntos clave si el combo tiene varios productos, cubriendo lo mejor de cada uno de forma técnica y profesional.`;
 
-    for (const apiKey of GROQ_KEYS) {
-      try {
-        const response = await fetch("https://api.groq.com/openai/v1/chat/completions", {
-          method: "POST",
-          headers: {
-            "Content-Type": "application/json",
-            "Authorization": `Bearer ${apiKey}`
-          },
-          body: JSON.stringify({
-            model: "llama-3.3-70b-versatile",
-            temperature: 0.5,
-            messages: [
-              { role: "system", content: combineSystemPrompt },
-              { role: "user", content: `Título del Combo: ${title}\n\nDetalles de los productos integrantes:\n${description}` }
-            ]
-          })
-        });
-
-        if (response.ok) {
-          const data = await response.json();
-          const content = data.choices?.[0]?.message?.content?.trim();
-          if (content && content.length > 50) {
-            return res.status(200).json({ combinedDescription: content });
-          }
-        }
-      } catch (err) {
-        console.warn("Rotación de clave en combine-combo-descriptions:", err.message);
-      }
+    const aiRes = await callAiCascade({
+      temperature: 0.5,
+      maxTokens: 900,
+      messages: [
+        { role: "system", content: combineSystemPrompt },
+        { role: "user", content: `Título del Combo: ${title}\n\nDetalles de los productos integrantes:\n${description}` }
+      ]
+    });
+    if (aiRes?.content && aiRes.content.length > 50) {
+      return res.status(200).json({ combinedDescription: aiRes.content, aiProvider: aiRes.provider, aiModel: aiRes.model });
     }
 
     return res.status(200).json({ combinedDescription: fallbackCombined });
@@ -236,18 +292,33 @@ ${featureBullets}
   }
 
   function sanitizeSeoTags(rawTags, prodInfo = {}, maxTags = 20) {
-    const prodNorm = normalizeTagKey(`${prodInfo.title || ""} ${prodInfo.description || ""} ${prodInfo.category || ""} ${prodInfo.brand || ""}`);
+    const titleOnlyNorm = normalizeTagKey(`${prodInfo.title || ""} ${prodInfo.category || ""} ${prodInfo.brand || ""}`);
     const out = [];
     const seen = new Set();
+    const isAccessoryForDevice = /\b(?:para|soporte|base|cooler|cargador|cable|adaptador|funda|estuche|hub|multipuerto)\s+(?:laptop|notebook|pc|computadora|monitor)\b/i.test(titleOnlyNorm);
+    const hasGamingContext = /\b(?:gamer|gaming|rgb|fps|teclado|mouse|raton|mousepad|alfombrilla|mando|gamepad|joystick|auricular|audifono|headset|consola|switch|xbox|playstation)\b/i.test(titleOnlyNorm);
+
     for (const raw of Array.isArray(rawTags) ? rawTags : []) {
       const clean = normalizeSeoTag(raw);
       if (clean.length < 2) continue;
       if (clean.split(/\s+/).length > 4) continue;
       const key = normalizeTagKey(clean);
       if (!key || key.length < 2 || seen.has(key)) continue;
-      if (/\b(mando|gamepad|joystick|auricular|audifono|headset)\b/.test(key) && !prodNorm.includes(key.split(" ")[0])) {
-        continue;
-      }
+
+      if (/\b(?:hub|multipuerto|divisor)\b/i.test(key) && !/\b(?:hub|dock|multipuerto|divisor)\b/i.test(titleOnlyNorm)) continue;
+      if (/\b(?:power\s*bank|powerbank|bateria\s*externa)\b/i.test(key) && !/\b(?:power\s*bank|powerbank|bateria\s*externa|cargador\s*portatil)\b/i.test(titleOnlyNorm)) continue;
+      if (/\b(?:gamer|gaming|setup|perifericos)\b/i.test(key) && !hasGamingContext) continue;
+      if (/\b(?:mando|gamepad|joystick)\b/i.test(key) && !/\b(?:mando|gamepad|joystick|control)\b/i.test(titleOnlyNorm)) continue;
+      if (/\b(?:auricular|audifono|headset|earphone|headphone|earbud)\b/i.test(key) && !/\b(?:auricular|audifono|headset|earphone|headphone|earbud|airpod)\b/i.test(titleOnlyNorm)) continue;
+      if (/\b(?:teclado|keyboard)\b/i.test(key) && !/\b(?:teclado|keyboard)\b/i.test(titleOnlyNorm)) continue;
+      if (/\b(?:mousepad|alfombrilla|tapete)\b/i.test(key) && !/\b(?:mousepad|alfombrilla|tapete)\b/i.test(titleOnlyNorm)) continue;
+      if (/\b(?:mouse|raton)\b/i.test(key) && !/\b(?:mouse|raton)\b/i.test(titleOnlyNorm)) continue;
+      if (/\b(?:smartwatch|reloj)\b/i.test(key) && !/\b(?:smartwatch|reloj)\b/i.test(titleOnlyNorm)) continue;
+      if (/\b(?:parlante|bocina|altavoz)\b/i.test(key) && !/\b(?:parlante|bocina|speaker|altavoz)\b/i.test(titleOnlyNorm)) continue;
+      if (/\b(?:router|repetidor|extensor)\b/i.test(key) && !/\b(?:router|repetidor|extensor|wifi)\b/i.test(titleOnlyNorm)) continue;
+      if (/\b(?:soplador|jet\s*fan|aire\s*comprimido|aspiradora)\b/i.test(key) && !/\b(?:soplador|jet\s*fan|turbina|aspiradora|duster)\b/i.test(titleOnlyNorm)) continue;
+      if (/^(?:laptop|computadora|notebook|monitor)$/i.test(key) && (isAccessoryForDevice || !/\b(?:laptop|notebook|computadora|monitor|pc\s*gamer)\b/i.test(titleOnlyNorm))) continue;
+
       seen.add(key);
       out.push(clean);
       if (out.length >= maxTags) break;
@@ -256,37 +327,93 @@ ${featureBullets}
   }
 
   function buildFallbackSeoTags(prodTitle = "", prodDesc = "", prodCategory = "", prodBrand = "") {
+    const titleNorm = normalizeTagKey(prodTitle);
     const titleLower = String(prodTitle || "").toLowerCase();
-    const fullLower = `${titleLower} ${String(prodDesc || "").toLowerCase()} ${String(prodCategory || "").toLowerCase()}`;
     const candidates = [];
 
-    if (/base|cooler|refrigerac|cooling|enfriad|disipad|soporte.*laptop/i.test(titleLower)) {
-      candidates.push("base refrigeradora", "cooler laptop", "soporte laptop", "refrigeracion laptop", "base gamer", "cooler pad", "enfriador laptop", "accesorios laptop", "soporte ajustable", "ventilador laptop", "cooler rgb", "disipador laptop");
-    } else if (/\bhub\b|adaptador|dock|multipuer/i.test(titleLower)) {
-      candidates.push("hub usb", "adaptador usb", "hub multipuerto", "hub usb 3 0", "divisor usb", "puertos usb", "adaptador laptop", "accesorios pc");
-    } else if (/jet\s*fan|soplador|turbina|aspiradora|aire\s*comprimido|duster/i.test(titleLower)) {
-      candidates.push("soplador de aire", "jet fan", "mini soplador", "limpiador pc", "aspiradora portatil", "aire comprimido", "limpieza electronica", "accesorios pc");
-    } else if (/\b(mando|gamepad|joystick)\b/i.test(titleLower) || /\bcontrol\s+(gamer|inalambrico|para|bluetooth|hall|type-c|gamesir|xbox|ps4|ps5|switch)\b/i.test(titleLower)) {
+    const isPowerBank = /\bpower\s*bank\b|\bpowerbank\b|\bbater[ií]a\s+externa\b|\bcargador\s+port[aá]til\b/i.test(titleLower);
+    const isCharger = !isPowerBank && /\bcargador(?:es)?\b|\bcharger\b|\bgan\b/i.test(titleLower);
+    const isCable = /\bcable\b/i.test(titleLower);
+    const isCoolingPad = /base.*refriger|cooler|refrigerac|cooling|enfriad|disipad|soporte.*laptop/i.test(titleLower);
+    const isHub = /\bhub\b|\bdock\b|\bmultipuerto\b|\bdivisor\s+usb\b|\badaptador\s+(?:usb|multipuerto|ethernet|hdmi|otg|hub)\b/i.test(titleLower);
+    const isJetFan = /jet\s*fan|soplador|turbina|aspiradora|aire\s*comprimido|duster/i.test(titleLower);
+    const isController = /\b(mando|gamepad|joystick)\b/i.test(titleLower) || /\bcontrol\s+(gamer|inalambrico|para|bluetooth|hall|type-c|gamesir|xbox|ps4|ps5|switch)\b/i.test(titleLower);
+    const isHeadphones = /auricular|aud[ií]fono|headset|earphone|headphone|earbud|airpod/i.test(titleLower);
+    const isMousepad = /mousepad|mouse\s*pad|alfombrilla/i.test(titleLower);
+    const isKeyboard = /\bteclado\b|\bkeyboard\b/i.test(titleLower);
+    const isMouse = /\b(mouse|rat[oó]n)\b/i.test(titleLower) && !isMousepad;
+    const isWifi = /repetidor|extensor|router|wi-?fi/i.test(titleLower);
+    const isSpeaker = /parlante|bocina|speaker|altavoz/i.test(titleLower);
+    const isWatch = /smartwatch|reloj/i.test(titleLower);
+    const isAccessoryForDevice = /\b(?:para|soporte|base|cooler|cargador|cable|adaptador|funda|estuche|hub|multipuerto)\s+(?:laptop|notebook|pc|computadora|monitor)\b/i.test(titleNorm);
+    const isLaptopOrPc = !isAccessoryForDevice && /\b(?:laptop|notebook|computadora|pc\s*gamer|monitor)\b/i.test(titleLower);
+    const isCombo = /\bcombo\b|\bpack\b|\bpaquete\b|\bkit\b/i.test(titleLower);
+    const isGaming = /\bgamer\b|\bgaming\b|\brgb\b/i.test(titleLower) || isKeyboard || isMouse || isController || isMousepad || isHeadphones;
+
+    if (isCombo) {
+      if (isGaming) candidates.push("combo gamer", "kit gamer", "setup gamer");
+      else if (isCharger || isCable) candidates.push("combo carga rapida", "cargador y cable");
+      else candidates.push("combo oferta", "pack oferta");
+    }
+
+    if (isCoolingPad) {
+      candidates.push("base refrigeradora", "cooler laptop", "soporte laptop", "refrigeracion laptop", "cooler pad", "enfriador laptop", "ventilador laptop");
+    }
+    if (isHub) {
+      candidates.push("hub usb", "hub multipuerto", "adaptador usb", "divisor usb", "puertos usb", "accesorios laptop");
+    }
+    if (isJetFan) {
+      candidates.push("soplador de aire", "jet fan", "mini soplador", "limpiador pc", "aspiradora portatil", "aire comprimido");
+    }
+    if (isController) {
       candidates.push("mando gamer", "control gamer", "control inalambrico", "gamepad pc", "joystick", "control android");
-    } else if (/auricular|aud[ií]fono|headset|earphone|headphone|earbud|airpod/i.test(titleLower)) {
-      candidates.push("audifonos gamer", "auriculares", "audifonos inalambricos", "headset gamer", "audio hifi", "accesorios audio");
-    } else if (/mousepad|mouse\s*pad|alfombrilla/i.test(titleLower)) {
-      candidates.push("mousepad gamer", "alfombrilla mouse", "tapete gamer", "perifericos pc", "accesorios setup");
-    } else if (/teclado|keyboard/i.test(titleLower) && !/combo/i.test(titleLower)) {
-      candidates.push("teclado gamer", "teclado mecanico", "teclado rgb", "perifericos pc", "accesorios pc");
-    } else if (/\b(mouse|rat[oó]n)\b/i.test(titleLower) && !/combo/i.test(titleLower)) {
-      candidates.push("mouse gamer", "mouse optico", "mouse rgb", "perifericos pc", "accesorios pc");
-    } else if (/combo|pack|kit\s*gamer/i.test(titleLower)) {
-      candidates.push("combo gamer", "kit gamer", "perifericos pc", "setup gamer", "accesorios pc");
-    } else if (/power\s*bank|powerbank|cargador|bater[ií]a/i.test(titleLower)) {
-      candidates.push("power bank", "cargador portatil", "bateria externa", "carga rapida", "accesorios celular");
-    } else if (/repetidor|extensor|router|wi-?fi/i.test(titleLower)) {
+    }
+    if (isHeadphones) {
+      candidates.push("audifonos gamer", "auriculares", "audifonos inalambricos", "headset gamer", "accesorios audio");
+    }
+    if (isMousepad) {
+      candidates.push("mousepad gamer", "alfombrilla mouse", "tapete gamer", "accesorios setup");
+    }
+    if (isKeyboard) {
+      if (/gamer|gaming|rgb/i.test(titleLower)) candidates.push("teclado gamer");
+      if (/60\s*%|\b60\b|compacto/i.test(titleLower)) candidates.push("teclado 60", "teclado compacto");
+      if (/rgb/i.test(titleLower)) candidates.push("teclado rgb");
+      if (/mec[aá]nic/i.test(titleLower)) candidates.push("teclado mecanico");
+      candidates.push("teclado pc", "perifericos pc");
+    }
+    if (isMouse) {
+      if (/gamer|gaming|dpi|rgb/i.test(titleLower)) candidates.push("mouse gamer");
+      if (/ergon[oó]m/i.test(titleLower)) candidates.push("mouse ergonomico");
+      if (/rgb/i.test(titleLower)) candidates.push("mouse rgb");
+      if (/inal[aá]mbric|wireless/i.test(titleLower)) candidates.push("mouse inalambrico");
+      candidates.push("mouse optico", "mouse pc");
+    }
+    if (isCharger) {
+      const wattMatch = titleNorm.match(/\b(\d{2,3}w)\b/);
+      candidates.push("cargador rapido", "cargador usb c", "carga rapida", "cubo cargador");
+      if (wattMatch) candidates.push(`cargador ${wattMatch[1]}`);
+      candidates.push("cargador celular", "cargador tipo c");
+    }
+    if (isCable) {
+      if (/usb[\s-]*c|tipo[\s-]*c|type[\s-]*c/i.test(titleLower)) candidates.push("cable usb c", "cable tipo c");
+      candidates.push("cable carga rapida");
+      const lenMatch = titleNorm.match(/\b(\d+\s*(?:m|metros?))\b/);
+      if (lenMatch) candidates.push(`cable ${lenMatch[1].replace(/\s+/g, " ")}`);
+      candidates.push("cable celular");
+    }
+    if (isPowerBank) {
+      candidates.push("power bank", "bateria externa", "cargador portatil", "carga rapida", "accesorios celular");
+    }
+    if (isWifi) {
       candidates.push("repetidor wifi", "router wifi", "extensor wifi", "redes internet", "accesorios red");
-    } else if (/parlante|bocina|speaker|altavoz/i.test(titleLower)) {
+    }
+    if (isSpeaker) {
       candidates.push("parlante bluetooth", "bocina portatil", "altavoz", "audio portatil");
-    } else if (/smartwatch|reloj/i.test(titleLower)) {
+    }
+    if (isWatch) {
       candidates.push("smartwatch", "reloj inteligente", "reloj deportivo", "accesorios celular");
-    } else if (/laptop|notebook|computadora|pc\s*gamer|monitor/i.test(titleLower)) {
+    }
+    if (isLaptopOrPc) {
       candidates.push("laptop", "computadora", "pc gamer", "computacion");
     }
 
@@ -294,27 +421,23 @@ ${featureBullets}
       candidates.push(String(prodBrand).trim().toLowerCase());
     }
 
-    const stop = new Set(["con", "para", "por", "las", "los", "una", "uno", "este", "nuevo", "nueva", "caja", "del", "que", "original", "garantia"]);
-    const words = normalizeTagKey(prodTitle)
+    const stop = new Set(["con", "para", "por", "las", "los", "una", "uno", "este", "nuevo", "nueva", "caja", "del", "que", "original", "garantia", "combo", "pack", "edition", "white", "black", "mini", "rapido", "rapida"]);
+    const words = titleNorm
       .split(/\s+/)
-      .filter(w => (w.length >= 3 || /\d/.test(w)) && !stop.has(w));
+      .filter(w => w.length >= 3 && !stop.has(w));
 
+    candidates.push(...words);
     for (let i = 0; i < words.length - 1; i++) {
       candidates.push(`${words[i]} ${words[i + 1]}`);
     }
-    candidates.push(...words);
 
-    if (/gamer|gaming|rgb|fps|consola|switch|xbox|playstation/i.test(fullLower)) {
+    if (isCharger || isCable || isPowerBank || isWatch) candidates.push("accesorios celular");
+    if (isGaming) {
       candidates.push("gamer", "gaming");
     }
-    candidates.push("tecnologia", "nuevo en caja", "juigalpa", "managua", "nicaragua");
+    candidates.push("nuevo en caja", "juigalpa", "nicaragua");
 
-    const descWords = normalizeTagKey(prodDesc)
-      .split(/\s+/)
-      .filter(w => w.length >= 4 && !stop.has(w));
-    candidates.push(...descWords);
-
-    return sanitizeSeoTags(candidates, { title: prodTitle, description: prodDesc, category: prodCategory, brand: prodBrand }, 20);
+    return sanitizeSeoTags(candidates, { title: prodTitle, description: "", category: prodCategory, brand: prodBrand }, 20);
   }
 
   function isComboNoiseLine(line) {
@@ -362,6 +485,12 @@ ${featureBullets}
     return clean;
   }
 
+  function stripLeadingEmojis(str = "") {
+    return String(str || "")
+      .replace(/^(?:\p{Extended_Pictographic}|\uFE0F|\u200D|\u20E3|\s)+/u, "")
+      .trim();
+  }
+
   function formatComboBulletsList(rawLines = [], maxBullets = 4) {
     const out = [];
     const seen = new Set();
@@ -374,7 +503,7 @@ ${featureBullets}
       const key = clean.replace(EMOJI_START_RE, "").toLowerCase().trim();
       if (!key || seen.has(key)) continue;
       seen.add(key);
-      out.push(EMOJI_START_RE.test(clean) ? `• ${clean}` : `• ${getContextualEmojiForFeature(clean)} ${clean}`);
+      out.push(EMOJI_START_RE.test(clean) ? clean : `${getContextualEmojiForFeature(clean)} ${clean}`);
       if (out.length >= maxBullets) break;
     }
     return out;
@@ -404,16 +533,6 @@ ${featureBullets}
     return formatComboBulletsList(lines, maxBullets);
   }
 
-  function formatComboHeaderTitle(rawTitle = "") {
-    const clean = String(rawTitle || "Combo Especial")
-      .replace(/(\$|c\$|\busd\b)\s*\d+(?:[.,]\d+)?(?:\s*\busd\b)?/gi, "")
-      .replace(/\(\s*\)/g, "")
-      .replace(/\s+/g, " ")
-      .trim() || "Combo Especial";
-    const startsWithEmoji = /^(\u00a9|\u00ae|[\u2100-\u3300]|\ud83c[\ud000-\udfff]|\ud83d[\ud000-\udfff]|\ud83e[\ud000-\udfff])/.test(clean);
-    return startsWithEmoji ? clean : `✨ ${clean}`;
-  }
-
   function buildComboMarketplaceCopyApi(prodTitle, items = [], comboUsdVal = 0, comboNioVal = 0, aiBulletsByItem = null) {
     const NUMBER_EMOJIS = ["1️⃣", "2️⃣", "3️⃣", "4️⃣", "5️⃣", "6️⃣"];
     const maxBulletsPerItem = items.length >= 3 ? 3 : 4;
@@ -422,7 +541,8 @@ ${featureBullets}
 
     const sections = items.map((it, idx) => {
       const numEmoji = NUMBER_EMOJIS[idx] || `${idx + 1}.`;
-      const itemTitle = String(it?.title || it?.name || `Artículo ${idx + 1}`).trim();
+      const rawItemTitle = String(it?.title || it?.name || `Artículo ${idx + 1}`).trim();
+      const itemTitle = stripLeadingEmojis(rawItemTitle) || rawItemTitle;
       const rawUsd = Number(
         it?.residualPriceUsd !== undefined && it?.residualPriceUsd !== null && it?.residualPriceUsd !== "" && Number(it.residualPriceUsd) > 0
           ? it.residualPriceUsd
@@ -442,11 +562,11 @@ ${featureBullets}
 
       const finalBullets = bullets.length > 0
         ? bullets.join("\n")
-        : "• ✅ Artículo original verificado en tienda\n• ⚡ Alto desempeño y compatibilidad garantizada";
+        : "✅ Artículo original verificado en tienda\n⚡ Alto desempeño y compatibilidad garantizada";
       const priceLine = itemUsd > 0
         ? `💵 Precio individual por separado: C$ ${itemNio.toLocaleString("en-US")} ($${itemUsd.toFixed(2)} USD)`
         : `💵 Incluido en el paquete`;
-      return `${numEmoji} ${itemTitle}\n${finalBullets}\n${priceLine}`;
+      return `${numEmoji} ${itemTitle}\n\n${finalBullets}\n\n${priceLine}`;
     });
 
     sumUsd = Number(sumUsd.toFixed(2));
@@ -461,12 +581,10 @@ ${featureBullets}
       `• Precio especial en COMBO: C$ ${comboNio.toLocaleString("en-US")} ($${comboUsd.toFixed(2)} USD)`
     ];
     if (savingsNio > 0) {
-      compLines.push(`• 🔥 ¡Ahorras C$ ${savingsNio.toLocaleString("en-US")} ($${savingsUsd.toFixed(2)} USD · ${savingsPct}% OFF) llevando el combo completo!`);
+      compLines.push("", `🔥 ¡Ahorras C$ ${savingsNio.toLocaleString("en-US")} ($${savingsUsd.toFixed(2)} USD · ${savingsPct}% OFF) llevando el combo completo!`);
     }
 
-    return `${formatComboHeaderTitle(prodTitle)}
-
-📦 PACK COMBO ${items.length} EN 1 — ${items.length} ARTÍCULOS INCLUIDOS:
+    return `📦 PACK COMBO ${items.length} EN 1 — ${items.length} ARTÍCULOS INCLUIDOS:
 
 ${sections.join("\n\n")}
 
@@ -482,22 +600,25 @@ ${compLines.join("\n")}
 
 📲 PEDIDOS Y ATENCIÓN DIRECTA:
 • WhatsApp / Teléfono: 5843-8412
-• 📍 Entregas personales en Juigalpa y envíos seguros a toda Nicaragua por CargoTrans o buses`;
+📍 Entregas personales en Juigalpa y envíos seguros a toda Nicaragua por CargoTrans o buses`;
   }
 
   const isComboListing = Boolean(isCombo && Array.isArray(comboItems) && comboItems.length >= 2);
+  const comboTagTitle = isComboListing
+    ? `${title} ${comboItems.map(it => it?.title || it?.name || "").join(" ")}`.trim()
+    : title;
   const comboDescription = isComboListing ? buildComboMarketplaceCopyApi(title, comboItems, priceUsd, priceNio) : "";
-  const comboTagContext = isComboListing
-    ? `${description}\n${comboItems.map(it => `${it?.title || it?.name || ""} ${it?.description || ""}`).join("\n")}`
-    : description;
+  const comboTagContext = isComboListing ? "" : description;
 
-  if (GROQ_KEYS.length === 0) {
+  if (GROQ_KEYS.length === 0 && OPENROUTER_KEYS.length === 0) {
     return res.status(200).json({
       marketTitle: title.slice(0, 75),
       marketDescription: isComboListing ? comboDescription : buildFallbackMarketplaceCopy(title, description),
       categorySuggestion: "Videojuegos y Consolas",
-      seoTags: buildFallbackSeoTags(title, comboTagContext, category, brand),
-      tagSource: "fallback"
+      seoTags: buildFallbackSeoTags(comboTagTitle, comboTagContext, category, brand),
+      tagSource: "fallback",
+      aiProvider: "fallback",
+      aiModel: null
     });
   }
 
@@ -555,7 +676,7 @@ REGLAS ESTRICTAS:
    - Cada viñeta debe ser una FRASE COMPLETA, RÁPIDA Y ESCANEABLE (~45 a 85 caracteres, máx. 1 línea), iniciando con 1 emoji contextual adecuado (📐, ⌨️, 🎯, ⚡, 🖐️, 🌈, 🔋, 🔌, 💻, etc.).
    - PROHIBIDO cortar palabras o frases, PROHIBIDO terminar con "..." o "etc.", PROHIBIDO relleno publicitario ("¡Olvídate de...!", "Increíble", "El mejor") y PROHIBIDO mencionar precios, WhatsApp, envíos o garantía en las viñetas.
 3. "categorySuggestion": Categoría recomendada de Facebook Marketplace.
-4. "seoTags": EXACTAMENTE 20 etiquetas en minúsculas relevantes a los productos del combo (máx. 3 palabras por tag, sin '#' ni comas).
+4. "seoTags": EXACTAMENTE 20 búsquedas reales de compradores en Nicaragua en minúsculas, 100% específicas de los artículos del combo (marca, modelo, tipo exacto de cada producto incluido y ciudad). PROHIBIDO inventar categorías que NO pertenecen al combo (si es cargador y cable, PROHIBIDO "hub", "setup gamer", "power bank" o "laptop"). Máx. 3 palabras por tag, sin '#' ni comas.
 
 Responde ÚNICAMENTE un objeto JSON válido con las claves: "marketTitle", "comboItemsBullets", "categorySuggestion", "seoTags".` : systemPrompt;
 
@@ -565,56 +686,39 @@ Responde ÚNICAMENTE un objeto JSON válido con las claves: "marketTitle", "comb
 Detalles técnicos o descripción web: ${description}
 (Nota: NUNCA incluyas menciones de precio en el texto de la descripción)`;
 
-  for (const apiKey of GROQ_KEYS) {
-    for (const model of ["qwen/qwen3.8-27b", "openai/gpt-oss-120b"]) {
-      try {
-        const response = await fetch("https://api.groq.com/openai/v1/chat/completions", {
-          method: "POST",
-          headers: {
-            "Content-Type": "application/json",
-            "Authorization": `Bearer ${apiKey}`
-          },
-          body: JSON.stringify({
-            model,
-            temperature: 0.3,
-            max_tokens: 900,
-            response_format: { type: "json_object" },
-            messages: [
-              { role: "system", content: comboSystemPrompt },
-              { role: "user", content: userPrompt }
-            ]
-          })
-        });
+  const aiRes = await callAiCascade({
+    temperature: 0.3,
+    maxTokens: 900,
+    expectJson: true,
+    messages: [
+      { role: "system", content: comboSystemPrompt },
+      { role: "user", content: userPrompt }
+    ]
+  });
 
-        if (response.ok) {
-          const data = await response.json();
-          const content = data.choices?.[0]?.message?.content;
-          if (content) {
-            const parsed = JSON.parse(content);
-            if (parsed && (parsed.marketDescription || parsed.comboItemsBullets || parsed.seoTags)) {
-              const sanitizedTags = sanitizeSeoTags(parsed.seoTags, { title, description: comboTagContext, category, brand }, 20);
-              parsed.seoTags = sanitizedTags.length > 0
-                ? sanitizedTags
-                : buildFallbackSeoTags(title, comboTagContext, category, brand);
-              if (isComboListing) {
-                parsed.marketDescription = buildComboMarketplaceCopyApi(title, comboItems, priceUsd, priceNio, parsed.comboItemsBullets);
-              }
-              parsed.tagSource = sanitizedTags.length > 0 ? "groq" : "fallback";
-              return res.status(200).json(parsed);
-            }
-          }
-        }
-      } catch (err) {
-        console.warn("Rotación de clave/modelo Groq en groq-copy:", err.message);
-      }
+  if (aiRes?.parsed && (aiRes.parsed.marketDescription || aiRes.parsed.comboItemsBullets || aiRes.parsed.seoTags)) {
+    const parsed = aiRes.parsed;
+    const sanitizedTags = sanitizeSeoTags(parsed.seoTags, { title: comboTagTitle, description: "", category, brand }, 20);
+    const fallbackComboTags = buildFallbackSeoTags(comboTagTitle, comboTagContext, category, brand);
+    parsed.seoTags = sanitizedTags.length >= 6
+      ? sanitizeSeoTags([...sanitizedTags, ...fallbackComboTags], { title: comboTagTitle, description: "", category, brand }, 20)
+      : fallbackComboTags;
+    if (isComboListing) {
+      parsed.marketDescription = buildComboMarketplaceCopyApi(title, comboItems, priceUsd, priceNio, parsed.comboItemsBullets);
     }
+    parsed.aiProvider = aiRes.provider;
+    parsed.aiModel = aiRes.model;
+    parsed.tagSource = sanitizedTags.length >= 6 ? aiRes.provider : "fallback";
+    return res.status(200).json(parsed);
   }
 
   return res.status(200).json({
     marketTitle: title.slice(0, 75),
     marketDescription: isComboListing ? comboDescription : buildFallbackMarketplaceCopy(title, description),
     categorySuggestion: "Videojuegos y Consolas",
-    seoTags: buildFallbackSeoTags(title, comboTagContext, category, brand),
-    tagSource: "fallback"
+    seoTags: buildFallbackSeoTags(comboTagTitle, comboTagContext, category, brand),
+    tagSource: "fallback",
+    aiProvider: "fallback",
+    aiModel: null
   });
 };

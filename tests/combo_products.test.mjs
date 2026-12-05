@@ -1313,8 +1313,15 @@ export async function runComboProductsTestSuite() {
     };
 
     const refCopy = h.formatComboMarketplaceCopy(refComboProd);
-    const refBulletLines = refCopy.split('\n').filter(l => l.trim().startsWith('•'));
-    expect(refBulletLines.every(l => !/(?:\.{3}|…)\s*$/.test(l.trim()))).toBe(true, 'Reference combo copy must have zero "..." truncated bullets');
+    const refLines = refCopy.split('\n');
+    expect(refCopy.startsWith('📦 PACK COMBO 2 EN 1 — 2 ARTÍCULOS INCLUIDOS:')).toBe(true, 'Combo copy must start directly at PACK COMBO without repeating title');
+    expect(refCopy.includes('1️⃣ Teclado Gamer HOMEFISH 60% RGB (61 Teclas)\n\n📐 Formato compacto 60%')).toBe(true, 'Item 1 must avoid duplicate emoji after 1️⃣ and add blank line before specs');
+    expect(refCopy.includes('2️⃣ Mouse Gamer Ergonómico Inphic PG1 RGB\n\n🎯 Sensor óptico')).toBe(true, 'Item 2 must avoid duplicate emoji after 2️⃣ and add blank line before specs');
+    expect(refCopy.includes('\n\n💵 Precio individual por separado: C$ 900')).toBe(true, 'Item 1 price must have blank line separation after specs');
+    expect(refCopy.includes('\n\n💵 Precio individual por separado: C$ 600')).toBe(true, 'Item 2 price must have blank line separation after specs');
+    expect(refLines.some(l => /^\s*•\s*(?:\p{Extended_Pictographic})/u.test(l))).toBe(false, 'Combo copy must never duplicate bullet "•" before an emoji');
+    expect(refCopy.includes('\n\n🔥 ¡Ahorras C$ 400')).toBe(true, 'Savings line must have blank line above and no "•" prefix');
+    expect(refLines.every(l => !/(?:\.{3}|…)\s*$/.test(l.trim()))).toBe(true, 'Reference combo copy must have zero "..." truncated lines');
     expect(refCopy.includes('espacio libre en tu escritorio')).toBe(true, 'Keyboard bullet 1 must remain complete');
     expect(refCopy.includes('respuesta táctil firme y silenciosa')).toBe(true, 'Keyboard bullet 2 must remain complete');
     expect(refCopy.includes('contraste visual llamativo')).toBe(true, 'Keyboard bullet 3 must remain complete');
@@ -1324,11 +1331,46 @@ export async function runComboProductsTestSuite() {
     expect(refCopy.includes('reduce la fatiga en sesiones largas.')).toBe(true, 'Mouse bullet 3 must remain complete');
     expect(refCopy.includes('(con opción de apagado total).')).toBe(true, 'Mouse bullet 4 must remain complete');
     expect(refCopy.includes('Teclado gamer compacto ideal para elevar tu setup')).toBe(false, 'Generic intro prose must be skipped when explicit feature bullets exist');
-    expect(refCopy.includes('(12800 DPI)')).toBe(true, 'Combo description header must preserve full combo title without mid-word cut');
     expect(refCopy.includes('2 ARTÍCULOS INCLUIDOS')).toBe(true, 'Combo header must clearly indicate item count');
     expect(refCopy.includes('COMPARATIVA DE PRECIO')).toBe(true, 'Combo copy must retain price comparison at the end');
     expect(h.isValidComboMarketplaceDescription(refCopy, refComboProd.comboData.items)).toBe(true, 'Validator must accept clean complete combo copy');
     expect(h.isValidComboMarketplaceDescription(refCopy.replace('sin bloqueos.', 'sin blo...'), refComboProd.comboData.items)).toBe(false, 'Validator must reject combo copy with "..." truncated bullets');
+
+    // R3 (SEO Tags Strict Relevance): Charger+Cable combo with "adaptadores" & "laptop" in description must NEVER emit hub/gamer/powerbank/laptop tags
+    const chargerComboProd = {
+      id: 'REW-5NSG31',
+      title: '⚡ Combo Carga Rápida Essager 30W + Cable Toocki USB-C a USB-C (2 Metros)',
+      rewardType: 'COMBO',
+      comboData: {
+        items: [
+          {
+            id: 'chg-1',
+            title: '⚡ Cargador Rápido Mini Essager 30W USB-C (PD & QC 3.0)',
+            description: '• Conector estándar americano (US Plug) ideal sin necesidad de adaptadores adicionales.\n• Compatible con celulares, tabletas y laptop USB-C.',
+            priceUsd: 16.21
+          },
+          {
+            id: 'cbl-2',
+            title: '🔌 Cable de Carga Rápida Toocki USB-C a USB-C 60W (2 Metros)',
+            description: '• Cable trenzado de alta resistencia con pantalla LED de potencia.',
+            priceUsd: 5.41
+          }
+        ]
+      }
+    };
+    const chargerTags = h.generateContextualFallbackTags(chargerComboProd);
+    expect(chargerTags.includes('cargador rapido')).toBe(true, 'Charger combo tags must include cargador rapido');
+    expect(chargerTags.includes('cable usb c')).toBe(true, 'Charger combo tags must include cable usb c');
+    expect(chargerTags.some(t => t.includes('essager'))).toBe(true, 'Charger combo tags must include essager');
+    expect(chargerTags.some(t => t.includes('toocki'))).toBe(true, 'Charger combo tags must include toocki');
+    expect(chargerTags.some(t => /\b(hub|multipuerto|divisor|gamer|setup|power bank|laptop)\b/i.test(t))).toBe(false, `Charger combo tags must exclude off-category tags: ${JSON.stringify(chargerTags)}`);
+
+    const gamerTags = h.generateContextualFallbackTags(refComboProd);
+    expect(gamerTags.some(t => t.includes('teclado'))).toBe(true, 'Gamer combo tags must include teclado');
+    expect(gamerTags.some(t => t.includes('mouse'))).toBe(true, 'Gamer combo tags must include mouse');
+    expect(gamerTags.includes('combo gamer')).toBe(true, 'Gamer combo tags must include combo gamer');
+    expect(gamerTags.some(t => t.includes('inphic'))).toBe(true, 'Gamer combo tags must include inphic');
+    expect(gamerTags.some(t => /\b(hub|power bank|cargador rapido)\b/i.test(t))).toBe(false, `Gamer combo tags must exclude off-category tags: ${JSON.stringify(gamerTags)}`);
 
     // 3+ items combo caps bullets at 3 per item and splits single-paragraph multi-sentence descriptions
     const tripleComboCopy = h.formatComboMarketplaceCopy({
@@ -1350,7 +1392,7 @@ export async function runComboProductsTestSuite() {
     expect(tripleComboCopy.includes('Switches Huano')).toBe(false, '3-item combo must cap at 3 bullets per product to avoid density');
     expect(tripleComboCopy.includes('Cable USB-C desmontable.')).toBe(true, 'Single-paragraph multi-sentence description must split into concise bullets');
 
-    // En-dash/em-dash bullets, inline bullets, and header price stripping without "( USD)"
+    // En-dash/em-dash bullets, inline bullets, and no bullet before emoji
     const edgeFormatCopy = h.formatComboMarketplaceCopy({
       title: 'Combo Gamer White Edition C$1,100 ($29.73 USD)',
       rewardType: 'COMBO',
@@ -1371,10 +1413,10 @@ export async function runComboProductsTestSuite() {
         ]
       }
     });
-    expect(edgeFormatCopy.includes('( USD)')).toBe(false, 'Header title price stripping must not leave dangling "( USD)"');
-    expect(edgeFormatCopy.includes('• 📐 Formato compacto 60% de 29x10 cm')).toBe(true, 'En-dash bullet must be stripped and given contextual emoji');
-    expect(edgeFormatCopy.includes('• ⌨️ 61 teclas con sensación mecánica')).toBe(true, 'Em-dash bullet must be stripped and given contextual emoji');
-    expect(edgeFormatCopy.includes('• 🎯 Sensor 12800 DPI\n• 🎯 Polling rate 1000 Hz\n• 🌈 12 modos RGB')).toBe(true, 'Inline bullet list must split into individual scannable bullets');
+    expect(edgeFormatCopy.includes('( USD)')).toBe(false, 'Header price residue "( USD)" must not appear');
+    expect(edgeFormatCopy.includes('📐 Formato compacto 60% de 29x10 cm')).toBe(true, 'En-dash bullet must be stripped and given contextual emoji without "•"');
+    expect(edgeFormatCopy.includes('⌨️ 61 teclas con sensación mecánica')).toBe(true, 'Em-dash bullet must be stripped and given contextual emoji without "•"');
+    expect(edgeFormatCopy.includes('🎯 Sensor 12800 DPI\n🎯 Polling rate 1000 Hz\n🌈 12 modos RGB')).toBe(true, 'Inline bullet list must split into individual scannable lines without "•" before emoji');
 
     // Background service worker check (extensions/marketplace-sync/background.js):
     // must reject truncated remote combo marketDescription and use clean comboItemsBullets
@@ -1443,8 +1485,12 @@ export async function runComboProductsTestSuite() {
 
     const prevGroqKeys = process.env.GROQ_API_KEYS;
     const prevGroqKey = process.env.GROQ_API_KEY;
+    const prevOrKeys = process.env.OPENROUTER_API_KEYS;
+    const prevOrKey = process.env.OPENROUTER_API_KEY;
     delete process.env.GROQ_API_KEYS;
     delete process.env.GROQ_API_KEY;
+    delete process.env.OPENROUTER_API_KEYS;
+    delete process.env.OPENROUTER_API_KEY;
     try {
       const apiRes = createMockRes();
       await groqCopyHandler({
@@ -1511,19 +1557,72 @@ export async function runComboProductsTestSuite() {
         }, aiApiRes);
         expect(aiApiRes.state.statusCode).toBe(200);
         const aiDesc = aiApiRes.state.body?.marketDescription || '';
-        expect(aiDesc.includes('1️⃣ ⌨️ Teclado Gamer HOMEFISH 60% RGB (61 Teclas)')).toBe(true);
-        expect(aiDesc.includes('2️⃣ 🖱️ Mouse Gamer Ergonómico Inphic PG1 RGB')).toBe(true);
+        expect(aiDesc.includes('1️⃣ Teclado Gamer HOMEFISH 60% RGB (61 Teclas)')).toBe(true);
+        expect(aiDesc.includes('2️⃣ Mouse Gamer Ergonómico Inphic PG1 RGB')).toBe(true);
         expect(aiDesc.includes('Anti-ghosting de 25 teclas para pulsaciones simultáneas.')).toBe(true);
         expect(aiDesc.includes('COMPARATIVA DE PRECIO')).toBe(true);
-        expect(aiDesc.split('\n').some(l => /^\s*•/.test(l) && /(?:\.{3}|…)\s*$/.test(l.trim()))).toBe(false, 'AI API combo copy must never contain "..."');
+        expect(aiDesc.split('\n').some(l => /(?:\.{3}|…)\s*$/.test(l.trim()))).toBe(false, 'AI API combo copy must never contain "..."');
+        expect(aiDesc.split('\n').some(l => /^\s*•\s*(?:\p{Extended_Pictographic})/u.test(l))).toBe(false, 'AI API combo copy must never duplicate bullet "•" before emoji');
       } finally {
         globalThis.fetch = prevFetch2;
+      }
+
+      // Failover from Groq 429 to OpenRouter free cascade
+      process.env.GROQ_API_KEYS = 'test-groq-429';
+      process.env.OPENROUTER_API_KEY = 'test-or-mock';
+      const prevFetch3 = globalThis.fetch;
+      globalThis.fetch = async (url) => {
+        if (String(url).includes('api.groq.com')) {
+          return { ok: false, status: 429, json: async () => ({ error: { message: 'rate_limit' } }) };
+        }
+        return {
+          ok: true,
+          json: async () => ({
+            choices: [{
+              message: {
+                content: '```json\n' + JSON.stringify({
+                  marketTitle: 'Combo Carga Rapida Essager 30W + Cable Toocki',
+                  categorySuggestion: 'Accesorios de Celulares',
+                  seoTags: ['cargador rapido', 'cargador 30w', 'essager', 'cable usb c', 'toocki', 'cable 2 metros', 'carga rapida', 'juigalpa'],
+                  comboItemsBullets: [
+                    ['⚡ Carga rápida de 30W USB-C con PD y QC 3.0.'],
+                    ['🔌 Cable USB-C a USB-C de 2 metros y hasta 60W.']
+                  ]
+                }) + '\n```'
+              }
+            }]
+          })
+        };
+      };
+      try {
+        const orApiRes = createMockRes();
+        await groqCopyHandler({
+          method: 'POST',
+          body: {
+            action: 'marketplace-listing',
+            title: chargerComboProd.title,
+            priceUsd: 13.51,
+            priceNio: 500,
+            isCombo: true,
+            comboItems: chargerComboProd.comboData.items
+          }
+        }, orApiRes);
+        expect(orApiRes.state.statusCode).toBe(200);
+        expect(orApiRes.state.body?.aiProvider).toBe('openrouter', 'Groq 429 must fail over to OpenRouter');
+        expect(orApiRes.state.body?.tagSource).toBe('openrouter', 'tagSource must report openrouter when OpenRouter provides >=6 valid tags');
+        expect(orApiRes.state.body?.seoTags?.includes('cargador rapido')).toBe(true);
+      } finally {
+        globalThis.fetch = prevFetch3;
       }
     } finally {
       if (prevGroqKeys !== undefined) process.env.GROQ_API_KEYS = prevGroqKeys;
       else delete process.env.GROQ_API_KEYS;
       if (prevGroqKey !== undefined) process.env.GROQ_API_KEY = prevGroqKey;
       else delete process.env.GROQ_API_KEY;
+      if (prevOrKeys !== undefined) process.env.OPENROUTER_API_KEYS = prevOrKeys;
+      else delete process.env.OPENROUTER_API_KEYS;
+      if (prevOrKey !== undefined) process.env.OPENROUTER_API_KEY = prevOrKey;
+      else delete process.env.OPENROUTER_API_KEY;
     }
   });
 
