@@ -1,4 +1,12 @@
 .git
 .gitignore
 README.md
+PROJECT.md
+ai-review-report.md
 *.log
+server.js
+tests/
+scripts/
+extensions/
+graphify-out/
+temp_pixabay/
