@@ -1,12 +1,21 @@
 /* Vercel Serverless Function: Sincronizador 24/7 Facebook Marketplace <-> Web con IA (Groq) */
+import {
+  EXCHANGE_RATE_NIO,
+  parseMarketplacePrice,
+  normalizePriceByThreshold
+} from "../js/utils/PriceNormalizer.js";
 
-const FB_PROFILE_ID = "100071051942718";
+const FB_PROFILE_ID = process.env.FB_PROFILE_ID || "100071051942718";
 const FB_PROFILE_URL = `https://www.facebook.com/marketplace/profile/${FB_PROFILE_ID}/`;
-const FIRESTORE_PROJECT_ID = "lain-wired-club";
-const FIRESTORE_API_KEY = process.env.FIREBASE_API_KEY || process.env.FIRESTORE_API_KEY || "AIzaSyCzoNf4_dMiwcb_H9Ob_kQ-bvRCn97Pyig";
+const FIRESTORE_PROJECT_ID = process.env.FIRESTORE_PROJECT_ID || "lain-wired-club";
+const FIRESTORE_API_KEY = (process.env.FIREBASE_API_KEY || process.env.FIRESTORE_API_KEY || "").trim();
 const BASE_FIRESTORE_URL = `https://firestore.googleapis.com/v1/projects/${FIRESTORE_PROJECT_ID}/databases/(default)/documents`;
 
-const EXCHANGE_RATE_NIO = 37.0;
+function withFirestoreApiKey(url) {
+  if (!FIRESTORE_API_KEY) return url;
+  return `${url}${url.includes("?") ? "&" : "?"}key=${encodeURIComponent(FIRESTORE_API_KEY)}`;
+}
+
 const HF_TOKEN = process.env.HF_TOKEN || "";
 
 const GROQ_KEYS = (process.env.GROQ_API_KEYS || process.env.GROQ_API_KEY || "")
@@ -33,126 +42,8 @@ function isBrandVerifiable(title = "", description = "") {
   return KNOWN_BRANDS_REGEX.test(cleanTitle);
 }
 
-const ACCESSORY_TITLE_REGEX = /(auricular|audifono|audífono|headset|earphone|headphone|earbuds|mouse|raton|ratón|teclado|keyboard|pad|alfombrilla|fan|soplador|aspiradora|turbina|cable|adaptador|cargador|charger|funda|case|stand|soporte|mando|control|gamepad|grip|powerbank|power\s*bank|bateria|batería|repetidor|extender|hub|dock|limpiador|protector|mica|vidrio)/i;
-const HIGH_END_HARDWARE_REGEX = /(laptop|computadora|notebook|predator|helios|rtx\s*\d+|gtx\s*\d+|radeon|intel\s*(core\s*)?ultra|core\s*i[79]|ryzen\s*[79]|macbook|torre\s*gamer|pc\s*gamer)/i;
-
-function parseMarketplacePrice(text) {
-  if (text === null || text === undefined) return null;
-  if (typeof text === "number") return Number.isFinite(text) ? text : null;
-  const trimmed = String(text).trim();
-  if (!trimmed) return null;
-
-  const match = trimmed.match(/(?:C\$|\$|US\$|NIO)?\s*(\d+(?:[.,]\d+)*)/i);
-  if (!match || !match[1]) return null;
-
-  const rawNumStr = match[1].trim();
-  const isNio = /C\$/i.test(trimmed) || /NIO/i.test(trimmed);
-
-  if (!/[.,]/.test(rawNumStr)) {
-    const n = parseInt(rawNumStr, 10);
-    return isNaN(n) ? null : n;
-  }
-
-  const parts = rawNumStr.split(/[.,]/);
-  if (parts.length === 2 && parts[1].length === 3) {
-    const val = parseInt(parts[0] + parts[1], 10);
-    return isNaN(val) ? null : val;
-  }
-
-  if (parts.length > 2) {
-    const lastPart = parts[parts.length - 1];
-    if (lastPart.length === 3) {
-      return parseInt(parts.join(""), 10);
-    }
-    if (lastPart.length <= 2) {
-      const intPart = parts.slice(0, -1).join("");
-      return parseFloat(`${intPart}.${lastPart}`);
-    }
-  }
-
-  if (isNio) {
-    const val = parseInt(parts.join(""), 10);
-    return isNaN(val) ? null : val;
-  }
-
-  if (parts.length === 2 && parts[1].length <= 2) {
-    return parseFloat(`${parts[0]}.${parts[1]}`);
-  }
-
-  const clean = rawNumStr.replace(/,/g, "");
-  const res = parseFloat(clean);
-  return isNaN(res) ? null : res;
-}
-
-/**
- * Normaliza precios con detección inteligente de moneda (USD / NIO):
- * - Moneda explícita: Si 'currency' es "USD" o contiene "$" (sin "C$").
- * - Inferencia por categoría técnica: Laptops, GPUs RTX, Intel Core Ultra y hardware de alto valor
- *   con montos >= 250 se reconocen automáticamente en DÓLARES (USD), no en córdobas.
- * - Periféricos estándar y artículos sin moneda USD explícita:
- *   Se procesan por defecto en Córdobas (NIO) y se convierten a USD (tasa 37.0).
- */
-function normalizePriceByThreshold(rawValue, currency = "", title = "", description = "") {
-  let val = 0;
-  if (typeof rawValue === "number") {
-    val = Number.isFinite(rawValue) ? rawValue : 0;
-  } else {
-    if (String(rawValue).includes("C$") && !currency) {
-      currency = "NIO";
-    }
-    val = parseMarketplacePrice(rawValue) || 0;
-  }
-  if (val <= 0) return { priceUsd: 0, priceNio: 0, currency: "USD", raw: 0 };
-
-  const cleanCurr = String(currency || "").toUpperCase().trim();
-  const isAccessory = ACCESSORY_TITLE_REGEX.test(title || "");
-  const isHighEndHardware = !isAccessory && HIGH_END_HARDWARE_REGEX.test(title || "");
-
-  // 1. Detección explícita de Córdobas si el monto es grande (>= 5000) o viene marcado C$/NIO
-  if ((cleanCurr === "NIO" || cleanCurr.includes("C$")) && (val >= 5000 || !isHighEndHardware)) {
-    const nio = Math.round(val);
-    const usd = Number((nio / EXCHANGE_RATE_NIO).toFixed(2));
-    return { priceUsd: usd, priceNio: nio, currency: "NIO", raw: val };
-  }
-
-  // 2. Hardware de alto valor con monto grande (>= 5000) son córdobas (ej. 40700 NIO -> $1100 USD)
-  if (isHighEndHardware && val >= 5000) {
-    const nio = Math.round(val);
-    const usd = Number((nio / EXCHANGE_RATE_NIO).toFixed(2));
-    return { priceUsd: usd, priceNio: nio, currency: "NIO", raw: val };
-  }
-
-  // 3. Detección explícita de Dólares
-  const isExplicitUsd = cleanCurr === "USD" || (cleanCurr.includes("$") && !cleanCurr.includes("C$"));
-
-  // 4. Hardware de alto valor (laptops RTX, PCs gamers, etc.):
-  // - Entre 250 y 4999: Siempre es USD (ej: 1100 = $1,100 USD)
-  // - Menor a 250 pero que al multiplicarse por 37 dé >= 250: Restaurar división errónea (ej: 29.73 -> $1,100 USD)
-  if (isHighEndHardware) {
-    if (val >= 250 && val < 5000) {
-      const usd = Number(val.toFixed(2));
-      const nio = Math.round(usd * EXCHANGE_RATE_NIO);
-      return { priceUsd: usd, priceNio: nio, currency: "USD", raw: val };
-    }
-    if (val > 0 && val < 250 && (val * EXCHANGE_RATE_NIO >= 250)) {
-      const restoredUsd = Math.round(val * EXCHANGE_RATE_NIO);
-      const nio = Math.round(restoredUsd * EXCHANGE_RATE_NIO);
-      return { priceUsd: restoredUsd, priceNio: nio, currency: "USD", raw: restoredUsd };
-    }
-  }
-
-  if (isExplicitUsd) {
-    const usd = Number(val.toFixed(2));
-    const nio = Math.round(usd * EXCHANGE_RATE_NIO);
-    return { priceUsd: usd, priceNio: nio, currency: "USD", raw: val };
-  }
-
-  // 5. En Facebook Marketplace Nicaragua, los productos se publican por defecto en Córdobas (NIO)
-  // Se transforman dividiendo entre 37.0 para obtener el precio oficial en USD
-  const nio = Math.round(val);
-  const usd = Number((nio / EXCHANGE_RATE_NIO).toFixed(2));
-  return { priceUsd: usd, priceNio: nio, currency: "NIO", raw: val };
-}
+// Normalización de precios unificada vía ../js/utils/PriceNormalizer.js
+void parseMarketplacePrice;
 
 /**
  * Remoción de fondo en la nube con IA (RMBG-1.4 de Hugging Face)
@@ -279,7 +170,7 @@ function parseFirestoreValue(valObj) {
 
 // Obtener productos actuales de Firestore
 async function fetchCurrentWebProducts(collectionName = "rewards_catalog") {
-  const url = `${BASE_FIRESTORE_URL}/${collectionName}?key=${FIRESTORE_API_KEY}&pageSize=100`;
+  const url = withFirestoreApiKey(`${BASE_FIRESTORE_URL}/${collectionName}?pageSize=100`);
   try {
     const res = await fetch(url);
     if (!res.ok) return [];
@@ -618,7 +509,7 @@ async function createNewProductInFirestore(fbListing, collectionName = "rewards_
     createdAt: { timestampValue: new Date().toISOString() }
   };
 
-  const url = `${BASE_FIRESTORE_URL}/${collectionName}?documentId=${docId}&key=${FIRESTORE_API_KEY}`;
+  const url = withFirestoreApiKey(`${BASE_FIRESTORE_URL}/${collectionName}?documentId=${docId}`);
   const res = await fetch(url, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
@@ -686,7 +577,7 @@ async function updateProductInFirestore(productId, newPriceUsd, fbListingId, col
   }
 
   const mask = maskPaths.join("&");
-  const url = `${BASE_FIRESTORE_URL}/${collectionName}/${productId}?${mask}&key=${FIRESTORE_API_KEY}`;
+  const url = withFirestoreApiKey(`${BASE_FIRESTORE_URL}/${collectionName}/${productId}?${mask}`);
 
   const res = await fetch(url, {
     method: "PATCH",
@@ -710,7 +601,7 @@ async function markProductSoldInFirestore(productId, collectionName = "rewards_c
   ].join("&");
 
   const now = new Date().toISOString();
-  const url = `${BASE_FIRESTORE_URL}/${collectionName}/${productId}?${mask}&key=${FIRESTORE_API_KEY}`;
+  const url = withFirestoreApiKey(`${BASE_FIRESTORE_URL}/${collectionName}/${productId}?${mask}`);
   const fields = {
     status: { stringValue: "SOLD_OUT" },
     stock: { integerValue: 0 },

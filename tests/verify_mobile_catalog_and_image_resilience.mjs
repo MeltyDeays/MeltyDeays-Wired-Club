@@ -75,7 +75,10 @@ assert.ok(adminAppCode.includes("openAdminProductLightbox('${p.id}')"), "Botón 
 assert.ok(adminAppCode.includes("catalog-mobile-options-btn"), "Debe renderizar botón de opciones móviles en cada fila");
 assert.ok(adminAppCode.includes("handleAdminCatalogImgError(this, '${p.id}')"), "Img debe tener onerror controlado");
 
-const customerCatalogCode = fs.readFileSync("js/views/customer/CustomerCatalogView.js", "utf-8");
+const customerCatalogCode =
+  fs.readFileSync("js/views/customer/CustomerCatalogView.js", "utf-8") +
+  "\n" +
+  fs.readFileSync("js/views/customer/CatalogLightboxView.js", "utf-8");
 assert.ok(customerCatalogCode.includes("window.adminViewModel && Array.isArray(window.adminViewModel.catalog)"), "CustomerCatalogView debe resolver catálogo desde window.adminViewModel");
 console.log("  ✓ admin-app.js y CustomerCatalogView contienen lógica de visor HD y modal táctil.");
 

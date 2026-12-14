@@ -8,11 +8,16 @@ import {
   FB_IMG_ACER_PREDATOR
 } from "../js/data/FbRealImages.js";
 
-const FIRESTORE_API_KEY = "AIzaSyCzoNf4_dMiwcb_H9Ob_kQ-bvRCn97Pyig";
+const FIRESTORE_API_KEY = (process.env.FIREBASE_API_KEY || process.env.FIRESTORE_API_KEY || "").trim();
 const BASE_URL = "https://firestore.googleapis.com/v1/projects/lain-wired-club/databases/(default)/documents";
 
+function withApiKey(url) {
+  if (!FIRESTORE_API_KEY) return url;
+  return `${url}${url.includes("?") ? "&" : "?"}key=${encodeURIComponent(FIRESTORE_API_KEY)}`;
+}
+
 async function patchItem(collection, id, title, imageBase64, extraImages = []) {
-  const patchUrl = `${BASE_URL}/${collection}/${id}?updateMask.fieldPaths=imageUrl&updateMask.fieldPaths=images&updateMask.fieldPaths=fbPhotos&key=${FIRESTORE_API_KEY}`;
+  const patchUrl = withApiKey(`${BASE_URL}/${collection}/${id}?updateMask.fieldPaths=imageUrl&updateMask.fieldPaths=images&updateMask.fieldPaths=fbPhotos`);
   const allImgs = [imageBase64, ...extraImages].filter(Boolean);
   const res = await fetch(patchUrl, {
     method: "PATCH",
@@ -68,7 +73,7 @@ async function remediateAll() {
 
   console.log("\nVerificando dev_rewards_catalog...");
   for (const item of itemsToPatch) {
-    const doc = await (await fetch(`${BASE_URL}/dev_rewards_catalog/${item.id}?key=${FIRESTORE_API_KEY}`)).json();
+    const doc = await (await fetch(withApiKey(`${BASE_URL}/dev_rewards_catalog/${item.id}`))).json();
     const imgUrl = doc.fields?.imageUrl?.stringValue || "";
     console.log(`✓ ${item.id}: len=${imgUrl.length}, startsWithDataImage=${imgUrl.startsWith("data:image")}`);
   }

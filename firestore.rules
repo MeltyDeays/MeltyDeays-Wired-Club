@@ -1,8 +1,363 @@
 rules_version = '2';
+
+// =============================================================================
+// Assumed Data Model & Security Architecture (MeltyDeays / The Wired Club)
+// =============================================================================
+//
+// COMPATIBILITY NOTICE (CURRENT PHASE - NO FIREBASE AUTH):
+// - This application currently operates without Firebase Authentication
+//   (`request.auth` is `null` across the web app, admin panel, Chrome MV3
+//   extension via Firestore REST API, and Vercel serverless `/api/sync-facebook`).
+// - Consequently, these rules DO NOT require `request.auth != null` yet so that
+//   production catalog reads, member registration, admin workflows, and
+//   Facebook Marketplace sync continue operating without disruption.
+// - FUTURE HARDENING ROADMAP (PHASE 2):
+//   1. Enable Firebase Auth (Anonymous/Phone/Custom Token for members;
+//      Email/Password + `admin: true` Custom Claims for staff).
+//   2. Migrate `/api/sync-facebook` and the Chrome extension sync bridge to a
+//      backend endpoint authenticated via Firebase Admin SDK (service account).
+//   3. Enforce `isAuthenticated()`, `isOwner(userId)`, and `isAdmin()` across
+//      all private collections (`users`, `redemptions`, `qr_tokens`,
+//      `point_batches`, `point_ledger`, `device_claims`) and admin writes on
+//      `rewards_catalog`.
+//   4. Separate public member profile data from PII (`phone`, `pin`) under
+//      strict owner/admin-only read rules.
+//
+// Authorized Collections (Production `<name>` & Sandbox `dev_<name>`):
+//
+// 1. `rewards_catalog` / `dev_rewards_catalog` (Document ID: rewardId)
+//    - Operations: get, list, create, update, delete
+//    - Supports full `set(..., { merge: true })` and partial REST `PATCH`
+//      with `updateMask` from `api/sync-facebook.js` and Chrome extension.
+//    - Fields validated: map size 1..80; optional numeric bounds for
+//      `priceUsd`/`price_usd` (0..1000000), `priceNio`/`price_nio` (>= 0),
+//      `stock` (>= 0), `pointsCost`/`points_cost` (>= 0); optional string
+//      bounds for `title` (<= 500) and `status` (<= 64).
+//
+// 2. `users` / `dev_users` (Document ID: userId)
+//    - Operations: get, list, create, update, delete
+//    - Fields validated: map size 1..60; optional `wiredPoints`/`wired_points`
+//      (>= 0), `lifetimePoints`/`lifetime_points` (>= 0).
+//    - Subcollection `ledger/{entryId}`: get, list, create, update, delete;
+//      map size 1..30.
+//
+// 3. `qr_tokens` / `dev_qr_tokens` (Document ID: tokenCode)
+//    - Operations: get, list, create, update, delete
+//    - Fields validated: map size 1..40; optional `points_value`/`pointsValue`
+//      (>= 0).
+//
+// 4. `redemptions` / `dev_redemptions` (Document ID: voucherCode)
+//    - Operations: get, list, create, update, delete
+//    - Fields validated: map size 1..60; optional `pointsSpent`/`points_spent`
+//      (>= 0).
+//
+// 5. `point_batches` / `dev_point_batches` (Document ID: batchId)
+//    - Operations: get, list, create, update, delete
+//    - Fields validated: map size 1..40.
+//
+// 6. `point_ledger` / `dev_point_ledger` (Document ID: entryId)
+//    - Operations: get, list, create, update, delete
+//    - Fields validated: map size 1..40.
+//
+// 7. `product_comments` / `dev_product_comments` (Document ID: commentId)
+//    - Operations: get, list, create, update, delete
+//    - Fields validated: map size 1..35; optional `text`, `message`,
+//      `questionText`, `officialReply` strings <= 5000 chars.
+//
+// 8. `device_claims` / `dev_device_claims` (Document ID: fingerprint)
+//    - Operations: get, create, update ONLY (`list` and `delete` DENIED to
+//      prevent device enumeration and welcome-bonus anti-fraud deletion).
+//    - Fields validated: map size 1..15; optional `fingerprint` string <= 256
+//      (immutable once set), `bonusPoints` number 0..1000, `bonusUsdValue`
+//      number 0..50, `uid` <= 128, `phone` <= 40, `claimedAt` <= 64.
+//
+// 9. All other collections & nested subcollections: DENIED by default.
+// =============================================================================
+
 service cloud.firestore {
   match /databases/{database}/documents {
+
+    // =========================================================================
+    // Future Auth & RBAC Helpers (Prepared for Phase 2 Firebase Auth Migration)
+    // =========================================================================
+
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isAuthenticated() && request.auth.uid == userId;
+    }
+
+    function isAdmin() {
+      return isAuthenticated() && request.auth.token.admin == true;
+    }
+
+    function uidUnchanged() {
+      return !('uid' in request.resource.data) ||
+        (isAuthenticated() && request.resource.data.uid == request.auth.uid);
+    }
+
+    function uidNotModified() {
+      return !('uid' in request.resource.data) ||
+        !('uid' in resource.data) ||
+        request.resource.data.uid == resource.data.uid;
+    }
+
+    // =========================================================================
+    // Generic Validation Helpers (Null-Safe for sanitizeForFirestore & PATCH)
+    // =========================================================================
+
+    function isBoundedMap(data, maxKeys) {
+      return data is map && data.size() > 0 && data.size() <= maxKeys;
+    }
+
+    function isOptionalNonNegativeNumber(data, field) {
+      return !(field in data) ||
+        data[field] == null ||
+        (data[field] is number && data[field] >= 0);
+    }
+
+    function isOptionalNumberInRange(data, field, minVal, maxVal) {
+      return !(field in data) ||
+        data[field] == null ||
+        (data[field] is number && data[field] >= minVal && data[field] <= maxVal);
+    }
+
+    function isOptionalStringMaxLen(data, field, maxLen) {
+      return !(field in data) ||
+        data[field] == null ||
+        (data[field] is string && data[field].size() <= maxLen);
+    }
+
+    // =========================================================================
+    // Domain Validators (Invoked on BOTH create and update)
+    // =========================================================================
+
+    function isValidRewardCatalogDoc(data) {
+      return isBoundedMap(data, 80) &&
+        isOptionalNumberInRange(data, 'priceUsd', 0, 1000000) &&
+        isOptionalNumberInRange(data, 'price_usd', 0, 1000000) &&
+        isOptionalNonNegativeNumber(data, 'priceNio') &&
+        isOptionalNonNegativeNumber(data, 'price_nio') &&
+        isOptionalNonNegativeNumber(data, 'stock') &&
+        isOptionalNonNegativeNumber(data, 'pointsCost') &&
+        isOptionalNonNegativeNumber(data, 'points_cost') &&
+        isOptionalStringMaxLen(data, 'title', 500) &&
+        isOptionalStringMaxLen(data, 'status', 64);
+    }
+
+    function isValidUserDoc(data) {
+      return isBoundedMap(data, 60) &&
+        isOptionalNonNegativeNumber(data, 'wiredPoints') &&
+        isOptionalNonNegativeNumber(data, 'wired_points') &&
+        isOptionalNonNegativeNumber(data, 'lifetimePoints') &&
+        isOptionalNonNegativeNumber(data, 'lifetime_points');
+    }
+
+    function isValidLedgerEntryDoc(data) {
+      return isBoundedMap(data, 30);
+    }
+
+    function isValidQrTokenDoc(data) {
+      return isBoundedMap(data, 40) &&
+        isOptionalNonNegativeNumber(data, 'points_value') &&
+        isOptionalNonNegativeNumber(data, 'pointsValue');
+    }
+
+    function isValidRedemptionDoc(data) {
+      return isBoundedMap(data, 60) &&
+        isOptionalNonNegativeNumber(data, 'pointsSpent') &&
+        isOptionalNonNegativeNumber(data, 'points_spent');
+    }
+
+    function isValidPointBatchDoc(data) {
+      return isBoundedMap(data, 40);
+    }
+
+    function isValidPointLedgerDoc(data) {
+      return isBoundedMap(data, 40);
+    }
+
+    function isValidProductCommentDoc(data) {
+      return isBoundedMap(data, 35) &&
+        isOptionalStringMaxLen(data, 'text', 5000) &&
+        isOptionalStringMaxLen(data, 'message', 5000) &&
+        isOptionalStringMaxLen(data, 'questionText', 5000) &&
+        isOptionalStringMaxLen(data, 'officialReply', 5000);
+    }
+
+    function isValidDeviceClaimDoc(data) {
+      return isBoundedMap(data, 15) &&
+        isOptionalStringMaxLen(data, 'fingerprint', 256) &&
+        isOptionalNumberInRange(data, 'bonusPoints', 0, 1000) &&
+        isOptionalNumberInRange(data, 'bonusUsdValue', 0, 50) &&
+        isOptionalStringMaxLen(data, 'uid', 128) &&
+        isOptionalStringMaxLen(data, 'phone', 40) &&
+        isOptionalStringMaxLen(data, 'claimedAt', 64);
+    }
+
+    function deviceClaimFingerprintImmutable() {
+      return !('fingerprint' in resource.data) ||
+        resource.data.fingerprint == null ||
+        ('fingerprint' in request.resource.data &&
+          request.resource.data.fingerprint == resource.data.fingerprint);
+    }
+
+    // =========================================================================
+    // 1. Rewards Catalog (Production & Dev Sandbox)
+    // =========================================================================
+
+    match /rewards_catalog/{rewardId} {
+      allow get, list: if true;
+      allow create, update: if isValidRewardCatalogDoc(request.resource.data);
+      allow delete: if true;
+    }
+
+    match /dev_rewards_catalog/{rewardId} {
+      allow get, list: if true;
+      allow create, update: if isValidRewardCatalogDoc(request.resource.data);
+      allow delete: if true;
+    }
+
+    // =========================================================================
+    // 2. Users & User Ledger Subcollection (Production & Dev Sandbox)
+    // =========================================================================
+
+    match /users/{userId} {
+      allow get, list: if true;
+      allow create, update: if isValidUserDoc(request.resource.data);
+      allow delete: if true;
+
+      match /ledger/{entryId} {
+        allow get, list: if true;
+        allow create, update: if isValidLedgerEntryDoc(request.resource.data);
+        allow delete: if true;
+      }
+    }
+
+    match /dev_users/{userId} {
+      allow get, list: if true;
+      allow create, update: if isValidUserDoc(request.resource.data);
+      allow delete: if true;
+
+      match /ledger/{entryId} {
+        allow get, list: if true;
+        allow create, update: if isValidLedgerEntryDoc(request.resource.data);
+        allow delete: if true;
+      }
+    }
+
+    // =========================================================================
+    // 3. QR Tokens (Production & Dev Sandbox)
+    // =========================================================================
+
+    match /qr_tokens/{tokenId} {
+      allow get, list: if true;
+      allow create, update: if isValidQrTokenDoc(request.resource.data);
+      allow delete: if true;
+    }
+
+    match /dev_qr_tokens/{tokenId} {
+      allow get, list: if true;
+      allow create, update: if isValidQrTokenDoc(request.resource.data);
+      allow delete: if true;
+    }
+
+    // =========================================================================
+    // 4. Redemptions / Vouchers (Production & Dev Sandbox)
+    // =========================================================================
+
+    match /redemptions/{redemptionId} {
+      allow get, list: if true;
+      allow create, update: if isValidRedemptionDoc(request.resource.data);
+      allow delete: if true;
+    }
+
+    match /dev_redemptions/{redemptionId} {
+      allow get, list: if true;
+      allow create, update: if isValidRedemptionDoc(request.resource.data);
+      allow delete: if true;
+    }
+
+    // =========================================================================
+    // 5. Point Batches (Production & Dev Sandbox)
+    // =========================================================================
+
+    match /point_batches/{batchId} {
+      allow get, list: if true;
+      allow create, update: if isValidPointBatchDoc(request.resource.data);
+      allow delete: if true;
+    }
+
+    match /dev_point_batches/{batchId} {
+      allow get, list: if true;
+      allow create, update: if isValidPointBatchDoc(request.resource.data);
+      allow delete: if true;
+    }
+
+    // =========================================================================
+    // 6. Point Ledger (Production & Dev Sandbox)
+    // =========================================================================
+
+    match /point_ledger/{entryId} {
+      allow get, list: if true;
+      allow create, update: if isValidPointLedgerDoc(request.resource.data);
+      allow delete: if true;
+    }
+
+    match /dev_point_ledger/{entryId} {
+      allow get, list: if true;
+      allow create, update: if isValidPointLedgerDoc(request.resource.data);
+      allow delete: if true;
+    }
+
+    // =========================================================================
+    // 7. Product Comments (Production & Dev Sandbox)
+    // =========================================================================
+
+    match /product_comments/{commentId} {
+      allow get, list: if true;
+      allow create, update: if isValidProductCommentDoc(request.resource.data);
+      allow delete: if true;
+    }
+
+    match /dev_product_comments/{commentId} {
+      allow get, list: if true;
+      allow create, update: if isValidProductCommentDoc(request.resource.data);
+      allow delete: if true;
+    }
+
+    // =========================================================================
+    // 8. Device Claims Anti-Fraud (Production & Dev Sandbox)
+    //    - list DENIED (no device/user enumeration)
+    //    - delete DENIED (anti-fraud welcome bonus records cannot be wiped)
+    // =========================================================================
+
+    match /device_claims/{fingerprintId} {
+      allow get: if true;
+      allow list: if false;
+      allow create: if isValidDeviceClaimDoc(request.resource.data);
+      allow update: if isValidDeviceClaimDoc(request.resource.data) &&
+        deviceClaimFingerprintImmutable();
+      allow delete: if false;
+    }
+
+    match /dev_device_claims/{fingerprintId} {
+      allow get: if true;
+      allow list: if false;
+      allow create: if isValidDeviceClaimDoc(request.resource.data);
+      allow update: if isValidDeviceClaimDoc(request.resource.data) &&
+        deviceClaimFingerprintImmutable();
+      allow delete: if false;
+    }
+
+    // =========================================================================
+    // 9. Default Deny (Blocks all unauthorized collections & subcollections)
+    // =========================================================================
+
     match /{document=**} {
-      allow read, write: if true;
+      allow read, write: if false;
     }
   }
 }
