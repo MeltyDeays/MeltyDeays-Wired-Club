@@ -28,3 +28,6 @@ yarn.lock
 scratch/
 graphify-out/
 ai-review-report.md
+
+# Chrome Extension generated metadata
+extensions/marketplace-sync/_metadata/
