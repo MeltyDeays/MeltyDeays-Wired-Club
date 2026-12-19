@@ -28,7 +28,10 @@ function upgradeCandidateImage(url) {
     clean = clean.replace(/\.jpg_\.(avif|webp)$/i, ".jpg").replace(/\.png_\.(avif|webp)$/i, ".png");
   }
   if (clean.includes("kwcdn.com")) {
-    clean = clean.replace(/[?&](?:imageView2|imageMogr2).*$/i, "");
+    clean = clean.replace(/[?&](?:imageView2|imageMogr2|x-oss-process).*$/i, "");
+    if (clean.includes("kwcdn.com/product/")) {
+      clean = clean.replace(/\?.*$/, "");
+    }
   }
   if (clean.includes("media-amazon.com") || clean.includes("images-amazon.com")) {
     clean = clean.replace(/\._[A-Z0-9_,]+_\./i, "._AC_SL1500_.");
@@ -383,7 +386,10 @@ export function extractStoreProductFromPage() {
       out = out.replace(/\.jpg_\.(avif|webp)$/i, ".jpg").replace(/\.png_\.(avif|webp)$/i, ".png");
     }
     if (out.includes("kwcdn.com")) {
-      out = out.replace(/[?&](?:imageView2|imageMogr2).*$/i, "");
+      out = out.replace(/[?&](?:imageView2|imageMogr2|x-oss-process).*$/i, "");
+      if (out.includes("kwcdn.com/product/")) {
+        out = out.replace(/\?.*$/, "");
+      }
     }
     return out;
   };
@@ -413,6 +419,9 @@ export function extractStoreProductFromPage() {
   let hydratedPrice = 0;
   let hydratedCurrency = "";
   let hydratedIsNio = false;
+  let debugRawDataKeys = 0;
+  let debugHydratedCount = 0;
+  let debugScriptCount = 0;
 
   const parseTemuPriceValue = (val, assumeCents = false) => {
     if (val == null || val === "") return 0;
@@ -443,42 +452,83 @@ export function extractStoreProductFromPage() {
 
   try {
     const win = typeof window !== "undefined" ? window : globalThis;
-    const initData = win?.rawData?.store?.initDataObj;
-    if (initData && typeof initData === "object") {
-      const goods = initData.goods || initData.goodsInfo || initData.goodsDetail || null;
-      const pushHydratedImg = (u) => {
-        if (!u || typeof u !== "string" || videoUrlRe.test(u)) return;
-        hydratedImages.push(u);
-      };
-      const pushHydratedMediaItem = (item) => {
-        if (!item) return;
-        if (typeof item === "string") {
-          pushHydratedImg(item);
-          return;
-        }
-        if (typeof item !== "object") return;
-        if (item.type === 2 || item.videoUrl || item.isVideo) return;
-        pushHydratedImg(
-          item.url || item.imageUrl || item.hdUrl || item.src ||
-          item.picUrl || item.imgUrl || item.originUrl || item.hdThumbUrl || item.thumbUrl
-        );
-      };
-
-      const gallerySources = [
-        goods?.gallery,
-        goods?.detailGallery,
-        goods?.viewImageData,
-        initData.gallery,
-        initData.detailGallery,
-        initData.viewImageData
+    const rawDataRoot = win?.rawData;
+    if (rawDataRoot && typeof rawDataRoot === "object") {
+      try { debugRawDataKeys = Object.keys(rawDataRoot).length; } catch (_) {}
+    }
+    const pushHydratedImg = (u) => {
+      if (!u || typeof u !== "string" || videoUrlRe.test(u)) return;
+      hydratedImages.push(u);
+    };
+    const pushHydratedMediaItem = (item) => {
+      if (!item) return;
+      if (typeof item === "string") {
+        pushHydratedImg(item);
+        return;
+      }
+      if (typeof item !== "object") return;
+      if (item.type === 2 || item.videoUrl || item.isVideo) return;
+      pushHydratedImg(
+        item.url || item.imageUrl || item.hdUrl || item.src ||
+        item.picUrl || item.imgUrl || item.originUrl || item.hdThumbUrl || item.thumbUrl
+      );
+    };
+    const scanGoodsAndSku = (containerObj) => {
+      if (!containerObj || typeof containerObj !== "object") return;
+      const g = containerObj.goods || containerObj.goodsInfo || containerObj.goodsDetail || (containerObj.goodsName || containerObj.topGallery || containerObj.galleryList ? containerObj : null);
+      const gSources = [
+        g?.gallery,
+        g?.topGallery,
+        g?.galleryList,
+        g?.detailGallery,
+        g?.viewImageData,
+        g?.imageUrls,
+        g?.additionalImages,
+        g?.banner,
+        containerObj.gallery,
+        containerObj.topGallery,
+        containerObj.galleryList,
+        containerObj.detailGallery,
+        containerObj.viewImageData,
+        containerObj.imageUrls,
+        containerObj.additionalImages,
+        containerObj.banner
       ];
-      for (const gList of gallerySources) {
+      for (const gList of gSources) {
         if (Array.isArray(gList)) {
           gList.forEach(pushHydratedMediaItem);
         }
       }
-      if (goods?.hdThumbUrl) pushHydratedImg(goods.hdThumbUrl);
-      if (goods?.thumbUrl) pushHydratedImg(goods.thumbUrl);
+      if (g?.hdThumbUrl) pushHydratedImg(g.hdThumbUrl);
+      if (g?.thumbUrl) pushHydratedImg(g.thumbUrl);
+      const sSources = [
+        containerObj.sku,
+        containerObj.skus,
+        containerObj.skuList,
+        g?.sku,
+        g?.skuList,
+        g?.skus
+      ];
+      for (const list of sSources) {
+        if (!Array.isArray(list)) continue;
+        for (const sku of list) {
+          if (!sku || typeof sku !== "object") continue;
+          if (sku.type === 2 || sku.videoUrl || sku.isVideo) continue;
+          [sku.thumbUrl, sku.skuThumbUrl, sku.picUrl, sku.imgUrl, sku.imageUrl, sku.hdThumbUrl].forEach(pushHydratedImg);
+          if (Array.isArray(sku.specs)) {
+            for (const sp of sku.specs) {
+              if (!sp || typeof sp !== "object" || sp.type === 2 || sp.videoUrl || sp.isVideo) continue;
+              [sp.hdThumbUrl, sp.thumbUrl, sp.skuThumbUrl, sp.picUrl, sp.imgUrl, sp.imageUrl].forEach(pushHydratedImg);
+            }
+          }
+        }
+      }
+    };
+
+    const initData = win?.rawData?.store?.initDataObj || win?.rawData?.initDataObj || win?.rawData?.store || null;
+    if (initData && typeof initData === "object") {
+      const goods = initData.goods || initData.goodsInfo || initData.goodsDetail || null;
+      scanGoodsAndSku(initData);
 
       const skuSources = [
         initData.sku,
@@ -488,21 +538,6 @@ export function extractStoreProductFromPage() {
         goods?.skuList,
         goods?.skus
       ];
-      for (const list of skuSources) {
-        if (!Array.isArray(list)) continue;
-        for (const sku of list) {
-          if (!sku || typeof sku !== "object") continue;
-          if (sku.type === 2 || sku.videoUrl || sku.isVideo) continue;
-          [sku.thumbUrl, sku.skuThumbUrl, sku.picUrl, sku.imgUrl, sku.imageUrl, sku.hdThumbUrl].forEach(pushHydratedImg);
-          if (Array.isArray(sku.specs)) {
-            for (const sp of sku.specs) {
-              if (!sp || typeof sp !== "object" || sp.type === 2 || sp.videoUrl || sp.isVideo) continue;
-              [sp.thumbUrl, sp.skuThumbUrl, sp.picUrl, sp.imgUrl, sp.imageUrl].forEach(pushHydratedImg);
-            }
-          }
-        }
-      }
-
       const skuList = skuSources.find(arr => Array.isArray(arr) && arr.length > 0) || [];
 
       if (goods && typeof goods === "object") {
@@ -548,6 +583,119 @@ export function extractStoreProductFromPage() {
             break;
           }
         }
+      }
+    }
+
+    // BFS acotado sobre estados globales si Temu cambió la ruta de anidamiento
+    if (isTemu && hydratedImages.length < 2) {
+      const skipKeyRe = /recommend|recGoods|goodsList|interest|explore|similar|related|review|comment|cart|history|popup|footer|header|nav|coupon|promo/i;
+      const roots = [win?.rawData, win?.__INITIAL_STATE__, win?.__NEXT_DATA__].filter(Boolean);
+      const queue = roots.map(node => ({ node, depth: 0 }));
+      const visited = new Set();
+      let seenObjects = 0;
+      while (queue.length > 0 && seenObjects < 600) {
+        const { node, depth } = queue.shift();
+        if (!node || typeof node !== "object" || visited.has(node)) continue;
+        visited.add(node);
+        seenObjects++;
+        if (depth > 6) continue;
+        if (!Array.isArray(node)) {
+          if (
+            node.topGallery || node.galleryList || node.viewImageData ||
+            node.imageUrls || node.additionalImages || node.detailGallery ||
+            node.gallery || node.skuList || node.skus ||
+            (node.goodsName && (node.hdThumbUrl || node.thumbUrl || node.sku))
+          ) {
+            scanGoodsAndSku(node);
+            if (!hydratedTitle && typeof node.goodsName === "string") {
+              hydratedTitle = cleanText(node.goodsName);
+            }
+            if (!hydratedBrand && typeof node.brandName === "string") {
+              hydratedBrand = cleanText(node.brandName);
+            }
+          }
+          const keys = Object.keys(node);
+          for (const k of keys) {
+            if (skipKeyRe.test(k)) continue;
+            const child = node[k];
+            if (child && typeof child === "object") {
+              queue.push({ node: child, depth: depth + 1 });
+            }
+          }
+        }
+      }
+    }
+
+    debugHydratedCount = hydratedImages.length;
+
+    // Fallback: leer arrays JSON de galería/SKU en <script> inline de Temu cuando window.rawData no está expuesto
+    if (isTemu && hydratedImages.length < 2) {
+      const scripts = document.querySelectorAll("script:not([src])");
+      const targetKeyRe = /"(?:gallery|topGallery|galleryList|viewImageData|imageUrls|detailGallery|sku|skuList)"\s*:\s*\[/g;
+      const recStopRe = /"(?:recommend|recGoods|goodsList|similarItems|relatedGoods)"\s*:/;
+      const extractJsonArraySlice = (text, startBracketIdx, maxLen = 60000) => {
+        let depth = 0;
+        let inStr = false;
+        let esc = false;
+        const limit = Math.min(text.length, startBracketIdx + maxLen);
+        for (let i = startBracketIdx; i < limit; i++) {
+          const ch = text[i];
+          if (esc) { esc = false; continue; }
+          if (ch === "\\" && inStr) { esc = true; continue; }
+          if (ch === '"') { inStr = !inStr; continue; }
+          if (inStr) continue;
+          if (ch === "[") depth++;
+          else if (ch === "]") {
+            depth--;
+            if (depth === 0) return text.slice(startBracketIdx, i + 1);
+          }
+        }
+        return "";
+      };
+      for (const sc of scripts) {
+        const typeAttr = (sc.getAttribute?.("type") || "").toLowerCase();
+        if (typeAttr.includes("ld+json")) continue;
+        const rawTxt = sc.textContent || "";
+        if (!rawTxt || rawTxt.length < 40) continue;
+        if (!/(?:goodsName|initDataObj|rawData|topGallery|"gallery"\s*:)/.test(rawTxt)) continue;
+        const recMatch = recStopRe.exec(rawTxt);
+        const searchSlice = recMatch && recMatch.index > 200 ? rawTxt.slice(0, recMatch.index) : rawTxt;
+        targetKeyRe.lastIndex = 0;
+        let km;
+        while ((km = targetKeyRe.exec(searchSlice)) !== null) {
+          const bracketIdx = searchSlice.indexOf("[", km.index);
+          if (bracketIdx < 0) continue;
+          const arrSlice = extractJsonArraySlice(searchSlice, bracketIdx);
+          if (!arrSlice) continue;
+          const beforeCount = hydratedImages.length;
+          try {
+            const parsedArr = JSON.parse(arrSlice);
+            if (Array.isArray(parsedArr)) {
+              for (const entry of parsedArr) {
+                if (typeof entry === "string") pushHydratedImg(entry);
+                else if (entry && typeof entry === "object") {
+                  if (entry.type === 2 || entry.videoUrl || entry.isVideo) continue;
+                  pushHydratedMediaItem(entry);
+                  if (Array.isArray(entry.specs)) {
+                    for (const sp of entry.specs) {
+                      if (!sp || typeof sp !== "object" || sp.type === 2 || sp.videoUrl || sp.isVideo) continue;
+                      [sp.hdThumbUrl, sp.thumbUrl, sp.skuThumbUrl, sp.picUrl, sp.imgUrl, sp.imageUrl].forEach(pushHydratedImg);
+                    }
+                  }
+                }
+              }
+            }
+          } catch (_) {
+            const urlRe = /https?:\/\/[^"'\\\s]*kwcdn\.com\/product\/[^"'\\\s)]+/gi;
+            let um;
+            while ((um = urlRe.exec(arrSlice)) !== null) {
+              pushHydratedImg(um[0]);
+            }
+          }
+          debugScriptCount += Math.max(0, hydratedImages.length - beforeCount);
+          if (hydratedImages.length >= 25) break;
+        }
+        if (hydratedImages.length >= 25) break;
       }
     }
 
@@ -889,6 +1037,32 @@ export function extractStoreProductFromPage() {
     '[data-testid*="cart"]'
   ].join(", ");
 
+  const HARD_EXCLUDED_ATTR_RE = /(recommend|related|similar|interest|explore|cross-sell|upsell|review|comment|cart|drawer|mini-cart)/i;
+  const isNodeHardExcludedBeforeRoot = (node, stopAtHero = true) => {
+    let cur = node;
+    let depth = 0;
+    while (cur && cur !== document.body && depth < 10) {
+      // No excluir wrappers globales de página que contienen el título o la foto principal
+      if (stopAtHero && ((titleNode && cur.contains?.(titleNode)) || (mainHeroImg && cur.contains?.(mainHeroImg)))) {
+        return false;
+      }
+      if (!stopAtHero && titleNode && cur.contains?.(titleNode)) {
+        return false;
+      }
+      const tag = (cur.tagName || "").toUpperCase();
+      if (tag === "FOOTER" || tag === "ASIDE" || cur.getAttribute?.("role") === "complementary") {
+        return true;
+      }
+      const attrs = `${cur.className || ""} ${cur.id || ""} ${cur.getAttribute?.("data-testid") || ""}`;
+      if (HARD_EXCLUDED_ATTR_RE.test(attrs)) {
+        return true;
+      }
+      cur = cur.parentElement;
+      depth++;
+    }
+    return false;
+  };
+
   const isTargetAfterHeading = (headingEl, targetEl, ancestorEl) => {
     if (!headingEl || !targetEl) return false;
     if (headingEl === targetEl || headingEl.contains?.(targetEl)) return true;
@@ -920,17 +1094,88 @@ export function extractStoreProductFromPage() {
     return !(titleNode && ancestorEl?.contains?.(titleNode));
   };
 
+  const extractImgUrl = (img) => {
+    const srcsetLast = (img.getAttribute?.("srcset") || "")
+      .split(",")
+      .map(s => s.trim().split(/\s+/)[0])
+      .filter(Boolean)
+      .pop();
+    let pictureSrc = "";
+    try {
+      const pic = img.parentElement && img.parentElement.tagName === "PICTURE"
+        ? img.parentElement
+        : (img.closest ? img.closest("picture") : null);
+      if (pic && pic.querySelectorAll) {
+        const sources = Array.from(pic.querySelectorAll("source[srcset]"));
+        for (const sEl of sources) {
+          const candidate = (sEl.getAttribute?.("srcset") || "")
+            .split(",")
+            .map(s => s.trim().split(/\s+/)[0])
+            .filter(Boolean)
+            .pop();
+          if (candidate) { pictureSrc = candidate; break; }
+        }
+      }
+    } catch (_) {}
+    return img.getAttribute?.("data-src") || img.getAttribute?.("data-original") || img.getAttribute?.("data-lazy-src") || srcsetLast || pictureSrc || img.currentSrc || img.src;
+  };
+
+  // Identificar primero el verdadero hero por tamaño renderizado (evita confundir miniatura 64x64 con naturalWidth 800)
+  const allDomImgs = Array.from(document.querySelectorAll("img"));
+  let mainHeroImg = null;
+  let mainHeroArea = 0;
+  let debugDomKwcdnCount = 0;
+  let debugExcludedCount = 0;
+  for (const img of allDomImgs) {
+    const rawSrc = normalizeUrl(extractImgUrl(img));
+    if (isTemu && /kwcdn\.com/i.test(rawSrc)) debugDomKwcdnCount++;
+    if (!rawSrc || junkRe.test(rawSrc) || videoUrlRe.test(rawSrc)) continue;
+    if (isTemu && !/kwcdn\.com/i.test(rawSrc)) continue;
+    if (isAli && !/alicdn\.com/i.test(rawSrc)) continue;
+    if (isNodeHardExcludedBeforeRoot(img, false)) continue;
+    const rect = img.getBoundingClientRect ? img.getBoundingClientRect() : { width: 0, height: 0, top: 0 };
+    if (rect.width >= 200 && rect.height >= 200 && rect.top > -300 && rect.top < 1000) {
+      const area = rect.width * rect.height;
+      if (area > mainHeroArea) {
+        mainHeroArea = area;
+        mainHeroImg = img;
+      }
+    }
+  }
+  if (!mainHeroImg) {
+    mainHeroImg = allDomImgs.find(img => {
+      if (isNodeHardExcludedBeforeRoot(img, false)) return false;
+      const src = normalizeUrl(extractImgUrl(img));
+      if (!src || junkRe.test(src) || videoUrlRe.test(src)) return false;
+      const rect = img.getBoundingClientRect ? img.getBoundingClientRect() : { width: 0, height: 0, top: 0 };
+      const w = Math.max(img.naturalWidth || 0, rect.width || 0);
+      const h = Math.max(img.naturalHeight || 0, rect.height || 0);
+      return w >= 180 && h >= 180 && (!rect.top || (rect.top > -600 && rect.top < 1400)) && (isTemu ? /kwcdn\.com/i.test(src) : (isAli ? /alicdn\.com/i.test(src) : true));
+    }) || null;
+  }
+
   const isExcludedImageNode = (img) => {
     if (!img) return true;
     const protectCarousel = isProductCarouselHint(img);
-    if (img.closest && img.closest(HARD_EXCLUDED_ANCESTOR_SELECTOR)) return true;
-    if (!protectCarousel && img.closest && img.closest('header, nav, [role="navigation"], [class*="sidebar"]')) return true;
+    if (isNodeHardExcludedBeforeRoot(img, true)) {
+      debugExcludedCount++;
+      return true;
+    }
+    if (!protectCarousel && img.closest && img.closest('header, nav, [role="navigation"]')) {
+      debugExcludedCount++;
+      return true;
+    }
 
     let cur = img.parentElement;
     let depth = 0;
-    while (cur && cur !== document.body && depth < 10) {
-      const attrs = `${cur.className || ""} ${cur.id || ""} ${cur.getAttribute?.("data-testid") || ""} ${cur.getAttribute?.("aria-label") || ""}`;
+    while (cur && cur !== document.body && depth < 8) {
+      // Un contenedor que envuelve el título o la foto principal es un layout global de página, nunca un widget de recomendados/carrito
+      if ((titleNode && cur.contains?.(titleNode)) || (mainHeroImg && cur.contains?.(mainHeroImg))) {
+        break;
+      }
+      const attrs = `${cur.className || ""} ${cur.id || ""} ${cur.getAttribute?.("data-testid") || ""}`;
       if (/(recommend|related|similar|interest|explore|more-to-love|cross-sell|upsell|review|comment|cart|drawer|footer)/i.test(attrs)) {
+        debugExcludedCount++;
         return true;
       }
       const isNavOrSiteHeader = /\b(?:navbar|site-nav|top-nav|header-nav|footer-nav)\b/i.test(attrs) ||
@@ -938,6 +1183,7 @@ export function extractStoreProductFromPage() {
       const isNonMediaSidebar = /sidebar/i.test(attrs) && !/(?:gallery|thumb|media|product|sku|variant)[-_]?sidebar/i.test(attrs);
       const isPureRatingNode = /rating/i.test(attrs) && !(cur.querySelector && cur.querySelector('[role="radiogroup"], [class*="sku"], [class*="variant"], [data-testid*="sku"], [class*="gallery"]'));
       if (!protectCarousel && (isNavOrSiteHeader || isNonMediaSidebar || isPureRatingNode)) {
+        debugExcludedCount++;
         return true;
       }
 
@@ -946,6 +1192,7 @@ export function extractStoreProductFromPage() {
       for (const h of headings) {
         if (titleNode && h === titleNode) continue;
         if (EXCLUDED_SECTION_RE.test(cleanText(h.textContent)) && isTargetAfterHeading(h, img, cur)) {
+          debugExcludedCount++;
           return true;
         }
       }
@@ -953,7 +1200,10 @@ export function extractStoreProductFromPage() {
       const prev = cur.previousElementSibling;
       if (prev && (!titleNode || !prev.contains(titleNode))) {
         const prevTxt = cleanText(prev.textContent);
-        if (prevTxt.length <= 80 && EXCLUDED_SECTION_RE.test(prevTxt)) return true;
+        if (prevTxt.length <= 80 && EXCLUDED_SECTION_RE.test(prevTxt)) {
+          debugExcludedCount++;
+          return true;
+        }
       }
       cur = cur.parentElement;
       depth++;
@@ -969,15 +1219,6 @@ export function extractStoreProductFromPage() {
     if (seen.has(u)) return;
     seen.add(u);
     images.push(u);
-  };
-
-  const extractImgUrl = (img) => {
-    const srcsetLast = (img.getAttribute("srcset") || "")
-      .split(",")
-      .map(s => s.trim().split(/\s+/)[0])
-      .filter(Boolean)
-      .pop();
-    return img.getAttribute("data-src") || img.getAttribute("data-original") || img.getAttribute("data-lazy-src") || srcsetLast || img.currentSrc || img.src;
   };
 
   const extractBgUrls = (el) => {
@@ -1097,30 +1338,27 @@ export function extractStoreProductFromPage() {
   }
 
   // Respaldo geométrico: en Temu se ejecuta siempre mientras haya < 20 fotos (no abortar por og:image + ld+json + 1 hero)
+  let excludedCutoffTop = Infinity;
   if ((isTemu && images.length < 20) || (!isTemu && images.length < 3)) {
-    const allImgs = Array.from(document.querySelectorAll("img"));
-    const mainHeroImg = allImgs.find(img => {
-      if (isExcludedImageNode(img)) return false;
-      const src = normalizeUrl(extractImgUrl(img));
-      if (!src || junkRe.test(src)) return false;
-      const rect = img.getBoundingClientRect ? img.getBoundingClientRect() : { width: 0, height: 0, top: 0 };
-      const w = Math.max(img.naturalWidth || 0, rect.width || 0);
-      const h = Math.max(img.naturalHeight || 0, rect.height || 0);
-      return w >= 180 && h >= 180 && (!rect.top || (rect.top > -600 && rect.top < 1400)) && (isTemu ? /kwcdn\.com/i.test(src) : (isAli ? /alicdn\.com/i.test(src) : true));
-    });
+    const allImgs = allDomImgs;
     const mainHeroRect = mainHeroImg?.getBoundingClientRect ? mainHeroImg.getBoundingClientRect() : null;
     const titleRect = titleNode?.getBoundingClientRect ? titleNode.getBoundingClientRect() : null;
+    const minCutoffFloor = Math.max(480, (mainHeroRect?.bottom || 520) - 40);
 
-    let excludedCutoffTop = Infinity;
     const sectionHeadingNodes = document.querySelectorAll(
       'h2, h3, h4, [role="heading"], [class*="recommend"], [class*="related"], [class*="interest"], [class*="explore"], [data-testid*="recommend"], [data-testid*="related"], [data-testid*="interest"]'
     );
     for (const secEl of sectionHeadingNodes) {
       if (!secEl || (titleNode && secEl === titleNode)) continue;
-      const isExcludedCls = /recommend|related|interest|explore/i.test(`${secEl.className || ""} ${secEl.getAttribute?.("data-testid") || ""}`);
-      if (!isExcludedCls && !EXCLUDED_SECTION_RE.test(cleanText(secEl.textContent))) continue;
+      const tag = (secEl.tagName || "").toUpperCase();
+      const isHeadingTag = tag === "H2" || tag === "H3" || tag === "H4" || (secEl.getAttribute?.("role") === "heading");
       const r = secEl.getBoundingClientRect ? secEl.getBoundingClientRect() : null;
-      if (r && r.top > 120 && (!mainHeroRect || r.top > mainHeroRect.top + 80)) {
+      const txt = cleanText(secEl.textContent);
+      const isRealHeader = isHeadingTag || (r && r.width >= 200 && txt.length > 0 && txt.length <= 80 && EXCLUDED_SECTION_RE.test(txt));
+      if (!isRealHeader) continue;
+      const isExcludedCls = /recommend|related|interest|explore/i.test(`${secEl.className || ""} ${secEl.getAttribute?.("data-testid") || ""}`);
+      if (!isExcludedCls && !EXCLUDED_SECTION_RE.test(txt)) continue;
+      if (r && r.top >= minCutoffFloor) {
         excludedCutoffTop = Math.min(excludedCutoffTop, r.top);
       }
     }
@@ -1138,7 +1376,7 @@ export function extractStoreProductFromPage() {
         if (rect.top >= excludedCutoffTop - 8) continue;
         if (isTemu) {
           if (mainHeroRect && mainHeroRect.height >= 150) {
-            if ((rect.bottom || rect.top) < mainHeroRect.top - 180 || rect.top > mainHeroRect.bottom + 420) continue;
+            if ((rect.bottom || rect.top) < mainHeroRect.top - 220 || rect.top > mainHeroRect.bottom + 480) continue;
           } else if (titleRect && titleRect.height > 0) {
             if ((rect.bottom || rect.top) < titleRect.top - 450 || rect.top > titleRect.bottom + 650) continue;
           } else if (rect.top < -400 || rect.top > 1100) {
@@ -1146,6 +1384,8 @@ export function extractStoreProductFromPage() {
           }
           if (rect.right !== undefined && rect.right < -50) continue;
           if (rect.left > vw + 50) continue;
+          const inSkuBox = Boolean(img.closest && img.closest('[role="radiogroup"], [class*="sku"], [data-testid*="sku"], [class*="variant"], [class*="swatch"]'));
+          if (!inSkuBox && rect.left > vw * 0.86) continue;
         } else {
           if (rect.top < 50 || rect.top > 1050 || rect.left >= vw * 0.75 || rect.left > vw * 0.78) continue;
         }
@@ -1297,6 +1537,15 @@ export function extractStoreProductFromPage() {
     priceCurrency,
     isNio,
     images: images.slice(0, 20),
-    specs: specs.slice(0, 35)
+    specs: specs.slice(0, 35),
+    _debug: {
+      rawDataKeys: debugRawDataKeys,
+      hydratedCount: debugHydratedCount,
+      scriptCount: debugScriptCount,
+      domKwcdnCount: debugDomKwcdnCount,
+      excludedCount: debugExcludedCount,
+      cutoffTop: Number.isFinite(excludedCutoffTop) ? Math.round(excludedCutoffTop) : null,
+      finalCount: Math.min(images.length, 20)
+    }
   };
 }

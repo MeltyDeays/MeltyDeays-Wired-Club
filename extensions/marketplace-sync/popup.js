@@ -2063,7 +2063,12 @@ document.getElementById("btn-scan-store-product")?.addEventListener("click", asy
       return;
     }
 
+    const d = rawProduct._debug;
+    const dbgMsg = d
+      ? ` (raw:${d.hydratedCount} script:${d.scriptCount} kwcdnDOM:${d.domKwcdnCount} excl:${d.excludedCount}${d.cutoffTop != null ? ` cut:${d.cutoffTop}` : ""})`
+      : "";
     setStoreScanProgress(65, `Extracción lista (${rawProduct.images?.length || 0} fotos). Guardando borrador en la web...`);
+    log(`📷 Fotos: ${rawProduct.images?.length || 0}${dbgMsg}`);
     chrome.runtime.sendMessage({
       action: "SAVE_STORE_DRAFT_TO_FIRESTORE",
       rawProduct,

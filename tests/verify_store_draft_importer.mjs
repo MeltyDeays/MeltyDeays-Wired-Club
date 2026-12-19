@@ -10,8 +10,10 @@ import {
   normalizeStoreDraftPayload,
   extractStoreProductFromPage
 } from "../extensions/marketplace-sync/store-scraper.js";
-import { saveStoreDraft } from "../extensions/marketplace-sync/firebase-api.js";
+import { saveStoreDraft, upgradeImageUrlToMasterHd } from "../extensions/marketplace-sync/firebase-api.js";
 import groqCopyHandler from "../api/groq-copy.js";
+import searchProductImagesHandler from "../api/search-product-images.js";
+import syncFacebookHandler from "../api/sync-facebook.js";
 import { RewardModel } from "../js/models/RewardModel.js";
 import { parseQuickDraftPaste } from "../js/utils/PriceNormalizer.js";
 
@@ -1116,6 +1118,435 @@ assert.ok((popupJs.match(/world:\s*"MAIN"/g) || []).length >= 2, "popup.js debe 
     globalThis.document = origDoc;
     globalThis.location = origLoc;
     globalThis.window = origWin;
+    globalThis.fetch = origFetch;
+  }
+}
+
+// Regresión: anidamiento alternativo window.rawData (store.goods.topGallery + skuList[].specs[].hdThumbUrl) y fallback <script> inline
+{
+  const origDoc = globalThis.document;
+  const origLoc = globalThis.location;
+  const origWin = globalThis.window;
+
+  globalThis.document = {
+    title: "Depiladora IPL LEFINEE",
+    body: {},
+    querySelector: () => null,
+    querySelectorAll: () => []
+  };
+  globalThis.location = { hostname: "www.temu.com", href: "https://www.temu.com/ni/lefinee-alt.html" };
+  globalThis.window = {
+    innerWidth: 1440,
+    rawData: {
+      pageData: {
+        activeGoods: {
+          goodsName: "Depiladora IPL LEFINEE Pro",
+          brandName: "LEFINEE",
+          topGallery: [
+            { url: "https://img.kwcdn.com/product/alt-1.jpg?imageView2/2/w/800" },
+            { url: "https://img.kwcdn.com/product/alt-2.jpg?x-oss-process=image/resize,w_400" },
+            { url: "https://img.kwcdn.com/product/alt-video.mp4", type: 2 }
+          ],
+          skuList: [
+            { specs: [{ hdThumbUrl: "https://img.kwcdn.com/product/alt-sku-1.jpg?foo=bar" }] }
+          ]
+        },
+        recGoods: {
+          gallery: [{ url: "https://img.kwcdn.com/product/decoy-rec.jpg" }]
+        }
+      }
+    }
+  };
+  try {
+    const out = extractStoreProductFromPage();
+    assert.deepEqual(out.images, [
+      "https://img.kwcdn.com/product/alt-1.jpg",
+      "https://img.kwcdn.com/product/alt-2.jpg",
+      "https://img.kwcdn.com/product/alt-sku-1.jpg"
+    ], "BFS debe capturar topGallery + skuList[].specs[].hdThumbUrl e ignorar recGoods/videos");
+    assert.equal(out.detectedBrand, "LEFINEE");
+    assert.ok(out._debug && out._debug.hydratedCount >= 3, "Debe exponer telemetría _debug compacta");
+
+    // Fallback <script> inline cuando window.rawData no está definido
+    globalThis.window = { innerWidth: 1440 };
+    const inlineScript = {
+      getAttribute: () => "",
+      textContent: 'window.__PAYLOAD__ = {"goodsName":"Depiladora IPL","gallery":[{"url":"https://img.kwcdn.com/product/sc-1.jpg?imageView2/2/w/200"},{"url":"https://img.kwcdn.com/product/sc-2.jpg"},{"url":"https://img.kwcdn.com/product/sc-vid.mp4","type":2}],"sku":[{"thumbUrl":"https://img.kwcdn.com/product/sc-sku.jpg"}],"recommend":[{"url":"https://img.kwcdn.com/product/sc-decoy.jpg"}]};'
+    };
+    globalThis.document = {
+      title: "Depiladora IPL",
+      body: {},
+      querySelector: () => null,
+      querySelectorAll: (sel) => sel === "script:not([src])" ? [inlineScript] : []
+    };
+    const outScript = extractStoreProductFromPage();
+    assert.deepEqual(outScript.images, [
+      "https://img.kwcdn.com/product/sc-1.jpg",
+      "https://img.kwcdn.com/product/sc-2.jpg",
+      "https://img.kwcdn.com/product/sc-sku.jpg"
+    ], "Fallback <script> debe extraer gallery + sku y frenar antes de recommend");
+    assert.ok(outScript._debug && outScript._debug.scriptCount >= 3);
+  } finally {
+    globalThis.document = origDoc;
+    globalThis.location = origLoc;
+    globalThis.window = origWin;
+  }
+}
+
+// Regresión: trampas reales de sobre-exclusión en Temu (wrapper pdp-cart-review-layout, badge Recomendado en top:180, miniatura 64x64 natW:800, <picture><source srcset>)
+{
+  const origDoc = globalThis.document;
+  const origLoc = globalThis.location;
+  const origWin = globalThis.window;
+
+  const makeEl = (tag, { cls = "", attrs = {}, rect = { top: 0, left: 0, width: 0, height: 0 }, natW = 0, natH = 0, text = "", children = [] } = {}) => {
+    const el = {
+      tagName: tag.toUpperCase(),
+      className: cls,
+      id: attrs.id || "",
+      textContent: text,
+      naturalWidth: natW,
+      naturalHeight: natH,
+      src: attrs.src || "",
+      currentSrc: attrs.src || "",
+      children,
+      parentElement: null,
+      previousElementSibling: null,
+      nodeType: 1,
+      getAttribute: (k) => attrs[k] ?? null,
+      getBoundingClientRect: () => ({ ...rect, right: rect.left + rect.width, bottom: rect.top + rect.height }),
+      contains(target) {
+        if (this === target) return true;
+        return this.children.some(c => c.contains?.(target));
+      },
+      querySelector(sel) { return this.querySelectorAll(sel)[0] || null; },
+      querySelectorAll(sel) {
+        const out = [];
+        const parts = sel.split(",").map(s => s.trim()).filter(Boolean);
+        const matchSimple = (n, p) => {
+          if (p === "img") return n.tagName === "IMG";
+          if (p === "h2" || p === "h3" || p === "h4") return n.tagName === p.toUpperCase();
+          if (p === "source[srcset]") return n.tagName === "SOURCE" && Boolean(n.getAttribute("srcset"));
+          if (p === "h1") return n.tagName === "H1";
+          if (p === '[role="heading"]') return n.getAttribute("role") === "heading";
+          if (p.includes("recommended") || p.includes("recommend")) return /recommend/i.test(n.className);
+          if (p.includes("interest")) return /interest/i.test(n.className);
+          if (p.includes("related")) return /related/i.test(n.className);
+          if (p.includes("explore")) return /explore/i.test(n.className);
+          return false;
+        };
+        const walk = (n) => {
+          for (const ch of n.children || []) {
+            if (parts.some(p => matchSimple(ch, p))) out.push(ch);
+            walk(ch);
+          }
+        };
+        walk(this);
+        return out;
+      },
+      closest(sel) {
+        const parts = sel.split(",").map(s => s.trim()).filter(Boolean);
+        let cur = this;
+        while (cur) {
+          for (const p of parts) {
+            if (p === '[role="radiogroup"]' && cur.getAttribute("role") === "radiogroup") return cur;
+            const mCls = p.match(/^\[class\*="([^"]+)"\]$/);
+            if (mCls && String(cur.className || "").toLowerCase().includes(mCls[1].toLowerCase())) return cur;
+            if (p === "footer" && cur.tagName === "FOOTER") return cur;
+            if (p === "header" && cur.tagName === "HEADER") return cur;
+            if (p === "nav" && cur.tagName === "NAV") return cur;
+          }
+          cur = cur.parentElement;
+        }
+        return null;
+      }
+    };
+    children.forEach((c, idx) => {
+      c.parentElement = el;
+      c.previousElementSibling = idx > 0 ? children[idx - 1] : null;
+    });
+    return el;
+  };
+
+  const thumb1 = makeEl("img", { attrs: { src: "https://img.kwcdn.com/product/trap-t1.jpg?imageView2/2/w/120" }, natW: 800, natH: 800, rect: { top: 120, left: 40, width: 64, height: 64 } });
+  const picSource = makeEl("source", { attrs: { srcset: "https://img.kwcdn.com/product/trap-t2-pic.jpg 2x" } });
+  const thumb2PicImg = makeEl("img", { attrs: {}, natW: 64, natH: 64, rect: { top: 200, left: 40, width: 64, height: 64 } });
+  const pictureWrap = makeEl("picture", { children: [picSource, thumb2PicImg] });
+  const heroMain = makeEl("img", { attrs: { src: "https://img.kwcdn.com/product/trap-hero.jpg?imageView2/2/w/800" }, natW: 1000, natH: 1000, rect: { top: 100, left: 130, width: 560, height: 560 } });
+  const topBadge = makeEl("span", { cls: "recommended-badge", text: "Recomendado", rect: { top: 180, left: 740, width: 90, height: 22 } });
+  const h1Node = makeEl("h1", { text: "Depiladora IPL LEFINEE", rect: { top: 110, left: 740, width: 480, height: 50 } });
+  const skuImg = makeEl("img", { attrs: { src: "https://img.kwcdn.com/product/trap-sku1.jpg?imageMogr2/thumbnail/80x80" }, natW: 40, natH: 40, rect: { top: 320, left: 1150, width: 40, height: 40 } });
+  const skuBox = makeEl("div", { attrs: { role: "radiogroup" }, rect: { top: 310, left: 1140, width: 120, height: 60 }, children: [skuImg] });
+  const belowH2 = makeEl("h2", { text: "Explora tus intereses", rect: { top: 1200, left: 40, width: 400, height: 40 } });
+  const belowImg = makeEl("img", { attrs: { src: "https://img.kwcdn.com/product/trap-decoy-below.jpg" }, natW: 300, natH: 300, rect: { top: 1260, left: 60, width: 220, height: 220 } });
+  const belowSection = makeEl("div", { children: [belowH2, belowImg], rect: { top: 1200, left: 40, width: 1300, height: 400 } });
+
+  // Wrapper global con nombre tramposo que envuelve hero + h1
+  const pageWrap = makeEl("div", {
+    cls: "pdp-cart-review-layout",
+    rect: { top: 0, left: 0, width: 1440, height: 1800 },
+    children: [thumb1, pictureWrap, heroMain, topBadge, h1Node, skuBox, belowSection]
+  });
+
+  globalThis.document = {
+    title: "Depiladora IPL LEFINEE",
+    body: pageWrap,
+    querySelector: (sel) => {
+      if (sel.includes("h1")) return h1Node;
+      return null;
+    },
+    querySelectorAll: (sel) => {
+      if (sel === "img") return [thumb1, thumb2PicImg, heroMain, skuImg, belowImg];
+      if (sel.includes("heading") || sel.includes("recommend")) return [topBadge, belowH2];
+      return [];
+    }
+  };
+  globalThis.location = { hostname: "www.temu.com", href: "https://www.temu.com/ni/trap-test.html" };
+  globalThis.window = { innerWidth: 1440 };
+
+  try {
+    const out = extractStoreProductFromPage();
+    assert.deepEqual(out.images.sort(), [
+      "https://img.kwcdn.com/product/trap-hero.jpg",
+      "https://img.kwcdn.com/product/trap-sku1.jpg",
+      "https://img.kwcdn.com/product/trap-t1.jpg",
+      "https://img.kwcdn.com/product/trap-t2-pic.jpg"
+    ].sort(), "Debe capturar hero, miniaturas (<picture> incluida) y SKU sin bloquearse por pdp-cart-review-layout ni badge Recomendado en top:180");
+    assert.ok(!out.images.some(u => u.includes("trap-decoy-below")), "Debe excluir Explora tus intereses debajo de y=1200");
+    assert.ok(out._debug.cutoffTop >= 1200, "cutoffTop no debe cortarse por un badge Recomendado en top:180");
+  } finally {
+    globalThis.document = origDoc;
+    globalThis.location = origLoc;
+    globalThis.window = origWin;
+  }
+}
+
+// 11. Regresión M2: no-fuga de _debug, upgradeImageUrlToMasterHd (kwcdn), world:"MAIN" AliExpress/genérica y contratos API
+{
+  const runMainWorld = new Function(
+    "document",
+    "location",
+    "window",
+    "getComputedStyle",
+    `return (${extractStoreProductFromPage.toString()})();`
+  );
+
+  // 11a. upgradeImageUrlToMasterHd limpia x-oss-process y cualquier query en kwcdn.com/product/
+  assert.equal(
+    upgradeImageUrlToMasterHd("https://img.kwcdn.com/product/open/x1.jpg?x-oss-process=image/resize,w_400"),
+    "https://img.kwcdn.com/product/open/x1.jpg"
+  );
+  assert.equal(
+    upgradeImageUrlToMasterHd("https://img.kwcdn.com/product/open/x2.jpg?foo=1&bar=2"),
+    "https://img.kwcdn.com/product/open/x2.jpg"
+  );
+
+  // 11b. AliExpress en world:"MAIN" + no-fuga de _debug en normalizeStoreDraftPayload y saveStoreDraft
+  const aliDoc = { title: "AliExpress", body: {}, querySelector: () => null, querySelectorAll: () => [] };
+  const aliOut = runMainWorld(
+    aliDoc,
+    { hostname: "www.aliexpress.com", href: "https://www.aliexpress.com/item/100500777.html" },
+    {
+      innerWidth: 1440,
+      runParams: {
+        data: {
+          titleModule: { subject: "GameSir G8 Galileo Control Móvil" },
+          imageModule: {
+            imagePathList: [
+              "https://ae01.alicdn.com/kf/S111.jpg_220x220.jpg_.avif",
+              "https://ae01.alicdn.com/kf/S222.png_640x640.png_.webp"
+            ]
+          },
+          specsModule: {
+            props: [
+              { attrName: "Marca", attrValue: "GameSir" },
+              { attrName: "Conexión", attrValue: "USB-C" }
+            ]
+          },
+          priceModule: { formatedActivityPrice: "$49.99" }
+        }
+      }
+    },
+    () => ({ textDecorationLine: "none" })
+  );
+  assert.equal(aliOut.title, "GameSir G8 Galileo Control Móvil");
+  assert.equal(aliOut.detectedBrand, "GameSir");
+  assert.equal(aliOut.priceAmount, 49.99);
+  assert.equal(aliOut.priceCurrency, "USD");
+  assert.deepEqual(aliOut.images, ["https://ae01.alicdn.com/kf/S111.jpg", "https://ae01.alicdn.com/kf/S222.png"]);
+  assert.ok(aliOut.specs.some(s => s.includes("Conexión: USB-C")));
+  assert.ok(aliOut._debug && typeof aliOut._debug === "object", "extractStoreProductFromPage debe incluir _debug");
+
+  const aliNorm = normalizeStoreDraftPayload(aliOut, aliOut.sourceUrl, { id: "DRAFT-ALI-NOLEAK" });
+  assert.equal("_debug" in aliNorm, false, "normalizeStoreDraftPayload no debe incluir _debug");
+
+  const origFetch = globalThis.fetch;
+  let capturedFields = null;
+  globalThis.fetch = async (_url, opts) => {
+    capturedFields = JSON.parse(opts.body).fields;
+    return { ok: true, json: async () => ({ name: "projects/test/documents/dev_rewards_catalog/DRAFT-ALI-NOLEAK" }) };
+  };
+  try {
+    const saved = await saveStoreDraft({ ...aliNorm, _debug: aliOut._debug }, "dev_rewards_catalog");
+    assert.equal("_debug" in capturedFields, false, "saveStoreDraft no debe enviar _debug a Firestore");
+    assert.equal("_debug" in saved, false, "saveStoreDraft no debe retornar _debug");
+  } finally {
+    globalThis.fetch = origFetch;
+  }
+
+  // 11c. Tienda genérica (!isTemu && !isAli) en world:"MAIN" con JSON-LD, og:image y <picture><source srcset>
+  const makeNode = (tag, { cls = "", attrs = {}, text = "", children = [], natW = 400, natH = 400, rect = { top: 100, left: 100, width: 400, height: 400 } } = {}) => {
+    const el = {
+      nodeType: 1,
+      tagName: tag.toUpperCase(),
+      className: cls,
+      id: attrs.id || "",
+      textContent: text,
+      naturalWidth: natW,
+      naturalHeight: natH,
+      src: attrs.src || "",
+      currentSrc: attrs.src || "",
+      children,
+      parentElement: null,
+      previousElementSibling: null,
+      getAttribute: (k) => (k === "class" ? cls : (attrs[k] ?? null)),
+      getBoundingClientRect: () => ({ ...rect, right: rect.left + rect.width, bottom: rect.top + rect.height }),
+      contains(target) { return this === target || this.children.some(c => c.contains?.(target)); },
+      closest: () => null,
+      querySelector(sel) { return this.querySelectorAll(sel)[0] || null; },
+      querySelectorAll(sel) {
+        const out = [];
+        const parts = sel.split(",").map(s => s.trim()).filter(Boolean);
+        const match = (n, p) => {
+          if (p === "img") return n.tagName === "IMG";
+          if (p === "source[srcset]") return n.tagName === "SOURCE" && Boolean(n.getAttribute("srcset"));
+          if (p === 'script[type="application/ld+json"]') return n.tagName === "SCRIPT" && n.getAttribute("type") === "application/ld+json";
+          if (p === 'meta[property="og:image"]') return n.tagName === "META" && n.getAttribute("property") === "og:image";
+          if (p === '[class*="gallery"]') return /gallery/i.test(n.className);
+          return false;
+        };
+        const walk = (n) => {
+          for (const c of n.children || []) {
+            if (parts.some(p => match(c, p))) out.push(c);
+            walk(c);
+          }
+        };
+        walk(this);
+        return out;
+      }
+    };
+    children.forEach((c, i) => { c.parentElement = el; c.previousElementSibling = i > 0 ? children[i - 1] : null; });
+    return el;
+  };
+  const shopBody = makeNode("body", {
+    children: [
+      makeNode("script", {
+        attrs: { type: "application/ld+json" },
+        text: JSON.stringify({
+          "@type": "Product",
+          name: "Teclado Mecánico Keychron K2",
+          brand: { name: "Keychron" },
+          image: ["https://shop.example.com/img/k2-ld.jpg"],
+          offers: { price: "89.50", priceCurrency: "USD" }
+        })
+      }),
+      makeNode("meta", { attrs: { property: "og:image", content: "https://shop.example.com/img/k2-og.jpg" } }),
+      makeNode("div", {
+        cls: "product-gallery",
+        children: [
+          makeNode("picture", {
+            children: [
+              makeNode("source", { attrs: { srcset: "https://shop.example.com/img/k2-pic-1x.jpg 1x, https://shop.example.com/img/k2-pic-2x.jpg 2x" } }),
+              makeNode("img", { attrs: {} })
+            ]
+          })
+        ]
+      })
+    ]
+  });
+  const shopOut = runMainWorld(
+    { title: "Keychron K2", body: shopBody, querySelector: (s) => shopBody.querySelector(s), querySelectorAll: (s) => shopBody.querySelectorAll(s) },
+    { hostname: "shop.example.com", href: "https://shop.example.com/products/keychron-k2" },
+    { innerWidth: 1440 },
+    () => ({ textDecorationLine: "none" })
+  );
+  assert.equal(shopOut.title, "Teclado Mecánico Keychron K2");
+  assert.equal(shopOut.detectedBrand, "Keychron");
+  assert.equal(shopOut.priceAmount, 89.5);
+  assert.equal(shopOut.priceCurrency, "USD");
+  assert.ok(shopOut.images.includes("https://shop.example.com/img/k2-ld.jpg"));
+  assert.ok(shopOut.images.includes("https://shop.example.com/img/k2-og.jpg"));
+  assert.ok(shopOut.images.includes("https://shop.example.com/img/k2-pic-2x.jpg"));
+
+  // 11d. Contratos locales de los 3 endpoints sin red externa ni mutación Firestore
+  const invokeEndpoint = async (handler, req) => {
+    let statusCode = 0;
+    let payload = null;
+    const headers = {};
+    const res = {
+      setHeader: (k, v) => { headers[String(k).toLowerCase()] = v; },
+      status: (code) => {
+        statusCode = code;
+        return { json: (d) => { payload = d; }, end: () => {} };
+      }
+    };
+    await handler(req, res);
+    return { statusCode, payload, headers };
+  };
+
+  globalThis.fetch = async () => ({ ok: true, json: async () => ({ documents: [] }) });
+  try {
+    for (const [handler, badMethod] of [
+      [groqCopyHandler, "GET"],
+      [searchProductImagesHandler, "DELETE"],
+      [syncFacebookHandler, "DELETE"]
+    ]) {
+      const opt = await invokeEndpoint(handler, { method: "OPTIONS", headers: {} });
+      assert.equal(opt.statusCode, 200);
+      assert.equal(opt.headers["access-control-allow-origin"], "*");
+      assert.ok(opt.headers["access-control-allow-methods"]);
+      assert.ok(opt.headers["access-control-allow-headers"]);
+
+      const notAllowed = await invokeEndpoint(handler, { method: badMethod, headers: {} });
+      assert.equal(notAllowed.statusCode, 405);
+    }
+
+    assert.equal((await invokeEndpoint(groqCopyHandler, { method: "POST", body: "{invalid", headers: {} })).statusCode, 400);
+    assert.equal((await invokeEndpoint(searchProductImagesHandler, { method: "POST", body: "{invalid", headers: {} })).statusCode, 400);
+
+    const syncBadCol = await invokeEndpoint(syncFacebookHandler, {
+      method: "POST",
+      query: { collection: "invalid_probe" },
+      headers: { origin: "https://meltydeays-wired-club.vercel.app" },
+      body: {}
+    });
+    assert.equal(syncBadCol.statusCode, 400);
+    assert.equal(syncBadCol.payload.error, "Colección no permitida");
+
+    const syncBadJson = await invokeEndpoint(syncFacebookHandler, {
+      method: "POST",
+      query: { collection: "rewards_catalog" },
+      headers: { origin: "https://meltydeays-wired-club.vercel.app" },
+      body: "{invalid"
+    });
+    assert.equal(syncBadJson.statusCode, 400);
+
+    const imgPostEmpty = await invokeEndpoint(searchProductImagesHandler, { method: "POST", body: {}, headers: {} });
+    assert.equal(imgPostEmpty.statusCode, 400);
+    assert.equal(imgPostEmpty.payload.error, "Parámetro 'query' o 'q' requerido");
+
+    const imgGetEmpty = await invokeEndpoint(searchProductImagesHandler, { method: "GET", query: {}, headers: {} });
+    assert.equal(imgGetEmpty.statusCode, 400);
+    assert.equal(imgGetEmpty.payload.error, "Parámetro 'query' o 'q' requerido");
+
+    const imgSsrf = await invokeEndpoint(searchProductImagesHandler, {
+      method: "POST",
+      body: { action: "proxy-base64", url: "http://127.0.0.1/test.jpg" },
+      headers: {}
+    });
+    assert.equal(imgSsrf.statusCode, 400);
+    assert.equal(imgSsrf.payload.error, "URL inválida o no permitida para proxy");
+  } finally {
     globalThis.fetch = origFetch;
   }
 }

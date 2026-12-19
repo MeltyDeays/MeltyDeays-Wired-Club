@@ -58,7 +58,10 @@ export function upgradeImageUrlToMasterHd(url) {
 
   // 2. Temu / KWCDN: goods.jpeg?imageView2/2/w/800/q/70/format/avif -> .jpeg (master 1600px+ sin comprimir)
   if (clean.includes("kwcdn.com")) {
-    clean = clean.replace(/[?&](?:imageView2|imageMogr2).*$/i, "");
+    clean = clean.replace(/[?&](?:imageView2|imageMogr2|x-oss-process).*$/i, "");
+    if (clean.includes("kwcdn.com/product/")) {
+      clean = clean.replace(/\?.*$/, "");
+    }
   }
 
   // 3. Amazon: ._AC_SL1500_.jpg / ._AC_US40_.jpg -> ._AC_SL1500_.jpg
@@ -599,10 +602,11 @@ export async function saveStoreDraft(draftData, targetCollection = "rewards_cata
         items: normalizedComboItems
       }
     : null;
+  const { _debug: _ignoredDebug, ...cleanDraftData } = draftData || {};
   return {
     id: docId,
     collection: col,
-    ...draftData,
+    ...cleanDraftData,
     rewardType,
     isCombo,
     comboData,
