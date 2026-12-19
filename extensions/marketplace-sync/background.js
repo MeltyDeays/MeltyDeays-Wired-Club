@@ -1,6 +1,6 @@
 /* Service Worker en segundo plano (Manifest V3) */
 import { getWebProducts, getProductById, linkProductToFacebook, updateProductPriceFromFacebook, markProductSoldFromFacebook, reactivateProductInFirestore, saveStoreDraft, upgradeImageUrlToMasterHd } from "./firebase-api.js";
-import { normalizeStoreDraftPayload, getStoreLabel } from "./store-scraper.js";
+import { normalizeStoreDraftPayload, getStoreLabel, cleanStoreTitle, extractOfficialBrand } from "./store-scraper.js";
 
 const SYNC_ALARM_NAME = "HAIBANE_MARKETPLACE_SYNC_ALARM";
 const EXTENSION_ENABLED_KEY = "haibaneEnabled";
@@ -1649,7 +1649,7 @@ Responde ÚNICAMENTE un objeto JSON válido con las claves: "marketTitle", "comb
         const aiEndpoint = (stored?.aiCopyEndpoint && /^https?:\/\//i.test(stored.aiCopyEndpoint))
           ? stored.aiCopyEndpoint
           : "https://meltydeays-wired-club.vercel.app/api/groq-copy";
-        if (draft.rawDescription && draft.rawDescription.length >= 15) {
+        if (draft.rawDescription && draft.rawDescription.length >= 10) {
           const controller = new AbortController();
           const timer = setTimeout(() => controller.abort(), 12000);
           try {
@@ -1659,6 +1659,8 @@ Responde ÚNICAMENTE un objeto JSON válido con las claves: "marketTitle", "comb
               body: JSON.stringify({
                 action: "clean-catalog-description",
                 title: draft.title,
+                brand: draft.detectedBrand || draft.brand || "",
+                variant: draft.variant || "",
                 description: draft.rawDescription
               }),
               signal: controller.signal
@@ -1666,9 +1668,22 @@ Responde ÚNICAMENTE un objeto JSON válido con las claves: "marketTitle", "comb
             if (aiRes.ok) {
               const aiData = await aiRes.json();
               const cleaned = aiData?.catalogDescription || aiData?.cleanedDescription || "";
-              // Solo sobrescribir specs reales extraídas si respondió un modelo IA real (no el fallback genérico)
-              if (aiData?.aiProvider && cleaned && cleaned.trim().length >= 20) {
-                draft.description = cleaned.trim().slice(0, 3500);
+              // Solo sobrescribir specs/título si respondió un modelo IA real (no el fallback genérico)
+              if (aiData?.aiProvider) {
+                if (cleaned && cleaned.trim().length >= 20) {
+                  draft.description = cleaned.trim().slice(0, 3500);
+                }
+                if (typeof aiData.suggestedTitle === "string" && aiData.suggestedTitle.trim().length >= 4) {
+                  const nextTitle = cleanStoreTitle(aiData.suggestedTitle.trim(), draft.draftSource);
+                  if (nextTitle.length >= 4) draft.title = nextTitle;
+                }
+                if (typeof aiData.detectedBrand === "string" && aiData.detectedBrand.trim().length >= 2) {
+                  const nextBrand = extractOfficialBrand([aiData.detectedBrand], draft.title);
+                  if (nextBrand) {
+                    draft.detectedBrand = nextBrand;
+                    draft.brand = nextBrand;
+                  }
+                }
               }
             }
           } catch (_) {
@@ -1682,11 +1697,161 @@ Responde ÚNICAMENTE un objeto JSON válido con las claves: "marketTitle", "comb
         const summary = {
           id: saved.id,
           title: saved.title,
+          brand: saved.detectedBrand || saved.brand || "",
+          detectedBrand: saved.detectedBrand || saved.brand || "",
+          variant: saved.variant || "",
+          rewardType: saved.rewardType || "PARTIAL_DISCOUNT",
           source: saved.draftSource,
           sourceLabel: getStoreLabel(saved.draftSource),
           sourceUrl: saved.sourceUrl,
           priceUsd: saved.priceUsd,
           priceNio: saved.priceNio,
+          sourcePriceUsd: saved.sourcePriceUsd || 0,
+          sourcePriceNio: saved.sourcePriceNio || 0,
+          purchasePriceUsd: saved.purchasePriceUsd || 0,
+          imageCount: saved.images.length,
+          thumb: saved.imageUrl || "",
+          env,
+          collection: col,
+          createdAt: saved.createdAt
+        };
+        const prev = Array.isArray(stored?.recentStoreDrafts) ? stored.recentStoreDrafts : [];
+        const updatedRecent = [summary, ...prev.filter(item => item && item.id !== saved.id)].slice(0, 5);
+        await chrome.storage?.local?.set?.({ recentStoreDrafts: updatedRecent });
+
+        sendResponse({ success: true, draft: summary, recentDrafts: updatedRecent });
+      } catch (err) {
+        sendResponse({ success: false, error: err.message });
+      }
+    })();
+    return true;
+  }
+
+  if (request.action === "SAVE_STORE_COMBO_DRAFT_TO_FIRESTORE") {
+    (async () => {
+      try {
+        if (!(await isExtensionEnabled())) {
+          sendResponse({ success: false, error: "Extensión apagada. Enciéndela para crear combos." });
+          return;
+        }
+        const rawItems = Array.isArray(request.items) ? request.items : [];
+        if (rawItems.length < 2) {
+          sendResponse({ success: false, error: "Agrega al menos 2 productos para crear un borrador COMBO." });
+          return;
+        }
+        const stored = await chrome.storage?.local?.get(["targetCollection", "haibaneSyncEnv", "aiCopyEndpoint", "recentStoreDrafts"]);
+        const rawCol = request.collection || stored?.targetCollection || "rewards_catalog";
+        const col = rawCol === "dev_rewards_catalog" ? "dev_rewards_catalog" : "rewards_catalog";
+        const env = stored?.haibaneSyncEnv || (col.startsWith("dev_") ? "DEV" : "PROD");
+
+        const normalizedItems = rawItems.map((it, idx) => {
+          const norm = normalizeStoreDraftPayload(it, it.sourceUrl || "", { id: it.id || `item-${idx + 1}` });
+          return {
+            id: norm.id,
+            title: norm.title,
+            description: norm.rawDescription || norm.description || "",
+            imageUrl: norm.imageUrl || norm.images[0] || "",
+            images: norm.images,
+            priceUsd: norm.priceUsd,
+            sourcePriceUsd: norm.sourcePriceUsd || 0,
+            residualPriceUsd: norm.priceUsd,
+            residualDiscountPct: 0,
+            brand: norm.detectedBrand || norm.brand || "",
+            variant: norm.variant || "",
+            sourceUrl: norm.sourceUrl,
+            draftSource: norm.draftSource
+          };
+        });
+
+        const combinedImages = [...new Set(
+          normalizedItems.flatMap(it => (Array.isArray(it.images) && it.images.length ? it.images : [it.imageUrl])).filter(Boolean)
+        )].slice(0, 20);
+        const defaultTitle = String(request.title || "").trim() || `Combo ${normalizedItems.map(it => it.title.split(" ").slice(0, 3).join(" ")).slice(0, 2).join(" + ")}`.slice(0, 120);
+
+        const aiEndpoint = (stored?.aiCopyEndpoint && /^https?:\/\//i.test(stored.aiCopyEndpoint))
+          ? stored.aiCopyEndpoint
+          : "https://meltydeays-wired-club.vercel.app/api/groq-copy";
+        let finalTitle = defaultTitle;
+        let finalDescription = normalizedItems.map((it, idx) => `• Producto ${idx + 1}: ${it.title}`).join("\n");
+
+        const itemsContext = normalizedItems
+          .map((it, idx) => `PRODUCTO #${idx + 1}: ${it.title}${it.brand ? ` (${it.brand})` : ""}${it.variant ? ` [${it.variant}]` : ""}\nDESCRIPCIÓN: ${it.description || it.title}`)
+          .join("\n\n");
+
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), 14000);
+        try {
+          const aiRes = await fetch(aiEndpoint, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              action: "combine-combo-descriptions",
+              title: defaultTitle,
+              comboItems: normalizedItems.map(it => ({
+                title: it.title,
+                brand: it.brand,
+                variant: it.variant,
+                description: it.description
+              })),
+              description: itemsContext
+            }),
+            signal: controller.signal
+          });
+          if (aiRes.ok) {
+            const aiData = await aiRes.json();
+            if (typeof aiData?.combinedDescription === "string" && aiData.combinedDescription.trim().length > 20) {
+              finalDescription = aiData.combinedDescription.trim().slice(0, 3500);
+            }
+            if (!request.title && aiData?.aiProvider && typeof aiData?.suggestedComboTitle === "string" && aiData.suggestedComboTitle.trim().length >= 4) {
+              finalTitle = cleanStoreTitle(aiData.suggestedComboTitle.trim()) || finalTitle;
+            }
+          }
+        } catch (_) {
+          // Respaldo con descripción básica combinada
+        } finally {
+          clearTimeout(timer);
+        }
+
+        const sumSourceUsd = Number(normalizedItems.reduce((acc, it) => acc + (Number(it.sourcePriceUsd) || 0), 0).toFixed(2));
+        const explicitPromoUsd = Number(request.promoPriceUsd) > 0 ? Number(Number(request.promoPriceUsd).toFixed(2)) : 0;
+        const primarySourceUrl = normalizedItems.find(it => it.sourceUrl)?.sourceUrl || "";
+        const comboDraft = normalizeStoreDraftPayload(
+          {
+            title: finalTitle,
+            brand: normalizedItems.map(it => it.brand).find(Boolean) || "",
+            priceAmount: sumSourceUsd,
+            priceCurrency: "USD",
+            salePriceUsd: explicitPromoUsd,
+            images: combinedImages,
+            rawDescription: finalDescription,
+            rewardType: "COMBO",
+            comboData: {
+              promoPriceUsd: explicitPromoUsd,
+              maxDiscountPct: 0,
+              items: normalizedItems
+            }
+          },
+          primarySourceUrl
+        );
+        comboDraft.description = finalDescription;
+        comboDraft.rawDescription = itemsContext.slice(0, 3500);
+
+        const saved = await saveStoreDraft(comboDraft, col);
+        const summary = {
+          id: saved.id,
+          title: saved.title,
+          brand: saved.detectedBrand || saved.brand || "",
+          rewardType: "COMBO",
+          isCombo: true,
+          itemCount: normalizedItems.length,
+          source: saved.draftSource,
+          sourceLabel: `Combo (${normalizedItems.length})`,
+          sourceUrl: saved.sourceUrl,
+          priceUsd: saved.priceUsd,
+          priceNio: saved.priceNio,
+          sourcePriceUsd: saved.sourcePriceUsd || 0,
+          sourcePriceNio: saved.sourcePriceNio || 0,
+          purchasePriceUsd: saved.purchasePriceUsd || 0,
           imageCount: saved.images.length,
           thumb: saved.imageUrl || "",
           env,

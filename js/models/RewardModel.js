@@ -275,8 +275,16 @@ export class RewardModel {
     this.rawDescription = data.rawDescription || data.raw_description || data.description || "";
     this.category = data.category || "Gaming Hardware";
     this.isDraft = Boolean(data.isDraft || data.is_draft || false);
+    this.hasSelectedMold = Boolean(data.hasSelectedMold || data.has_selected_mold || false);
+    this.brand = data.brand || "";
+    this.detectedBrand = data.detectedBrand || data.detected_brand || "";
+    this.variant = data.variant || "";
+    this.brandVerified = data.brandVerified !== undefined ? Boolean(data.brandVerified) : (data.brand_verified !== undefined ? Boolean(data.brand_verified) : false);
     this.draftSource = data.draftSource || data.draft_source || "";
     this.sourceUrl = data.sourceUrl || data.source_url || "";
+    this.sourcePriceUsd = parseNum(data.sourcePriceUsd ?? data.source_price_usd, 0);
+    this.sourcePriceNio = parseNum(data.sourcePriceNio ?? data.source_price_nio, 0);
+    this.purchasePriceUsd = parseNum(data.purchasePriceUsd ?? data.purchase_price_usd, 0);
     this.syncSource = data.syncSource || data.sync_source || "";
     this.updatedAt = data.updatedAt || data.updated_at || new Date().toISOString();
   }
@@ -485,8 +493,17 @@ export class RewardModel {
       facebook_listing_id: this.facebookListingId,
       isDraft: this.isDraft,
       is_draft: this.isDraft,
+      hasSelectedMold: this.hasSelectedMold,
+      has_selected_mold: this.hasSelectedMold,
+      brand: this.brand,
+      detectedBrand: this.detectedBrand,
+      variant: this.variant,
+      brandVerified: this.brandVerified,
       draftSource: this.draftSource,
       sourceUrl: this.sourceUrl,
+      sourcePriceUsd: this.sourcePriceUsd,
+      sourcePriceNio: this.sourcePriceNio,
+      purchasePriceUsd: this.purchasePriceUsd,
       syncSource: this.syncSource,
       updated_at: this.updatedAt,
       updatedAt: this.updatedAt

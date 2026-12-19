@@ -26,7 +26,8 @@ export default async function handler(req, res) {
   const title = String(safeBody.title || "");
   const description = String(safeBody.description || "");
   const category = String(safeBody.category || "");
-  const brand = String(safeBody.brand || "");
+  const brand = String(safeBody.brand || "").trim();
+  const variant = String(safeBody.variant || "").trim();
   const priceUsd = Number(safeBody.priceUsd || 0) || 0;
   const priceNio = Number(safeBody.priceNio || 0) || 0;
   const isCombo = Boolean(safeBody.isCombo);
@@ -139,52 +140,122 @@ export default async function handler(req, res) {
     return null;
   }
 
-  // MODO 1: Limpieza y estructuración técnica para Catálogo Web (Facebook -> Web)
+  // MODO 1: Limpieza y estructuración técnica para Catálogo Web (Facebook / Tiendas -> Web)
   if (action === "clean-catalog-description") {
-    const fallbackDesc = `${title} verificado para miembros The Wired Club.
-• Estado: Artículo original verificado físicamente en tienda
-• Garantía: Cobertura oficial MeltyDeays por 30 días
-• Entrega: Entrega física y prueba técnica en mostrador`;
+    const cleanInputTitle = title
+      .replace(/([a-záéíóúñ0-9])(Almac[eé]n\s+local|Sin\s+cargos|Entrega\s+m[aá]s|Env[ií]o\s+gratis|Local\s+warehouse|Fastest\s+delivery|Free\s+shipping)/gi, "$1 $2")
+      .replace(/sin\s+cargos?\s+por\s+importaci[oó]n|no\s+import\s+charges?|almac[eé]n\s+local|local\s+warehouse|entrega\s+m[aá]s\s+r[aá]pida\s*:?\s*\d*\s*d[ií]as?\s*h[aá]biles?|fastest\s+delivery\s*:?\s*\d*\s*business\s*days?|env[ií]o\s+(?:gratis|r[aá]pido)|free\s+shipping|oferta\s+rel[aá]mpago|m[aá]s\s+vendido|tienda\s+oficial\s+de\s+[^\s|•,]+/gi, " ")
+      .replace(/\s*[-|–—]\s*(AliExpress|Temu|Amazon(\.[a-z.]+)?|eBay|SHEIN).*$/i, "")
+      .replace(/\s{2,}/g, " ")
+      .replace(/^[\s\-–—:|•,.;/]+|[\s\-–—:|•,.;/]+$/g, "")
+      .trim() || title.trim();
+
+    const extractBrandDeterministic = () => {
+      const cand = brand.replace(/^(?:tienda\s+oficial\s+de|official\s+store\s+(?:of|by)|marca\s*:|brand\s*:)\s*/i, "").trim();
+      if (cand && cand.length >= 2 && !/^(?:temu|aliexpress|amazon|ebay|shop\d+|store\d+)$/i.test(cand)) return cand;
+      const officialInTitle = title.match(/(?:tienda\s+oficial\s+de|official\s+store\s+(?:of|by))\s+([A-Za-z0-9À-ÿ&+\-._]{2,30})/i);
+      if (officialInTitle) return officialInTitle[1].trim();
+      const upperMatch = cleanInputTitle.match(/\b([A-Z]{3,16})\b/);
+      const stopUpper = new Set(["IPL", "LED", "USB", "RGB", "LCD", "HD", "FHD", "UHD", "PRO", "MAX", "MINI", "PLUS", "WIFI", "GPS", "SSD", "RAM", "CPU", "GPU"]);
+      if (upperMatch && !stopUpper.has(upperMatch[1])) return upperMatch[1];
+      return "";
+    };
+
+    const fallbackBrand = extractBrandDeterministic();
+    const fallbackSuggestedTitle = (() => {
+      let base = cleanInputTitle.slice(0, 90).trim();
+      if (fallbackBrand && !new RegExp(`\\b${fallbackBrand.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\b`, "i").test(base)) {
+        base = `${base} ${fallbackBrand}`.trim();
+      }
+      return base.slice(0, 110);
+    })();
+
+    const cleanRawLines = (description || "")
+      .split(/\r?\n/)
+      .map(l => l.replace(/^[•\-\*▸✓✔]\s*/, "").trim())
+      .filter(l => l.length >= 5 && !/(sin\s+cargos?\s+por\s+importaci[oó]n|almac[eé]n\s+local|env[ií]o\s+gratis|free\s+shipping|cupon|oferta\s+rel[aá]mpago|whatsapp|inbox)/i.test(l))
+      .slice(0, 8);
+
+    const fallbackBullets = cleanRawLines.length > 0
+      ? cleanRawLines.map(l => (l.includes(":") ? `• ${l}` : `• Especificación: ${l}`)).join("\n")
+      : `• Estado: Artículo original verificado físicamente en tienda\n• Garantía: Cobertura oficial MeltyDeays por 30 días`;
+
+    const fallbackDesc = `${fallbackSuggestedTitle}${variant ? ` (${variant})` : ""} verificado para miembros The Wired Club.\n${fallbackBullets}`;
 
     if (GROQ_KEYS.length === 0 && OPENROUTER_KEYS.length === 0) {
-      return res.status(200).json({ catalogDescription: fallbackDesc });
+      return res.status(200).json({
+        catalogDescription: fallbackDesc,
+        suggestedTitle: fallbackSuggestedTitle,
+        detectedBrand: fallbackBrand
+      });
     }
 
-    const cleanSystemPrompt = `Eres el catalogador técnico oficial de "MeltyDeays · The Wired Club" (tienda especializada en periféricos, mandos y hardware gaming).
-Tu tarea es convertir títulos, borradores de tiendas online (Temu, AliExpress, Amazon) y publicaciones informales de Facebook Marketplace en descripciones técnicas formales, limpias y en español para el catálogo de la tienda web.
+    const cleanSystemPrompt = `Eres el catalogador técnico oficial de "MeltyDeays · The Wired Club".
+Tu tarea es normalizar productos importados de tiendas online (Temu, AliExpress, Amazon) o publicaciones informales para nuestro catálogo web en español.
 
-ESTRUCTURA EXACTA OBLIGATORIA:
-1. Primera línea: Un resumen breve, profesional y atractivo del producto en español (ej: "Controlador bluetooth multiplataforma de grado competitivo con joysticks electromagnéticos anti-drift.").
-2. Siguientes líneas: Viñetas técnicas con especificaciones deducidas y limpias, con el formato exacto "• Categoría: Detalle técnico".
+DEVUELVE ÚNICAMENTE UN OBJETO JSON VÁLIDO con estas 3 claves exactas:
+1. "suggestedTitle": Título comercial, conciso y profesional en español (máx. 80 caracteres) que incluya la marca real si existe (ej: "Depiladora Láser IPL LEFINEE Sapphire Ice"). PROHIBIDO incluir badges de envío, importación, almacén local, días hábiles o promociones.
+2. "detectedBrand": Marca oficial real del producto (ej: "LEFINEE"). Si no existe marca identificable, devuelve "" (nunca devuelvas "Temu", "AliExpress", "Shop123" ni vendedores genéricos).
+3. "catalogDescription": Ficha técnica en español con la siguiente estructura exacta:
+   - Primera línea: Resumen breve, profesional y atractivo del producto.
+   - Siguientes líneas: Viñetas técnicas con el formato exacto "• Categoría: Detalle técnico" combinando las especificaciones reales extraídas y tu conocimiento técnico verificado del producto/marca.
 
-REGLAS ESTRICTAS DE LIMPIEZA:
-- ELIMINAR completamente: números de teléfono, enlaces/URLs, WhatsApp, lugares de entrega ("metrocentro", "galerías", etc.), "inbox", "precio negociable", precios o monedas ($/C$/USD/NIO), texto promocional de tiendas ("Temu", "AliExpress", "envío gratis", "cupón", "oferta relámpago", "vendido por", reseñas), frases de chat informal o emojis.
-- Responde ÚNICAMENTE el texto formateado final, sin saludos ni introducciones.`;
+REGLAS ESTRICTAS:
+- PROHIBIDO inventar cifras, capacidades, watts, mAh o certificaciones que no estén en los datos o no correspondan con certeza al modelo.
+- ELIMINAR completamente: precios, monedas ($/C$/USD/NIO), teléfonos, enlaces, WhatsApp, lugares de entrega, "Sin cargos por importación", "Almacén local", "Entrega más rápida", "Envío gratis", cupones, ofertas relámpago o reseñas.`;
+
+    const userContext = [
+      `Título crudo: ${cleanInputTitle || title}`,
+      brand ? `Marca detectada en tienda: ${brand}` : "",
+      variant ? `Variante seleccionada: ${variant}` : "",
+      `Especificaciones y texto extraído:\n${description || cleanInputTitle || title}`
+    ].filter(Boolean).join("\n");
 
     const aiRes = await callAiCascade({
       temperature: 0.2,
-      maxTokens: 700,
+      maxTokens: 900,
+      expectJson: true,
       messages: [
         { role: "system", content: cleanSystemPrompt },
-        { role: "user", content: `Título: ${title}\nTexto o detalles de origen: ${description || title}` }
+        { role: "user", content: userContext }
       ]
     });
-    if (aiRes?.content && aiRes.content.length > 20) {
-      return res.status(200).json({ catalogDescription: aiRes.content, aiProvider: aiRes.provider, aiModel: aiRes.model });
+
+    if (aiRes?.parsed && typeof aiRes.parsed.catalogDescription === "string" && aiRes.parsed.catalogDescription.trim().length > 20) {
+      const aiBrand = String(aiRes.parsed.detectedBrand || fallbackBrand || "").trim();
+      const safeBrand = /^(?:temu|aliexpress|amazon|ebay|shein|shop\d+|store\d+)$/i.test(aiBrand) ? fallbackBrand : aiBrand;
+      const aiTitle = String(aiRes.parsed.suggestedTitle || fallbackSuggestedTitle).trim().slice(0, 120);
+      return res.status(200).json({
+        catalogDescription: aiRes.parsed.catalogDescription.trim(),
+        suggestedTitle: aiTitle || fallbackSuggestedTitle,
+        detectedBrand: safeBrand,
+        aiProvider: aiRes.provider,
+        aiModel: aiRes.model
+      });
     }
 
-    return res.status(200).json({ catalogDescription: fallbackDesc });
+    return res.status(200).json({
+      catalogDescription: fallbackDesc,
+      suggestedTitle: fallbackSuggestedTitle,
+      detectedBrand: fallbackBrand
+    });
   }
 
   // MODO 3: Combinación de descripciones para Combos
   if (action === "combine-combo-descriptions") {
-    const fallbackCombined = `Este paquete especial incluye varios productos seleccionados por su calidad y compatibilidad.
+    const comboContextText = description && description.trim()
+      ? description
+      : comboItems.map((it, idx) => `PRODUCTO #${idx + 1}: ${it?.title || `Artículo ${idx + 1}`}${it?.brand ? ` (Marca: ${it.brand})` : ""}${it?.variant ? ` [${it.variant}]` : ""}\nDESCRIPCIÓN: ${it?.description || "Sin descripción"}`).join("\n\n");
+
+    const fallbackTitles = comboItems.map(it => it?.title).filter(Boolean);
+    const fallbackComboTitle = title.trim() || (fallbackTitles.length >= 2 ? `Combo ${fallbackTitles.slice(0, 2).join(" + ")}`.slice(0, 95) : "Combo Especial The Wired Club");
+    const fallbackCombined = `Este paquete especial incluye ${fallbackTitles.length >= 2 ? fallbackTitles.join(" + ") : "productos seleccionados por su calidad y compatibilidad"}.
 • Versatilidad: Conjunto optimizado para ofrecer el mejor rendimiento.
 • Valor: Ahorro exclusivo al adquirir el combo completo.
 • Respaldo: Cada artículo cuenta con su propia garantía MeltyDeays.`;
 
     if (GROQ_KEYS.length === 0 && OPENROUTER_KEYS.length === 0) {
-      return res.status(200).json({ combinedDescription: fallbackCombined });
+      return res.status(200).json({ combinedDescription: fallbackCombined, suggestedComboTitle: fallbackComboTitle });
     }
 
     const combineSystemPrompt = `Eres el redactor técnico y experto en ventas de "MeltyDeays · The Wired Club". 
@@ -192,25 +263,31 @@ Tu tarea es crear una descripción ÚNICA Y SINTETIZADA para un COMBO DE PRODUCT
 
 REGLAS CRÍTICAS DE REDACCIÓN:
 1. SINTETIZA, NO LISTES: No te limites a decir "Producto 1: X, Producto 2: Y". Debes fusionar las ventajas de todos los productos en una sola narrativa coherente.
-2. INTRODUCCIÓN MAESTRA: Comienza con una frase potente que explique el valor del conjunto completo (ej: "La solución definitiva de carga y conectividad para tu ecosistema móvil").
-3. LISTA DE BENEFICIOS FUSIONADOS: Crea una lista de viñetas (bullets) que combine las especificaciones más importantes de TODOS los artículos. Si ambos productos tienen protección, crea una sola viñeta de "Protección Avanzada". Si uno es un cargador y otro un cable, destaca la "Sinergia de Carga Rápida".
-4. EMOJIS SEMÁNTICOS: Usa emojis que representen fielmente cada característica (⚡ para potencia, 🛡️ para seguridad, 🧵 para durabilidad, 📏 para dimensiones, etc.).
-5. MANTÉN EL FORMATO: Responde ÚNICAMENTE el texto final (Intro + Viñetas).
-6. CANTIDAD DE DETALLES: Asegúrate de extraer al menos 6-8 puntos clave si el combo tiene varios productos, cubriendo lo mejor de cada uno de forma técnica y profesional.`;
+2. INTRODUCCIÓN MAESTRA: Comienza con una frase potente que explique el valor del conjunto completo.
+3. LISTA DE BENEFICIOS FUSIONADOS: Crea una lista de viñetas (bullets) que combine las especificaciones más importantes de TODOS los artículos.
+4. EMOJIS SEMÁNTICOS: Usa emojis que representen fielmente cada característica (⚡, 🛡️, 🧵, 📏, etc.).
+5. CERO SPAM DE TIENDAS: PROHIBIDO incluir texto de envíos, cargos por importación, almacén local, precios, cupones o promociones de Temu/AliExpress.
+6. MANTÉN EL FORMATO: Responde ÚNICAMENTE el texto final (Intro + Viñetas) sin saludos.
+7. CANTIDAD DE DETALLES: Extrae 6-8 puntos clave cubriendo lo mejor de cada producto de forma técnica y veraz, sin inventar cifras falsas.`;
 
     const aiRes = await callAiCascade({
-      temperature: 0.5,
+      temperature: 0.45,
       maxTokens: 900,
       messages: [
         { role: "system", content: combineSystemPrompt },
-        { role: "user", content: `Título del Combo: ${title}\n\nDetalles de los productos integrantes:\n${description}` }
+        { role: "user", content: `Título del Combo: ${fallbackComboTitle}\n\nDetalles de los productos integrantes:\n${comboContextText}` }
       ]
     });
     if (aiRes?.content && aiRes.content.length > 50) {
-      return res.status(200).json({ combinedDescription: aiRes.content, aiProvider: aiRes.provider, aiModel: aiRes.model });
+      return res.status(200).json({
+        combinedDescription: aiRes.content,
+        suggestedComboTitle: fallbackComboTitle,
+        aiProvider: aiRes.provider,
+        aiModel: aiRes.model
+      });
     }
 
-    return res.status(200).json({ combinedDescription: fallbackCombined });
+    return res.status(200).json({ combinedDescription: fallbackCombined, suggestedComboTitle: fallbackComboTitle });
   }
 
   // MODO 2: Ficha comercial persuasiva y estética para publicar en Marketplace (Web -> Facebook)

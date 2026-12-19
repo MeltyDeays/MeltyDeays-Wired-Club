@@ -453,6 +453,9 @@ export async function saveStoreDraft(draftData, targetCollection = "rewards_cata
   const docId = String(draftData?.id || ("DRAFT-" + Math.random().toString(36).substring(2, 8).toUpperCase()));
   const priceUsd = Math.max(0, Math.min(1000000, Number(Number(draftData?.priceUsd || 0).toFixed(2))));
   const priceNio = Math.max(0, Math.round(Number(draftData?.priceNio || (priceUsd * 37.0))));
+  const sourcePriceUsd = Math.max(0, Math.min(1000000, Number(Number(draftData?.sourcePriceUsd || 0).toFixed(2))));
+  const sourcePriceNio = Math.max(0, Math.round(Number(draftData?.sourcePriceNio || (sourcePriceUsd * 37.0))));
+  const purchasePriceUsd = Math.max(0, Math.min(1000000, Number(Number(draftData?.purchasePriceUsd || 0).toFixed(2))));
   const images = Array.isArray(draftData?.images)
     ? draftData.images.filter(u => typeof u === "string" && /^https?:\/\//i.test(u)).slice(0, 20)
     : [];
@@ -460,6 +463,33 @@ export async function saveStoreDraft(draftData, targetCollection = "rewards_cata
   const title = String(draftData?.title || "Borrador de tienda").slice(0, 200);
   const desc = String(draftData?.description || "").slice(0, 4000);
   const rawDesc = String(draftData?.rawDescription || desc).slice(0, 4000);
+  const detectedBrand = String(draftData?.detectedBrand || draftData?.brand || "").trim().slice(0, 80);
+  const variant = String(draftData?.variant || "").trim().slice(0, 120);
+
+  const rawComboItems = Array.isArray(draftData?.comboData?.items) ? draftData.comboData.items : [];
+  const isCombo = draftData?.rewardType === "COMBO" && rawComboItems.length >= 2;
+  const rewardType = isCombo ? "COMBO" : "PARTIAL_DISCOUNT";
+  const normalizedComboItems = isCombo
+    ? rawComboItems.map((it, idx) => {
+        const itPrice = Math.max(0, Number(Number(it?.priceUsd || 0).toFixed(2)));
+        const itSourcePrice = Math.max(0, Number(Number(it?.sourcePriceUsd || 0).toFixed(2)));
+        const itResidual = Math.max(0, Number(Number(it?.residualPriceUsd ?? itPrice).toFixed(2)));
+        const itDiscPct = Math.max(0, Math.min(100, Math.round(Number(it?.residualDiscountPct ?? it?.residualMaxDiscountPct ?? 0))));
+        return {
+          id: String(it?.id || `item-${idx + 1}`).slice(0, 80),
+          title: String(it?.title || `Producto ${idx + 1}`).slice(0, 200),
+          priceUsd: itPrice,
+          sourcePriceUsd: itSourcePrice,
+          residualPriceUsd: itResidual,
+          residualDiscountPct: itDiscPct,
+          residualMaxDiscountPct: itDiscPct,
+          imageUrl: String(it?.imageUrl || "").slice(0, 1000),
+          description: String(it?.description || "").slice(0, 2000),
+          brand: String(it?.brand || it?.detectedBrand || "").slice(0, 80),
+          variant: String(it?.variant || "").slice(0, 120)
+        };
+      })
+    : [];
 
   const fields = {
     id: { stringValue: docId },
@@ -472,14 +502,18 @@ export async function saveStoreDraft(draftData, targetCollection = "rewards_cata
     isDraft: { booleanValue: true },
     draftSource: { stringValue: String(draftData?.draftSource || "web_store").slice(0, 64) },
     sourceUrl: { stringValue: String(draftData?.sourceUrl || "").slice(0, 1000) },
-    rewardType: { stringValue: "PARTIAL_DISCOUNT" },
-    reward_type: { stringValue: "PARTIAL_DISCOUNT" },
+    rewardType: { stringValue: rewardType },
+    reward_type: { stringValue: rewardType },
+    isCombo: { booleanValue: isCombo },
     priceUsd: { doubleValue: priceUsd },
     price_usd: { doubleValue: priceUsd },
     priceNio: { integerValue: String(priceNio) },
     price_nio: { integerValue: String(priceNio) },
-    maxDiscountPct: { integerValue: "0" },
-    max_discount_pct: { integerValue: "0" },
+    sourcePriceUsd: { doubleValue: sourcePriceUsd },
+    sourcePriceNio: { integerValue: String(sourcePriceNio) },
+    purchasePriceUsd: { doubleValue: purchasePriceUsd },
+    maxDiscountPct: { integerValue: String(Math.max(0, Math.min(100, Math.round(Number(draftData?.maxDiscountPct || 0))))) },
+    max_discount_pct: { integerValue: String(Math.max(0, Math.min(100, Math.round(Number(draftData?.maxDiscountPct || 0))))) },
     maxDiscountUsd: { doubleValue: 0 },
     max_discount_usd: { doubleValue: 0 },
     cashToPayUsd: { doubleValue: priceUsd },
@@ -502,6 +536,43 @@ export async function saveStoreDraft(draftData, targetCollection = "rewards_cata
     updated_at: { timestampValue: now }
   };
 
+  if (detectedBrand) {
+    fields.brand = { stringValue: detectedBrand };
+    fields.detectedBrand = { stringValue: detectedBrand };
+  }
+  if (variant) {
+    fields.variant = { stringValue: variant };
+  }
+  if (isCombo) {
+    const comboMapFields = {
+      promoPriceUsd: { doubleValue: Number(Number(draftData?.comboData?.promoPriceUsd || priceUsd).toFixed(2)) },
+      maxDiscountPct: { integerValue: String(Math.max(0, Math.min(100, Math.round(Number(draftData?.comboData?.maxDiscountPct ?? draftData?.maxDiscountPct ?? 0))))) },
+      items: {
+        arrayValue: {
+          values: normalizedComboItems.map(it => ({
+            mapValue: {
+              fields: {
+                id: { stringValue: it.id },
+                title: { stringValue: it.title },
+                priceUsd: { doubleValue: it.priceUsd },
+                sourcePriceUsd: { doubleValue: it.sourcePriceUsd },
+                residualPriceUsd: { doubleValue: it.residualPriceUsd },
+                residualDiscountPct: { integerValue: String(it.residualDiscountPct) },
+                residualMaxDiscountPct: { integerValue: String(it.residualMaxDiscountPct) },
+                imageUrl: { stringValue: it.imageUrl },
+                description: { stringValue: it.description },
+                brand: { stringValue: it.brand },
+                variant: { stringValue: it.variant }
+              }
+            }
+          }))
+        }
+      }
+    };
+    fields.comboData = { mapValue: { fields: comboMapFields } };
+    fields.combo_data = { mapValue: { fields: comboMapFields } };
+  }
+
   const url = `${BASE_URL}/${col}/${encodeURIComponent(docId)}?key=${FIREBASE_CONFIG.apiKey}`;
   const res = await fetch(url, {
     method: "PATCH",
@@ -512,6 +583,27 @@ export async function saveStoreDraft(draftData, targetCollection = "rewards_cata
     const errText = await res.text();
     throw new Error(`HTTP ${res.status} en [${col}]: ${errText}`);
   }
-  return { id: docId, collection: col, ...draftData, images, imageUrl: images[0] || "", priceUsd, priceNio };
+  const comboData = isCombo
+    ? {
+        promoPriceUsd: Number(Number(draftData?.comboData?.promoPriceUsd || priceUsd).toFixed(2)),
+        maxDiscountPct: Math.max(0, Math.min(100, Math.round(Number(draftData?.comboData?.maxDiscountPct ?? draftData?.maxDiscountPct ?? 0)))),
+        items: normalizedComboItems
+      }
+    : null;
+  return {
+    id: docId,
+    collection: col,
+    ...draftData,
+    rewardType,
+    isCombo,
+    comboData,
+    brand: detectedBrand,
+    detectedBrand,
+    variant,
+    images,
+    imageUrl: images[0] || "",
+    priceUsd,
+    priceNio
+  };
 }
 

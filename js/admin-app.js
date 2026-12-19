@@ -183,6 +183,7 @@ import {
   setProductMainType,
   activateComboBuilder,
   deactivateComboBuilder,
+  openComboBuilderFromDrafts,
   removeProductAdmin,
   handleAdminMarkSold,
   openMarkProductSoldModal,
@@ -546,6 +547,43 @@ function maybeOpenDraftFromUrl(catalog) {
   }
 }
 
+const selectedDraftIdsForCombo = new Set();
+
+function updateDraftComboSelectionBar() {
+  const bar = document.getElementById("catalog-combo-selection-bar");
+  const countEl = document.getElementById("catalog-combo-selection-count");
+  const btn = document.getElementById("btn-combine-selected-drafts");
+  const count = selectedDraftIdsForCombo.size;
+  if (bar) bar.style.display = count > 0 ? "flex" : "none";
+  if (countEl) countEl.textContent = String(count);
+  if (btn) {
+    btn.disabled = count < 2;
+    btn.textContent = `🎁 Combinar en COMBO (${count})`;
+  }
+}
+
+function toggleDraftComboSelection(productId, checked) {
+  if (!productId) return;
+  if (checked) selectedDraftIdsForCombo.add(productId);
+  else selectedDraftIdsForCombo.delete(productId);
+  updateDraftComboSelectionBar();
+}
+
+function clearDraftComboSelection() {
+  selectedDraftIdsForCombo.clear();
+  document.querySelectorAll(".draft-combo-checkbox").forEach(cb => { cb.checked = false; });
+  updateDraftComboSelectionBar();
+}
+
+async function combineSelectedDraftsIntoCombo() {
+  const ids = Array.from(selectedDraftIdsForCombo);
+  if (ids.length < 2) {
+    if (typeof showToast === "function") showToast("⚠️ Selecciona al menos 2 borradores para combinar en COMBO.", "warning");
+    return;
+  }
+  await openComboBuilderFromDrafts(ids, () => clearDraftComboSelection());
+}
+
 let catalogFilterQuery = "";
 let catalogTypeFilter = "ALL";
 let catalogSortOrder = "cost-desc";
@@ -712,7 +750,7 @@ function renderCatalogTable(catalog) {
 
     const typeBadge = isPending
       ? (isDraftItem
-          ? `<span class="badge-navi" style="background:#fffbeb; color:#92400e; border:1.5px solid #f59e0b; font-size:0.68rem; font-weight:800;">📝 BORRADOR (${draftSourceLabel})</span>`
+          ? `<span class="badge-navi" style="background:${p.rewardType === "COMBO" ? "#faf5ff" : "#fffbeb"}; color:${p.rewardType === "COMBO" ? "#6b21a8" : "#92400e"}; border:1.5px solid ${p.rewardType === "COMBO" ? "#a855f7" : "#f59e0b"}; font-size:0.68rem; font-weight:800;">${p.rewardType === "COMBO" ? "🎁 BORRADOR COMBO" : "📝 BORRADOR"} (${draftSourceLabel})</span>`
           : (needsMold
               ? `<span class="badge-navi" style="background:#fffbeb; color:#b45309; border:1px solid #f59e0b; font-size:0.68rem; font-weight:800;">⚠️ REQUIERE MOLDE WEB (LENS)</span>`
               : (isBrandWithImage
@@ -796,6 +834,7 @@ function renderCatalogTable(catalog) {
       <tr>
         <td>
           <div style="display: flex; align-items: flex-start; gap: 10px;">
+            ${isPending ? `<input type="checkbox" class="draft-combo-checkbox" data-draft-id="${p.id}" ${selectedDraftIdsForCombo.has(p.id) ? "checked" : ""} onchange="toggleDraftComboSelection('${p.id}', this.checked)" title="Seleccionar para combinar en COMBO" style="width:15px; height:15px; accent-color:#7c3aed; cursor:pointer; flex-shrink:0; margin-top:4px;">` : ""}
             ${pThumbHtml}
             <div style="flex: 1; min-width: 0;">
               <div style="display:flex; align-items:center; gap:6px; margin-bottom:2px; flex-wrap:wrap;">
@@ -833,7 +872,10 @@ function renderCatalogTable(catalog) {
         <td style="max-width: 380px;">${descDisplay}</td>
         <td style="text-align: right; white-space: nowrap;">
             ${isPending ? (isDraftItem ? `
-              <button type="button" class="catalog-action-btn" style="background:#fffbeb; color:#92400e; border-color:#f59e0b; font-weight:800;" onclick="openEditProductModal('${p.id}')" title="Revisar título, fotos, stock y modalidad antes de publicar">
+              <button type="button" class="catalog-action-btn" style="background:#ecfdf5; color:#047857; border-color:#10b981; font-weight:800;" onclick="openApprovalModal('${p.id}')" title="Revisión rápida con galería real, modalidad y Luz Verde">
+                <span class="btn-icon">🟢</span> <span>Luz Verde</span>
+              </button>
+              <button type="button" class="catalog-action-btn" style="background:#fffbeb; color:#92400e; border-color:#f59e0b; font-weight:800;" onclick="openEditProductModal('${p.id}')" title="Abrir en editor completo antes de publicar">
                 <span class="btn-icon">📝</span> <span>Revisar Borrador</span>
               </button>
             ` : (needsMold ? `
@@ -954,10 +996,17 @@ export function openProductActionsModal(productId) {
     `;
   } else if (isDraftItem) {
     actionsHtml += `
+      <button type="button" class="btn-modal-action" onclick="closeProductActionsModal(); openApprovalModal('${p.id}');" style="background:#ecfdf5; color:#047857; border:1px solid #a7f3d0;">
+        <span style="font-size:1.1rem;">🟢</span>
+        <div style="text-align:left;">
+          <div style="font-weight:800; font-size:0.85rem;">Revisión Rápida / Luz Verde</div>
+          <div style="font-size:0.7rem; color:#059669;">Revisar galería real, modalidad y publicar</div>
+        </div>
+      </button>
       <button type="button" class="btn-modal-action" onclick="closeProductActionsModal(); openEditProductModal('${p.id}');" style="background:#fffbeb; color:#92400e; border:1px solid #f59e0b;">
         <span style="font-size:1.1rem;">📝</span>
         <div style="text-align:left;">
-          <div style="font-weight:800; font-size:0.85rem;">Revisar Borrador</div>
+          <div style="font-weight:800; font-size:0.85rem;">Revisar Borrador Completo</div>
           <div style="font-size:0.7rem; color:#b45309;">Elegir fotos, orden, modalidad y publicar</div>
         </div>
       </button>
@@ -1745,6 +1794,10 @@ document.addEventListener("DOMContentLoaded", () => {
   window.setProductMainType = setProductMainType;
   window.activateComboBuilder = activateComboBuilder;
   window.deactivateComboBuilder = deactivateComboBuilder;
+  window.openComboBuilderFromDrafts = openComboBuilderFromDrafts;
+  window.toggleDraftComboSelection = toggleDraftComboSelection;
+  window.clearDraftComboSelection = clearDraftComboSelection;
+  window.combineSelectedDraftsIntoCombo = combineSelectedDraftsIntoCombo;
 
   // Calculadora de Puntos por Venta (Factura 4x1)
   window.openSalePointsCalculatorModal = openSalePointsCalculatorModal;

@@ -5,8 +5,13 @@ import { fileURLToPath } from "node:url";
 import {
   detectStoreSource,
   getStoreLabel,
-  normalizeStoreDraftPayload
+  cleanStoreTitle,
+  extractOfficialBrand,
+  normalizeStoreDraftPayload,
+  extractStoreProductFromPage
 } from "../extensions/marketplace-sync/store-scraper.js";
+import { saveStoreDraft } from "../extensions/marketplace-sync/firebase-api.js";
+import groqCopyHandler from "../api/groq-copy.js";
 import { RewardModel } from "../js/models/RewardModel.js";
 import { parseQuickDraftPaste } from "../js/utils/PriceNormalizer.js";
 
@@ -42,11 +47,14 @@ assert.equal(aliDraft.title, "GameSir Nova Lite Control Inalámbrico");
 assert.equal(aliDraft.status, "PENDING_APPROVAL");
 assert.equal(aliDraft.isDraft, true);
 assert.equal(aliDraft.draftSource, "aliexpress");
-assert.equal(aliDraft.priceUsd, 29.99);
-assert.equal(aliDraft.priceNio, Math.round(29.99 * 37.0));
+assert.equal(aliDraft.priceUsd, 0);
+assert.equal(aliDraft.priceNio, 0);
+assert.equal(aliDraft.sourcePriceUsd, 29.99);
+assert.equal(aliDraft.sourcePriceNio, Math.round(29.99 * 37.0));
+assert.equal(aliDraft.purchasePriceUsd, 0);
 assert.equal(aliDraft.maxDiscountPct, 0);
 assert.equal(aliDraft.pointsCost, 0);
-assert.equal(aliDraft.cashToPayUsd, 29.99);
+assert.equal(aliDraft.cashToPayUsd, 0);
 assert.deepEqual(aliDraft.images, [
   "https://ae01.alicdn.com/kf/S12345.jpg",
   "https://ae01.alicdn.com/kf/S67890.png"
@@ -66,8 +74,10 @@ const temuDraft = normalizeStoreDraftPayload(
   "https://www.temu.com/goods-123.html"
 );
 assert.equal(temuDraft.draftSource, "temu");
-assert.equal(temuDraft.priceNio, 740);
-assert.equal(temuDraft.priceUsd, 20);
+assert.equal(temuDraft.priceNio, 0);
+assert.equal(temuDraft.priceUsd, 0);
+assert.equal(temuDraft.sourcePriceNio, 740);
+assert.equal(temuDraft.sourcePriceUsd, 20);
 assert.deepEqual(temuDraft.images, ["https://img.kwcdn.com/product/abc/goods.jpeg"]);
 
 // 4. RewardModel oculta estrictamente borradores al cliente y preserva metadata
@@ -169,5 +179,400 @@ const incomingDraft = new RewardModel({
 assert.equal(incomingDraft.status, "PENDING_APPROVAL", "INCOMING en borrador debe conservar PENDING_APPROVAL");
 assert.equal(incomingDraft.isDraft, true);
 assert.equal(incomingDraft.isVisibleToCustomer(), false, "INCOMING en borrador debe permanecer oculto al cliente");
+
+// 8. Regresión R1: Temu LEFINEE + limpieza de badges + marca oficial + galería estricta
+const dirtyTemuTitle = "Sin cargos por importaciónAlmacén local - Entrega más rápida: 2 DÍAS HÁBILES Depiladora Láser IPL LEFINEE Sapphire Ice | Temu";
+assert.equal(
+  cleanStoreTitle(dirtyTemuTitle, "temu"),
+  "Depiladora Láser IPL LEFINEE Sapphire Ice",
+  "cleanStoreTitle debe eliminar badges pegados de importación/almacén/entrega/Temu"
+);
+assert.equal(
+  extractOfficialBrand(["Vendido por Shop998811", "Tienda oficial de LEFINEE"], dirtyTemuTitle),
+  "LEFINEE",
+  "extractOfficialBrand debe extraer LEFINEE sin confundir con vendedor genérico"
+);
+assert.equal(
+  extractOfficialBrand(["Temu", "Shop12345", "Vendido por SuperStore99"], "Producto genérico"),
+  "",
+  "extractOfficialBrand debe ignorar vendedores genéricos"
+);
+
+const lefineeNorm = normalizeStoreDraftPayload(
+  {
+    title: dirtyTemuTitle,
+    brand: "Tienda oficial de LEFINEE",
+    variant: "Blanco Hielo · 990K Flashes",
+    priceAmount: 1480,
+    priceCurrency: "NIO",
+    isNio: true,
+    images: [
+      "https://img.kwcdn.com/product/lefinee-main.jpg?imageView2/2/w/800/q/70/format/webp",
+      "https://img.kwcdn.com/product/avatar-icon.png"
+    ],
+    specs: ["Tecnología IPL Sapphire Ice", "5 niveles de intensidad"]
+  },
+  "https://www.temu.com/ni/lefinee-ipl.html",
+  { id: "DRAFT-T2F508" }
+);
+assert.equal(lefineeNorm.title, "Depiladora Láser IPL LEFINEE Sapphire Ice");
+assert.equal(lefineeNorm.detectedBrand, "LEFINEE");
+assert.equal(lefineeNorm.variant, "Blanco Hielo · 990K Flashes");
+assert.equal(lefineeNorm.priceNio, 0);
+assert.equal(lefineeNorm.priceUsd, 0);
+assert.equal(lefineeNorm.sourcePriceNio, 1480);
+assert.equal(lefineeNorm.sourcePriceUsd, 40);
+assert.deepEqual(lefineeNorm.images, ["https://img.kwcdn.com/product/lefinee-main.jpg"]);
+
+// Prueba de función serializada extractStoreProductFromPage con mock mínimo de DOM (Temu LEFINEE)
+{
+  const makeEl = (tag, { id = "", className = "", attrs = {}, text = "", children = [], natW = 800, natH = 800 } = {}) => {
+    const el = {
+      tagName: tag.toUpperCase(),
+      id,
+      className,
+      attrs: { ...attrs },
+      textContent: text,
+      children: [],
+      parentElement: null,
+      previousElementSibling: null,
+      naturalWidth: natW,
+      naturalHeight: natH,
+      src: attrs.src || "",
+      currentSrc: attrs.src || "",
+      getAttribute(name) {
+        if (name === "class") return this.className;
+        if (name === "id") return this.id;
+        return Object.prototype.hasOwnProperty.call(this.attrs, name) ? this.attrs[name] : null;
+      },
+      getBoundingClientRect() { return { width: this.naturalWidth, height: this.naturalHeight }; },
+      contains(other) {
+        let cur = other;
+        while (cur) {
+          if (cur === this) return true;
+          cur = cur.parentElement;
+        }
+        return false;
+      },
+      matches(sel) {
+        return sel.split(",").map(s => s.trim()).some(part => {
+          if (!part) return false;
+          if (part.startsWith(":scope > ")) return false;
+          const attrMatches = [...part.matchAll(/\[([^\]=*~^$]+)(?:\*=|"([^"]*)")?([*=~^$]*)"?([^"\]]*)"?\]/g)];
+          const tagPart = part.replace(/\[[^\]]+\]/g, "").trim();
+          const hasDescendant = /\s+/.test(tagPart);
+          if (hasDescendant) {
+            const parts = part.trim().split(/\s+/);
+            if (!this.matches(parts[parts.length - 1])) return false;
+            let p = this.parentElement;
+            const ancestorSel = parts.slice(0, -1).join(" ");
+            while (p) {
+              if (p.matches(ancestorSel)) return true;
+              p = p.parentElement;
+            }
+            return false;
+          }
+          if (tagPart && tagPart !== "*" && this.tagName.toLowerCase() !== tagPart.toLowerCase()) return false;
+          for (const [, attr, , op, val] of attrMatches) {
+            const actual = attr === "class" ? this.className : (this.getAttribute(attr) || "");
+            if (part.includes(`"${attr}"`) && !val) continue;
+            if (part.includes(`${attr}*=`) || part.includes(`${attr}*=`)) {
+              const rawVal = part.match(new RegExp(`\\[${attr}\\*="([^"]+)"\\]`))?.[1] || val;
+              if (!actual.toLowerCase().includes(rawVal.toLowerCase())) return false;
+            } else if (part.includes(`${attr}=`)) {
+              const rawVal = part.match(new RegExp(`\\[${attr}="([^"]+)"\\]`))?.[1] || val;
+              if (actual !== rawVal) return false;
+            } else if (!actual) {
+              return false;
+            }
+          }
+          return true;
+        });
+      },
+      closest(sel) {
+        let cur = this;
+        while (cur) {
+          if (cur.matches(sel)) return cur;
+          cur = cur.parentElement;
+        }
+        return null;
+      },
+      querySelectorAll(sel) {
+        const out = [];
+        const walk = (node, directOnly = false) => {
+          for (const ch of node.children) {
+            if (directOnly) {
+              if (sel.split(",").some(s => {
+                const clean = s.trim().replace(/^:scope\s*>\s*/, "");
+                if (clean.startsWith("div > ")) return false;
+                return ch.matches(clean);
+              })) out.push(ch);
+            } else {
+              if (ch.matches(sel)) out.push(ch);
+              walk(ch, false);
+            }
+          }
+        };
+        walk(this, sel.includes(":scope >"));
+        return out;
+      },
+      querySelector(sel) {
+        return this.querySelectorAll(sel)[0] || null;
+      }
+    };
+    let prev = null;
+    for (const ch of children) {
+      ch.parentElement = el;
+      ch.previousElementSibling = prev;
+      el.children.push(ch);
+      prev = ch;
+    }
+    return el;
+  };
+
+  const h1 = makeEl("h1", { attrs: { "data-pl": "product-title" }, text: dirtyTemuTitle });
+  const officialBadge = makeEl("span", { className: "mall-title", text: "Tienda oficial de LEFINEE" });
+  const sellerNoise = makeEl("span", { className: "shop-name", text: "Vendido por Shop9988" });
+  const skuBox = makeEl("div", {
+    className: "sku-selector",
+    children: [
+      makeEl("button", { attrs: { "aria-checked": "true", "aria-label": "Blanco Hielo" }, text: "Blanco Hielo" }),
+      makeEl("img", { attrs: { src: "https://img.kwcdn.com/product/lefinee-variant.jpg?imageView2/2/w/400" } })
+    ]
+  });
+  const priceStrike = makeEl("del", { className: "origin-price", text: "C$ 3,700" });
+  const priceReal = makeEl("span", { attrs: { "data-testid": "sale-price" }, text: "C$ 1,480" });
+  const gallery = makeEl("div", {
+    className: "product-gallery",
+    children: [
+      makeEl("img", { attrs: { src: "https://img.kwcdn.com/product/lefinee-1.jpg?imageView2/2/w/800" } }),
+      makeEl("img", { attrs: { src: "https://img.kwcdn.com/product/lefinee-2.jpg" } })
+    ]
+  });
+  const exploreSection = makeEl("section", {
+    children: [
+      makeEl("h2", { text: "Explora tus intereses" }),
+      makeEl("div", { children: [makeEl("img", { attrs: { src: "https://img.kwcdn.com/decoy-explore.jpg" } })] })
+    ]
+  });
+  const cartDrawer = makeEl("aside", {
+    className: "mini-cart-drawer",
+    children: [makeEl("img", { attrs: { src: "https://img.kwcdn.com/decoy-cart.jpg" } })]
+  });
+  const recommended = makeEl("div", {
+    className: "recommend-grid",
+    children: [makeEl("img", { attrs: { src: "https://img.kwcdn.com/decoy-recommended.jpg" } })]
+  });
+  const reviews = makeEl("div", {
+    className: "review-list",
+    children: [makeEl("img", { attrs: { src: "https://img.kwcdn.com/decoy-review.jpg" } })]
+  });
+  const header = makeEl("header", { children: [makeEl("img", { attrs: { src: "https://img.kwcdn.com/decoy-header.jpg" } })] });
+  const footer = makeEl("footer", { children: [makeEl("img", { attrs: { src: "https://img.kwcdn.com/decoy-footer.jpg" } })] });
+  const detailList = makeEl("ul", {
+    className: "goods-detail",
+    children: [
+      makeEl("li", { text: "Tecnología de enfriamiento Sapphire Ice" }),
+      makeEl("li", { text: "990,000 pulsos de luz IPL" })
+    ]
+  });
+  const body = makeEl("body", {
+    children: [header, h1, officialBadge, sellerNoise, skuBox, priceStrike, priceReal, gallery, detailList, exploreSection, cartDrawer, recommended, reviews, footer]
+  });
+  const mockDoc = {
+    body,
+    title: dirtyTemuTitle,
+    querySelectorAll: (s) => body.querySelectorAll(s),
+    querySelector: (s) => body.querySelector(s)
+  };
+  const mockLoc = { hostname: "www.temu.com", href: "https://www.temu.com/ni/lefinee-ipl.html" };
+  const runExtracted = new Function("document", "location", "getComputedStyle", `return (${extractStoreProductFromPage.toString()})();`);
+  const scraped = runExtracted(mockDoc, mockLoc, () => ({ textDecorationLine: "none" }));
+
+  assert.equal(scraped.title, "Depiladora Láser IPL LEFINEE Sapphire Ice");
+  assert.equal(scraped.detectedBrand, "LEFINEE");
+  assert.equal(scraped.variant, "Blanco Hielo");
+  assert.equal(scraped.priceAmount, 1480);
+  assert.equal(scraped.isNio, true);
+  assert.deepEqual(scraped.images, [
+    "https://img.kwcdn.com/product/lefinee-1.jpg",
+    "https://img.kwcdn.com/product/lefinee-2.jpg",
+    "https://img.kwcdn.com/product/lefinee-variant.jpg"
+  ], "Galería debe incluir solo fotos del producto/variante y excluir Explora tus intereses, carrito, recomendados, reseñas, header y footer");
+
+  // D6 Regresión: extractOfficialBrand prioriza tienda oficial sobre vendedor y recorta sufijos UI
+  assert.equal(
+    extractOfficialBrand(["Velsa", "Tienda oficial de LEFINEE"], ""),
+    "LEFINEE",
+    "D6: extractOfficialBrand debe priorizar Tienda oficial de LEFINEE sobre Velsa"
+  );
+  assert.equal(
+    extractOfficialBrand(["Tienda oficial de LEFINEE Seguir"], ""),
+    "LEFINEE",
+    "D6: extractOfficialBrand debe recortar sufijo UI Seguir"
+  );
+
+  // D6 Regresión: DOM realista con line-through en ancestro, spans hermanos promo/PayPal y >250 nodos antes de la marca oficial
+  const noiseSpans = Array.from({ length: 280 }, (_, idx) => makeEl("span", { text: `Badge ${idx}` }));
+  const realPriceParent = makeEl("div", {
+    className: "price-box",
+    children: [makeEl("span", { className: "price", text: "ÚLTIMO DÍA Est. $29.97" })]
+  });
+  const strikeAncestor = makeEl("div", {
+    attrs: { style: "text-decoration-line: line-through" },
+    children: [makeEl("span", { className: "price-x", text: "$160.50" })]
+  });
+  const dtoGroup = makeEl("div", {
+    children: [makeEl("span", { className: "price-x", text: "$129.86" }), makeEl("span", { text: "DE DTO." })]
+  });
+  const paypalGroup = makeEl("div", {
+    children: [makeEl("span", { text: "Paga" }), makeEl("span", { className: "price-x", text: "$7.49" }), makeEl("span", { text: "hoy PayPal" })]
+  });
+  const promoGroup = makeEl("div", {
+    children: [makeEl("span", { className: "price-x", text: "$34.11" }), makeEl("span", { text: "antes de las promociones y el crédito" })]
+  });
+  const realisticBody = makeEl("body", {
+    children: [
+      makeEl("h1", { attrs: { "data-pl": "product-title" }, text: dirtyTemuTitle }),
+      ...noiseSpans,
+      makeEl("span", { className: "shop-name", text: "Velsa" }),
+      makeEl("span", { text: "Tienda oficial de LEFINEE Seguir" }),
+      strikeAncestor,
+      dtoGroup,
+      paypalGroup,
+      promoGroup,
+      realPriceParent,
+      gallery
+    ]
+  });
+  const realisticDoc = {
+    body: realisticBody,
+    title: dirtyTemuTitle,
+    querySelectorAll: (s) => realisticBody.querySelectorAll(s),
+    querySelector: (s) => realisticBody.querySelector(s)
+  };
+  const realisticScraped = runExtracted(realisticDoc, mockLoc, (el) => {
+    const st = el?.getAttribute?.("style") || "";
+    return { textDecorationLine: st.includes("line-through") ? "line-through" : "none" };
+  });
+  assert.equal(realisticScraped.detectedBrand, "LEFINEE", "D6: debe detectar LEFINEE tras >250 nodos y recortar Seguir");
+  assert.equal(realisticScraped.priceAmount, 29.97, "D6: debe ignorar line-through en ancestro y spans hermanos de DE DTO./PayPal/promociones");
+}
+
+// 9. Regresión R2: api/groq-copy.js (clean-catalog-description + combine-combo-descriptions) y cola COMBO en extensión
+{
+  const prevEnv = {
+    GROQ_API_KEYS: process.env.GROQ_API_KEYS,
+    GROQ_API_KEY: process.env.GROQ_API_KEY,
+    OPENROUTER_API_KEYS: process.env.OPENROUTER_API_KEYS,
+    OPENROUTER_API_KEY: process.env.OPENROUTER_API_KEY
+  };
+  delete process.env.GROQ_API_KEYS;
+  delete process.env.GROQ_API_KEY;
+  delete process.env.OPENROUTER_API_KEYS;
+  delete process.env.OPENROUTER_API_KEY;
+
+  const invokeGroq = async (body) => {
+    let statusCode = 0;
+    let payload = null;
+    const res = {
+      setHeader: () => {},
+      status: (code) => {
+        statusCode = code;
+        return { json: (d) => { payload = d; }, end: () => {} };
+      }
+    };
+    await groqCopyHandler({ method: "POST", body }, res);
+    return { statusCode, payload };
+  };
+
+  try {
+    const cleanOut = await invokeGroq({
+      action: "clean-catalog-description",
+      title: "Sin cargos por importación Depiladora Láser IPL Sapphire Ice | Temu",
+      brand: "Tienda oficial de LEFINEE",
+      variant: "Blanco Hielo",
+      description: "Sin cargos por importación\nEnvío gratis\nTecnología IPL Sapphire Ice\n990,000 pulsos de luz"
+    });
+    assert.equal(cleanOut.statusCode, 200);
+    assert.ok(cleanOut.payload.suggestedTitle.includes("LEFINEE"), "suggestedTitle debe incluir marca LEFINEE");
+    assert.ok(!/sin cargos por importaci[oó]n|temu/i.test(cleanOut.payload.suggestedTitle), "suggestedTitle sin badges de envío/tienda");
+    assert.equal(cleanOut.payload.detectedBrand, "LEFINEE");
+    assert.ok(cleanOut.payload.catalogDescription.includes("• "), "catalogDescription debe mantener formato con viñetas");
+    assert.ok(!/sin cargos por importaci[oó]n|env[ií]o gratis/i.test(cleanOut.payload.catalogDescription), "catalogDescription sin ruido de envíos");
+
+    const comboOut = await invokeGroq({
+      action: "combine-combo-descriptions",
+      title: "Combo Cuidado Personal LEFINEE",
+      comboItems: [
+        { title: "Depiladora Láser IPL LEFINEE", brand: "LEFINEE", variant: "Blanco", description: "Sistema IPL con enfriamiento" },
+        { title: "Gel Conductor IPL 250ml", brand: "LEFINEE", variant: "Neutro", description: "Gel refrescante para sesiones IPL" }
+      ]
+    });
+    assert.equal(comboOut.statusCode, 200);
+    assert.ok(typeof comboOut.payload.combinedDescription === "string" && comboOut.payload.combinedDescription.length > 20);
+  } finally {
+    Object.entries(prevEnv).forEach(([k, v]) => {
+      if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
+    });
+  }
+}
+
+const comboNorm = normalizeStoreDraftPayload(
+  {
+    title: "Combo Depilación IPL LEFINEE",
+    rewardType: "COMBO",
+    comboData: {
+      promoPriceUsd: 45,
+      items: [
+        { id: "it-1", title: "Depiladora Láser IPL LEFINEE | Temu", brand: "LEFINEE", variant: "Blanco", priceUsd: 40, imageUrl: "https://img.kwcdn.com/lefinee.jpg?imageView2/2/w/400" },
+        { id: "it-2", title: "Gel Conductor IPL - AliExpress", brand: "LEFINEE", variant: "250ml", priceUsd: 8, imageUrl: "https://ae01.alicdn.com/kf/gel.jpg_220x220.jpg_.avif" }
+      ]
+    }
+  },
+  "https://www.temu.com/ni/combo-ipl.html",
+  { id: "DRAFT-COMBO1" }
+);
+assert.equal(comboNorm.rewardType, "COMBO");
+assert.equal(comboNorm.isCombo, true);
+assert.equal(comboNorm.isDraft, true);
+assert.equal(comboNorm.status, "PENDING_APPROVAL");
+assert.equal(comboNorm.comboData.items.length, 2);
+assert.deepEqual(comboNorm.images, ["https://img.kwcdn.com/lefinee.jpg", "https://ae01.alicdn.com/kf/gel.jpg"]);
+
+// Validar saveStoreDraft para COMBO con mock de fetch
+{
+  const origFetch = globalThis.fetch;
+  let capturedBody = null;
+  globalThis.fetch = async (_url, opts) => {
+    capturedBody = JSON.parse(opts.body);
+    return { ok: true, json: async () => ({ name: "projects/test/documents/dev_rewards_catalog/DRAFT-COMBO1" }) };
+  };
+  try {
+    const savedCombo = await saveStoreDraft({ ...comboNorm, sourcePriceUsd: 34.11, purchasePriceUsd: 29.97, detectedBrand: "LEFINEE", variant: "Blanco" }, "dev_rewards_catalog");
+    assert.equal(savedCombo.rewardType, "COMBO");
+    assert.equal(savedCombo.isCombo, true);
+    assert.equal(capturedBody.fields.rewardType.stringValue, "COMBO");
+    assert.equal(capturedBody.fields.isDraft.booleanValue, true);
+    assert.equal(capturedBody.fields.status.stringValue, "PENDING_APPROVAL");
+    assert.equal(capturedBody.fields.sourcePriceUsd.doubleValue, 34.11);
+    assert.equal(capturedBody.fields.purchasePriceUsd.doubleValue, 29.97);
+    assert.equal(capturedBody.fields.comboData.mapValue.fields.items.arrayValue.values.length, 2);
+    assert.equal(capturedBody.fields.detectedBrand.stringValue, "LEFINEE");
+    assert.equal(capturedBody.fields.variant.stringValue, "Blanco");
+  } finally {
+    globalThis.fetch = origFetch;
+  }
+}
+
+const popupJs = fs.readFileSync(path.join(root, "extensions/marketplace-sync/popup.js"), "utf8");
+const backgroundJs = fs.readFileSync(path.join(root, "extensions/marketplace-sync/background.js"), "utf8");
+assert.ok(popupHtml.includes('id="btn-add-to-combo-queue"'), "popup.html debe tener botón Agregar a Cola de Combo");
+assert.ok(popupHtml.includes('id="btn-create-combo-draft"'), "popup.html debe tener botón Crear Borrador COMBO");
+assert.ok(popupHtml.includes('id="store-combo-queue-list"'), "popup.html debe tener lista de cola de combo");
+assert.ok(popupJs.includes("storeComboQueue"), "popup.js debe persistir storeComboQueue");
+assert.ok(popupJs.includes("SAVE_STORE_COMBO_DRAFT_TO_FIRESTORE"), "popup.js debe enviar SAVE_STORE_COMBO_DRAFT_TO_FIRESTORE");
+assert.ok(backgroundJs.includes("SAVE_STORE_COMBO_DRAFT_TO_FIRESTORE"), "background.js debe manejar SAVE_STORE_COMBO_DRAFT_TO_FIRESTORE");
 
 console.log("PASS: store draft importer, flat price, and gallery controls verified.");

@@ -212,6 +212,9 @@ export class AdminViewModel {
     const cost = Number(productData.pointsCost);
     const maxPct = isPartial ? (Number(productData.maxDiscountPct) || 0) : 0;
     const isFlatPrice = isPartial && maxPct <= 0;
+    if (!productData.isDraft && isPartial && !(Number(productData.priceUsd) > 0)) {
+      throw new Error("El precio de venta USD debe ser mayor a 0 para publicar.");
+    }
     if (isNaN(cost) || cost < 0 || (!isFlatPrice && !productData.isDraft && cost === 0)) {
       throw new Error(isFlatPrice ? "El costo en puntos no puede ser negativo." : "El costo en puntos debe ser mayor a 0.");
     }
@@ -238,8 +241,16 @@ export class AdminViewModel {
       stock,
       status: productData.status || (productData.isDraft ? "PENDING_APPROVAL" : (stock > 0 ? "ACTIVE" : "SOLD_OUT")),
       isDraft: Boolean(productData.isDraft),
+      hasSelectedMold: Boolean(productData.hasSelectedMold),
+      brand: productData.brand || "",
+      detectedBrand: productData.detectedBrand || "",
+      variant: productData.variant || "",
+      ...(productData.brandVerified !== undefined ? { brandVerified: Boolean(productData.brandVerified) } : {}),
       draftSource: productData.draftSource || "",
       sourceUrl: productData.sourceUrl || "",
+      sourcePriceUsd: Number(productData.sourcePriceUsd) || 0,
+      sourcePriceNio: Number(productData.sourcePriceNio) || 0,
+      purchasePriceUsd: Number(productData.purchasePriceUsd) || 0,
       syncSource: productData.syncSource || "",
       imageUrl: imgs[0] || (productData.imageUrl || "").trim(),
       images: imgs,

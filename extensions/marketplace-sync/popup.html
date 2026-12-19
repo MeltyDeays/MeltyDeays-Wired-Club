@@ -828,6 +828,15 @@
         <span class="btn-hero-arrow">➔</span>
       </button>
 
+      <div style="display: flex; gap: 6px;">
+        <button type="button" id="btn-add-to-combo-queue" class="btn btn-secondary" style="flex: 1; font-size: 9px; border-color: rgba(168, 85, 247, 0.45); color: #e9d5ff;">
+          ➕ Agregar a Cola de Combo
+        </button>
+        <button type="button" id="btn-open-admin-drafts" class="btn btn-secondary" style="flex: 1; font-size: 9px;">
+          📋 Ver Borradores Admin
+        </button>
+      </div>
+
       <div id="store-scan-progress-box" class="batch-progress-box" style="margin-bottom: 0;">
         <span id="store-scan-progress-label" style="font-size: 9px; font-weight: 700; color: #fde68a;">Leyendo página...</span>
         <div class="batch-progress-track">
@@ -843,10 +852,25 @@
         </div>
         <button type="button" id="btn-open-last-draft" class="btn btn-secondary" style="padding: 4px 7px; font-size: 8.5px; flex-shrink: 0;">Abrir</button>
       </div>
+    </div>
 
-      <button type="button" id="btn-open-admin-drafts" class="btn btn-secondary" style="width: 100%; font-size: 9px;">
-        📋 Ver Borradores en Panel Admin
-      </button>
+    <div class="haibane-card" id="store-combo-card" style="border-color: rgba(168, 85, 247, 0.35); background: linear-gradient(180deg, rgba(88, 28, 135, 0.16) 0%, rgba(13, 19, 33, 0.9) 100%);">
+      <div class="card-header">
+        <span class="card-title" style="color: #d8b4fe;">🎁 Cola de Combo</span>
+        <span id="store-combo-count" class="card-badge" style="background: rgba(168, 85, 247, 0.22); color: #e9d5ff; border: 1px solid rgba(192, 132, 252, 0.45);">0 ítems</span>
+      </div>
+      <div id="store-combo-queue-list" class="relist-scroll-box" style="max-height: 115px;">
+        <div class="empty-state">Escanea y agrega 2+ productos para armar un combo.</div>
+      </div>
+      <input type="text" id="store-combo-title-input" class="custom-select" style="padding: 5px 8px; font-size: 9px;" placeholder="Título del combo (opcional, IA sugiere)">
+      <div style="display: flex; gap: 6px;">
+        <button type="button" id="btn-clear-combo-queue" class="btn btn-secondary" style="padding: 6px 8px; font-size: 8.5px;" disabled>
+          Limpiar
+        </button>
+        <button type="button" id="btn-create-combo-draft" class="btn btn-primary" style="flex: 1; font-size: 9.5px; background: linear-gradient(135deg, #7c3aed 0%, #5b21b6 100%);" disabled>
+          ✨ Crear Borrador COMBO
+        </button>
+      </div>
     </div>
 
     <div class="haibane-card">

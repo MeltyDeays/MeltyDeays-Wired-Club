@@ -1,5 +1,5 @@
 /* Controlador de popup de la extensión Haibane Sync */
-import { extractStoreProductFromPage, detectStoreSource, getStoreLabel } from "./store-scraper.js";
+import { extractStoreProductFromPage, detectStoreSource, getStoreLabel, normalizeStoreDraftPayload } from "./store-scraper.js";
 
 const logEl = document.getElementById("log");
 
@@ -1844,7 +1844,9 @@ function renderStoreDraftPreview(draft) {
   }
   if (titleEl) titleEl.textContent = draft.title || draft.id;
   if (subEl) {
-    const priceTxt = draft.priceUsd > 0 ? `$${Number(draft.priceUsd).toFixed(2)}` : "Sin precio";
+    const priceTxt = draft.priceUsd > 0
+      ? `Venta $${Number(draft.priceUsd).toFixed(2)}`
+      : (draft.sourcePriceUsd > 0 ? `Ref. tienda $${Number(draft.sourcePriceUsd).toFixed(2)} (venta manual)` : "Precio manual");
     subEl.textContent = `✓ Borrador [${draft.env || "PROD"}] · ${draft.imageCount || 0} fotos · ${priceTxt}`;
   }
   box.style.display = "flex";
@@ -1883,7 +1885,7 @@ function renderRecentStoreDrafts(list) {
       ${item.thumb ? `<img src="${escapeHtml(item.thumb)}" alt="" referrerpolicy="no-referrer">` : `<div style="width:30px;height:30px;border-radius:4px;background:#1e293b;display:flex;align-items:center;justify-content:center;font-size:12px;">📦</div>`}
       <div class="store-recent-info">
         <div class="store-recent-name">${escapeHtml(item.title || item.id)}</div>
-        <div class="store-recent-meta">${escapeHtml(item.sourceLabel || "Tienda")} · ${item.imageCount || 0} fotos · ${item.priceUsd > 0 ? `$${Number(item.priceUsd).toFixed(2)}` : "Sin precio"} · ${escapeHtml(item.env || "PROD")}</div>
+        <div class="store-recent-meta">${escapeHtml(item.sourceLabel || "Tienda")} · ${item.imageCount || 0} fotos · ${item.priceUsd > 0 ? `Venta $${Number(item.priceUsd).toFixed(2)}` : (item.sourcePriceUsd > 0 ? `Ref. $${Number(item.sourcePriceUsd).toFixed(2)}` : "Precio manual")} · ${escapeHtml(item.env || "PROD")}</div>
       </div>
       <button type="button" class="btn btn-secondary btn-open-recent-draft" data-draft-id="${escapeHtml(item.id)}" style="padding:2px 6px;font-size:8px;flex-shrink:0;">Abrir</button>
     </div>
@@ -1915,6 +1917,71 @@ async function refreshStoreTabDetector() {
   } catch (_) {}
 }
 
+const STORE_COMBO_QUEUE_KEY = "storeComboQueue";
+
+async function loadStoreComboQueue() {
+  try {
+    const res = await chrome.storage?.local?.get?.([STORE_COMBO_QUEUE_KEY]);
+    return Array.isArray(res?.[STORE_COMBO_QUEUE_KEY]) ? res[STORE_COMBO_QUEUE_KEY] : [];
+  } catch {
+    return [];
+  }
+}
+
+async function saveStoreComboQueue(queue) {
+  const safe = Array.isArray(queue) ? queue.slice(0, 12) : [];
+  await chrome.storage?.local?.set?.({ [STORE_COMBO_QUEUE_KEY]: safe });
+  renderStoreComboQueue(safe);
+  return safe;
+}
+
+function renderStoreComboQueue(queue) {
+  const list = Array.isArray(queue) ? queue : [];
+  const container = document.getElementById("store-combo-queue-list");
+  const countEl = document.getElementById("store-combo-count");
+  const clearBtn = document.getElementById("btn-clear-combo-queue");
+  const createBtn = document.getElementById("btn-create-combo-draft");
+  if (countEl) countEl.textContent = `${list.length} ${list.length === 1 ? "ítem" : "ítems"}`;
+  if (clearBtn) clearBtn.disabled = list.length === 0;
+  if (createBtn) createBtn.disabled = list.length < 2;
+  if (!container) return;
+
+  if (list.length === 0) {
+    container.innerHTML = `<div class="empty-state">Escanea y agrega 2+ productos para armar un combo.</div>`;
+    return;
+  }
+
+  container.innerHTML = list.map((item, idx) => {
+    const thumb = item.imageUrl || (Array.isArray(item.images) ? item.images[0] : "") || "";
+    const metaParts = [
+      item.detectedBrand || item.brand || "",
+      item.variant || "",
+      item.priceUsd > 0 ? `Venta $${Number(item.priceUsd).toFixed(2)}` : (item.sourcePriceUsd > 0 ? `Ref. $${Number(item.sourcePriceUsd).toFixed(2)}` : "Precio manual"),
+      `${Array.isArray(item.images) ? item.images.length : (thumb ? 1 : 0)} fotos`
+    ].filter(Boolean);
+    return `
+      <div class="store-recent-item">
+        ${thumb ? `<img src="${escapeHtml(thumb)}" alt="" referrerpolicy="no-referrer">` : `<div style="width:30px;height:30px;border-radius:4px;background:#1e293b;display:flex;align-items:center;justify-content:center;font-size:12px;">🎁</div>`}
+        <div class="store-recent-info">
+          <div class="store-recent-name">${escapeHtml(item.title || `Ítem ${idx + 1}`)}</div>
+          <div class="store-recent-meta">${escapeHtml(metaParts.join(" · "))}</div>
+        </div>
+        <button type="button" class="btn btn-secondary btn-remove-combo-item" data-combo-idx="${idx}" style="padding:2px 6px;font-size:8px;flex-shrink:0;" title="Quitar de la cola">✕</button>
+      </div>
+    `;
+  }).join("");
+
+  container.querySelectorAll(".btn-remove-combo-item").forEach(btn => {
+    btn.addEventListener("click", async () => {
+      const idx = Number(btn.dataset.comboIdx);
+      const current = await loadStoreComboQueue();
+      if (!Number.isInteger(idx) || idx < 0 || idx >= current.length) return;
+      current.splice(idx, 1);
+      await saveStoreComboQueue(current);
+    });
+  });
+}
+
 function setupMainModeSwitcher() {
   const btns = document.querySelectorAll(".mode-switch-btn");
   const fbPanel = document.getElementById("mode-panel-facebook");
@@ -1930,8 +1997,9 @@ function setupMainModeSwitcher() {
     } catch (_) {}
     if (next === "store") {
       refreshStoreTabDetector();
-      chrome.storage?.local?.get?.(["recentStoreDrafts"], (d) => {
+      chrome.storage?.local?.get?.(["recentStoreDrafts", STORE_COMBO_QUEUE_KEY], (d) => {
         renderRecentStoreDrafts(d?.recentStoreDrafts || []);
+        renderStoreComboQueue(d?.[STORE_COMBO_QUEUE_KEY] || []);
         if (Array.isArray(d?.recentStoreDrafts) && d.recentStoreDrafts[0]) {
           renderStoreDraftPreview(d.recentStoreDrafts[0]);
         }
@@ -2015,6 +2083,118 @@ document.getElementById("btn-scan-store-product")?.addEventListener("click", asy
     if (btn) btn.disabled = false;
     setStoreScanProgress(null);
     log(`❌ No se pudo escanear la pestaña: ${err.message}`);
+  }
+});
+
+document.getElementById("btn-add-to-combo-queue")?.addEventListener("click", async () => {
+  if (!requireExtensionPower()) return;
+  const btn = document.getElementById("btn-add-to-combo-queue");
+  try {
+    const tabs = await chrome.tabs.query({ active: true, currentWindow: true });
+    const tab = tabs?.[0];
+    if (!tab?.id || !tab.url || !/^https?:\/\//i.test(tab.url)) {
+      log("⚠️ Abre primero la publicación de AliExpress, Temu o tienda en la pestaña activa.");
+      return;
+    }
+    if (/facebook\.com\/marketplace/i.test(tab.url)) {
+      log("ℹ️ Estás en Facebook Marketplace. Abre una tienda externa para agregar a la cola de combo.");
+      return;
+    }
+
+    if (btn) btn.disabled = true;
+    setStoreScanProgress(35, "Escaneando producto para la cola de combo...");
+
+    const results = await chrome.scripting.executeScript({
+      target: { tabId: tab.id },
+      func: extractStoreProductFromPage
+    });
+    const rawProduct = results?.[0]?.result;
+    if (!rawProduct || (!rawProduct.title && (!rawProduct.images || rawProduct.images.length === 0))) {
+      setStoreScanProgress(null);
+      if (btn) btn.disabled = false;
+      log("⚠️ No se detectó información de producto para agregar al combo.");
+      return;
+    }
+
+    const normalized = normalizeStoreDraftPayload(rawProduct, tab.url);
+    const queue = await loadStoreComboQueue();
+    const dedupKey = `${normalized.sourceUrl}::${normalized.variant || ""}`;
+    const alreadyIdx = queue.findIndex(it => `${it.sourceUrl || ""}::${it.variant || ""}` === dedupKey);
+    const itemEntry = {
+      id: normalized.id,
+      title: normalized.title,
+      brand: normalized.brand,
+      detectedBrand: normalized.detectedBrand,
+      variant: normalized.variant,
+      priceUsd: normalized.priceUsd,
+      priceNio: normalized.priceNio,
+      sourcePriceUsd: normalized.sourcePriceUsd || 0,
+      sourcePriceNio: normalized.sourcePriceNio || 0,
+      priceAmount: normalized.sourcePriceUsd || 0,
+      priceCurrency: "USD",
+      images: normalized.images,
+      imageUrl: normalized.imageUrl,
+      rawDescription: normalized.rawDescription,
+      specs: rawProduct.specs || [],
+      sourceUrl: normalized.sourceUrl
+    };
+    if (alreadyIdx >= 0) {
+      queue[alreadyIdx] = itemEntry;
+    } else {
+      queue.push(itemEntry);
+    }
+    await saveStoreComboQueue(queue);
+    setStoreScanProgress(100, `Agregado a Cola de Combo (${queue.length} ítems).`);
+    log(`➕ Agregado a Cola de Combo: ${normalized.title} (${queue.length} ítems).`);
+    setTimeout(() => setStoreScanProgress(null), 1600);
+  } catch (err) {
+    setStoreScanProgress(null);
+    log(`❌ Error agregando a cola de combo: ${err.message}`);
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+});
+
+document.getElementById("btn-clear-combo-queue")?.addEventListener("click", async () => {
+  await saveStoreComboQueue([]);
+  log("🗑️ Cola de combo limpiada.");
+});
+
+document.getElementById("btn-create-combo-draft")?.addEventListener("click", async () => {
+  if (!requireExtensionPower()) return;
+  const btn = document.getElementById("btn-create-combo-draft");
+  const titleInput = document.getElementById("store-combo-title-input");
+  const queue = await loadStoreComboQueue();
+  if (queue.length < 2) {
+    log("⚠️ Agrega al menos 2 productos a la cola para crear un borrador COMBO.");
+    return;
+  }
+  try {
+    if (btn) btn.disabled = true;
+    setStoreScanProgress(45, `Combinando ${queue.length} productos con IA y creando borrador COMBO...`);
+    chrome.runtime.sendMessage({
+      action: "SAVE_STORE_COMBO_DRAFT_TO_FIRESTORE",
+      items: queue,
+      title: String(titleInput?.value || "").trim()
+    }, async (res) => {
+      if (btn) btn.disabled = false;
+      if (chrome.runtime.lastError || !res?.success) {
+        setStoreScanProgress(null);
+        log(`❌ Error creando borrador COMBO: ${chrome.runtime.lastError?.message || res?.error || "Fallo desconocido"}`);
+        return;
+      }
+      await saveStoreComboQueue([]);
+      if (titleInput) titleInput.value = "";
+      setStoreScanProgress(100, "Borrador COMBO enviado al panel admin.");
+      renderStoreDraftPreview(res.draft);
+      renderRecentStoreDrafts(res.recentDrafts || []);
+      log(`🎁 Borrador COMBO ${res.draft.id} guardado en [${res.draft.env}] (${res.draft.imageCount} fotos).`);
+      setTimeout(() => setStoreScanProgress(null), 2200);
+    });
+  } catch (err) {
+    if (btn) btn.disabled = false;
+    setStoreScanProgress(null);
+    log(`❌ Error enviando borrador COMBO: ${err.message}`);
   }
 });
 

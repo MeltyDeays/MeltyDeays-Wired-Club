@@ -3,7 +3,7 @@
  */
 import { InvoiceTemplateService } from "../services/InvoiceTemplateService.js";
 import { FirestoreService } from "../services/FirestoreService.js";
-import { setProductPublicationMode, recalculateProductDiscount, setProductDiscountPreset } from "./AdminCatalogCalculatorView.js";
+import { setProductPublicationMode, recalculateProductDiscount, setProductDiscountPreset, applyCalculatedDiscountToProduct } from "./AdminCatalogCalculatorView.js";
 import { parseQuickDraftPaste, roundToCleanNio } from "../utils/PriceNormalizer.js";
 import {
   setIncomingDiscountType,
@@ -474,7 +474,9 @@ export async function generateComboDescriptionWithAI() {
   }
 }
 
-window.generateComboDescriptionWithAI = generateComboDescriptionWithAI;
+if (typeof window !== "undefined") {
+  window.generateComboDescriptionWithAI = generateComboDescriptionWithAI;
+}
 
 export function onActiveComboItemChange(field, val) {
   if (!currentComboItems[activeComboItemIndex]) return;
@@ -791,6 +793,10 @@ export function openNewProductModal(options = {}) {
   }
   const stockInput = document.getElementById("prod-stock");
   if (stockInput) stockInput.value = "1";
+  const srcRefEl = document.getElementById("prod-source-price-ref");
+  if (srcRefEl) srcRefEl.textContent = "Sin ref.";
+  const purchInput = document.getElementById("prod-purchase-price-usd");
+  if (purchInput) purchInput.value = "";
   const imgInput = document.getElementById("prod-img");
   if (imgInput) imgInput.value = "";
   const descInput = document.getElementById("prod-desc");
@@ -871,9 +877,30 @@ export function openEditProductModal(productId) {
     product.isDraft ||
     (isPendingStatus && (product.draftSource || product.syncSource === "extension_store_draft" || product.syncSource === "admin_quick_paste"))
   );
-  currentEditingDraftMeta = isDraft
-    ? { isDraft: true, draftSource: product.draftSource || "web_store", sourceUrl: product.sourceUrl || "", syncSource: product.syncSource || "extension_store_draft" }
-    : null;
+  currentEditingDraftMeta = {
+    isDraft,
+    hasSelectedMold: Boolean(product.hasSelectedMold),
+    draftSource: product.draftSource || (isDraft ? "web_store" : ""),
+    sourceUrl: product.sourceUrl || "",
+    sourcePriceUsd: Number(product.sourcePriceUsd || 0),
+    sourcePriceNio: Number(product.sourcePriceNio || 0),
+    purchasePriceUsd: Number(product.purchasePriceUsd || 0),
+    syncSource: product.syncSource || (isDraft ? "extension_store_draft" : ""),
+    brand: product.brand || "",
+    detectedBrand: product.detectedBrand || "",
+    variant: product.variant || "",
+    brandVerified: product.brandVerified !== undefined ? Boolean(product.brandVerified) : undefined
+  };
+  const srcRefEl = document.getElementById("prod-source-price-ref");
+  if (srcRefEl) {
+    const srcUsd = Number(product.sourcePriceUsd || 0);
+    srcRefEl.textContent = srcUsd > 0 ? `$${srcUsd.toFixed(2)} USD (solo ref.)` : "Sin ref.";
+  }
+  const purchInput = document.getElementById("prod-purchase-price-usd");
+  if (purchInput) {
+    const purchUsd = Number(product.purchasePriceUsd || 0);
+    purchInput.value = purchUsd > 0 ? purchUsd.toFixed(2) : "";
+  }
   excludedProductImages.clear();
 
   const quickPasteDetails = document.getElementById("prod-quick-paste-details");
@@ -1132,6 +1159,7 @@ export async function executePurgeAllDb() {
 let currentProductImages = [];
 const excludedProductImages = new Set();
 let currentEditingDraftMeta = null;
+let onComboDraftSavedCallback = null;
 let isProcessingProductImages = false;
 
 export async function handleProductImageFile(input) {
@@ -1422,7 +1450,13 @@ export async function saveProductAdmin(options = {}) {
   const title = (document.getElementById("prod-title").value || "").trim();
   const rawCost = document.getElementById("prod-cost")?.value;
   let pointsCost = parseInt(rawCost, 10);
-  const stock = parseInt(document.getElementById("prod-stock").value, 10) || 1;
+  const parsedStock = parseInt(document.getElementById("prod-stock").value, 10);
+  const stock = Math.max(0, Number.isFinite(parsedStock) ? parsedStock : 1);
+  const purchInputEl = document.getElementById("prod-purchase-price-usd");
+  const rawPurchUsd = purchInputEl ? parseFloat(purchInputEl.value) : NaN;
+  const resolvedPurchasePriceUsd = purchInputEl
+    ? (Number.isFinite(rawPurchUsd) && rawPurchUsd >= 0 ? Number(rawPurchUsd.toFixed(2)) : 0)
+    : Number(currentEditingDraftMeta?.purchasePriceUsd || 0);
   const description = (document.getElementById("prod-desc").value || "").trim();
 
   // Multi-imágenes: auto-capturar URL pendiente si quedó en el input sin presionar el botón
@@ -1462,7 +1496,7 @@ export async function saveProductAdmin(options = {}) {
         return;
       }
       const p = parseFloat(it.priceUsd);
-      if (isNaN(p) || p <= 0) {
+      if (!keepAsDraft && (isNaN(p) || p <= 0)) {
         showToast(`⚠️ El artículo #${i + 1} (${it.title}) requiere un precio regular mayor a $0 USD.`, "error");
         return;
       }
@@ -1507,9 +1541,10 @@ export async function saveProductAdmin(options = {}) {
         title: it.title.trim(),
         description: (it.description || "").trim(),
         imageUrl: (it.imageUrl || "").trim(),
-        priceUsd: Number(parseFloat(it.priceUsd).toFixed(2)),
-        residualPriceUsd: Number(parseFloat(it.residualPriceUsd != null && it.residualPriceUsd !== "" ? it.residualPriceUsd : it.priceUsd).toFixed(2)),
-        residualMaxDiscountPct: Number(parseFloat(it.residualDiscountPct ?? it.residualMaxDiscountPct ?? 0).toFixed(0))
+        priceUsd: Number((parseFloat(it.priceUsd) || 0).toFixed(2)),
+        ...(Number(it.sourcePriceUsd) > 0 ? { sourcePriceUsd: Number(parseFloat(it.sourcePriceUsd).toFixed(2)) } : {}),
+        residualPriceUsd: Number((parseFloat(it.residualPriceUsd != null && it.residualPriceUsd !== "" ? it.residualPriceUsd : it.priceUsd) || 0).toFixed(2)),
+        residualMaxDiscountPct: Number((parseFloat(it.residualDiscountPct ?? it.residualMaxDiscountPct ?? 0) || 0).toFixed(0))
       }))
     };
 
@@ -1519,8 +1554,16 @@ export async function saveProductAdmin(options = {}) {
         rewardType: "COMBO",
         status: keepAsDraft ? "PENDING_APPROVAL" : (stock > 0 ? "ACTIVE" : "SOLD_OUT"),
         isDraft: keepAsDraft,
+        hasSelectedMold: keepAsDraft ? Boolean(currentEditingDraftMeta?.hasSelectedMold) : (allImages.length > 0 || Boolean(currentEditingDraftMeta?.hasSelectedMold)),
+        brand: currentEditingDraftMeta?.brand || "",
+        detectedBrand: currentEditingDraftMeta?.detectedBrand || "",
+        variant: currentEditingDraftMeta?.variant || "",
+        ...(currentEditingDraftMeta?.brandVerified !== undefined ? { brandVerified: Boolean(currentEditingDraftMeta.brandVerified) } : {}),
         draftSource: currentEditingDraftMeta?.draftSource || "",
         sourceUrl: currentEditingDraftMeta?.sourceUrl || "",
+        sourcePriceUsd: Number(currentEditingDraftMeta?.sourcePriceUsd || 0),
+        sourcePriceNio: Number(currentEditingDraftMeta?.sourcePriceNio || 0),
+        purchasePriceUsd: resolvedPurchasePriceUsd,
         syncSource: currentEditingDraftMeta?.syncSource || "",
         priceUsd: promoPriceUsd,
         maxDiscountPct,
@@ -1537,9 +1580,18 @@ export async function saveProductAdmin(options = {}) {
         rewardPayload.id = editId;
       }
 
+      const wasComboBuilder = currentEditingDraftMeta?.syncSource === "admin_combo_builder";
       const reward = new RewardModel(rewardPayload);
       await FirestoreService.saveReward(reward.toJSON());
       currentEditingDraftMeta = null;
+      if (wasComboBuilder) {
+        if (typeof onComboDraftSavedCallback === "function") {
+          onComboDraftSavedCallback();
+          onComboDraftSavedCallback = null;
+        } else if (typeof window !== "undefined" && typeof window.clearDraftComboSelection === "function") {
+          window.clearDraftComboSelection();
+        }
+      }
       if (vm && typeof vm.refreshData === "function") {
         await vm.refreshData();
         if (typeof vm.notify === "function") vm.notify();
@@ -1600,8 +1652,16 @@ export async function saveProductAdmin(options = {}) {
         title,
         status: keepAsDraft ? "PENDING_APPROVAL" : "INCOMING",
         isDraft: keepAsDraft,
+        hasSelectedMold: keepAsDraft ? Boolean(currentEditingDraftMeta?.hasSelectedMold) : (images.length > 0 || Boolean(currentEditingDraftMeta?.hasSelectedMold)),
+        brand: currentEditingDraftMeta?.brand || "",
+        detectedBrand: currentEditingDraftMeta?.detectedBrand || "",
+        variant: currentEditingDraftMeta?.variant || "",
+        ...(currentEditingDraftMeta?.brandVerified !== undefined ? { brandVerified: Boolean(currentEditingDraftMeta.brandVerified) } : {}),
         draftSource: currentEditingDraftMeta?.draftSource || "",
         sourceUrl: currentEditingDraftMeta?.sourceUrl || "",
+        sourcePriceUsd: Number(currentEditingDraftMeta?.sourcePriceUsd || 0),
+        sourcePriceNio: Number(currentEditingDraftMeta?.sourcePriceNio || 0),
+        purchasePriceUsd: resolvedPurchasePriceUsd,
         syncSource: currentEditingDraftMeta?.syncSource || "",
         isIncoming: true,
         rewardType: "INCOMING",
@@ -1679,6 +1739,10 @@ export async function saveProductAdmin(options = {}) {
     if (costInput) costInput.value = pointsCost;
   }
 
+  if (!keepAsDraft && rewardType === "PARTIAL_DISCOUNT" && priceUsd <= 0) {
+    showToast("⚠️ Ingresa manualmente tu precio de venta antes de publicar.", "warning");
+    return;
+  }
   if (!keepAsDraft && rewardType === "FREE_REWARD" && (isNaN(pointsCost) || pointsCost <= 0)) {
     showToast("⚠️ Ingresa un costo válido en Wired Points.", "error");
     return;
@@ -1705,8 +1769,16 @@ export async function saveProductAdmin(options = {}) {
       stock,
       status: keepAsDraft ? "PENDING_APPROVAL" : (stock > 0 ? "ACTIVE" : "SOLD_OUT"),
       isDraft: keepAsDraft,
+      hasSelectedMold: keepAsDraft ? Boolean(currentEditingDraftMeta?.hasSelectedMold) : (images.length > 0 || Boolean(currentEditingDraftMeta?.hasSelectedMold)),
+      brand: currentEditingDraftMeta?.brand || "",
+      detectedBrand: currentEditingDraftMeta?.detectedBrand || "",
+      variant: currentEditingDraftMeta?.variant || "",
+      ...(currentEditingDraftMeta?.brandVerified !== undefined ? { brandVerified: Boolean(currentEditingDraftMeta.brandVerified) } : {}),
       draftSource: currentEditingDraftMeta?.draftSource || "",
       sourceUrl: currentEditingDraftMeta?.sourceUrl || "",
+      sourcePriceUsd: Number(currentEditingDraftMeta?.sourcePriceUsd || 0),
+      sourcePriceNio: Number(currentEditingDraftMeta?.sourcePriceNio || 0),
+      purchasePriceUsd: resolvedPurchasePriceUsd,
       syncSource: currentEditingDraftMeta?.syncSource || "",
       imageUrl,
       images,
@@ -3500,6 +3572,35 @@ export function handlePublishProductToFacebook(rewardId) {
 }
 
 let pendingApprovalImages = [];
+const excludedApprovalImages = new Set();
+let approvalComboItems = [];
+let currentApprovalHasStoreGallery = false;
+
+export function sanitizeAdminVisualQuery(rawQuery = "", brand = "") {
+  let q = String(rawQuery || "").replace(/\s+/g, " ").trim();
+  if (!q) return "";
+  q = q.replace(/([a-záéíóúñ0-9])(Almac[eé]n\s+local|Sin\s+cargos|Entrega\s+m[aá]s|Env[ií]o\s+gratis|Local\s+warehouse|Fastest\s+delivery|Free\s+shipping)/gi, "$1 $2");
+  q = q
+    .replace(/C\$\s*\d+([.,]\d+)?/gi, " ")
+    .replace(/\$\s*\d+([.,]\d+)?/gi, " ")
+    .replace(/sin\s+cargos?\s+por\s+importaci[oó]n|no\s+import\s+charges?|import\s+charges?\s*(?:included|free)?/gi, " ")
+    .replace(/almac[eé]n\s+local|local\s+warehouse/gi, " ")
+    .replace(/entrega\s+m[aá]s\s+r[aá]pida\s*:?\s*\d*\s*d[ií]as?\s*h[aá]biles?|fastest\s+delivery\s*:?\s*\d*\s*business\s*days?/gi, " ")
+    .replace(/env[ií]o\s+(?:gratis|gratuito|r[aá]pido)|free\s+shipping/gi, " ")
+    .replace(/oferta\s+rel[aá]mpago|flash\s+deal|m[aá]s\s+vendido|best\s+seller|#\s*1\s+en\s+[^\s|•]{2,30}|solo\s+quedan?\s+\d+/gi, " ")
+    .replace(/tienda\s+oficial\s+de\s+|official\s+store|visita\s+la\s+tienda\s+de/gi, " ")
+    .replace(/\b(Temu|AliExpress|Amazon|eBay|SHEIN|Wish|Juigalpa|Chontales|Managua|Metrocentro|Galerias)\b/gi, " ")
+    .replace(/\b(nuevo en caja|en caja|sellado|ganga|oferta|inbox|negociable|whatsapp|contacto)\b/gi, " ")
+    .replace(/[^\w\s\-\.\+áéíóúÁÉÍÓÚñÑ]/gi, " ")
+    .replace(/\s+/g, " ")
+    .replace(/^[\s\-–—.+]+|[\s\-–—.+]+$/g, "")
+    .trim();
+  const cleanBrand = String(brand || "").trim();
+  if (cleanBrand && !new RegExp(`\\b${cleanBrand.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\b`, "i").test(q)) {
+    q = `${cleanBrand} ${q}`.trim();
+  }
+  return q.split(/\s+/).slice(0, 9).join(" ").trim();
+}
 
 async function optimizeImageForCatalog(file) {
   return new Promise((resolve, reject) => {
@@ -3557,13 +3658,23 @@ function renderApprovalImagesGrid() {
   const alertEl = document.getElementById("approval-validation-alert");
   const badgeEl = document.getElementById("approval-status-badge");
   const btnConfirm = document.getElementById("btn-confirm-approval");
+  const btnRemoveExcl = document.getElementById("btn-approval-remove-excluded");
 
-  const count = pendingApprovalImages.length;
+  const activeImages = pendingApprovalImages.filter(src => src && !excludedApprovalImages.has(src));
+  const excludedCount = pendingApprovalImages.length - activeImages.length;
+  const count = activeImages.length;
+
   if (counterEl) {
-    counterEl.textContent = `${count} foto${count === 1 ? '' : 's'} agregada${count === 1 ? '' : 's'}`;
+    counterEl.textContent = excludedCount > 0
+      ? `${count}/${pendingApprovalImages.length} fotos activas`
+      : `${count} foto${count === 1 ? '' : 's'} agregada${count === 1 ? '' : 's'}`;
+  }
+  if (btnRemoveExcl) {
+    btnRemoveExcl.style.display = excludedCount > 0 ? "inline-flex" : "none";
+    btnRemoveExcl.textContent = `🧹 Quitar No Marcadas (${excludedCount})`;
   }
 
-  if (count === 0) {
+  if (pendingApprovalImages.length === 0) {
     if (dropzoneEl) dropzoneEl.style.display = "block";
     if (containerEl) containerEl.style.display = "none";
     if (alertEl) alertEl.style.display = "block";
@@ -3582,47 +3693,104 @@ function renderApprovalImagesGrid() {
   } else {
     if (dropzoneEl) dropzoneEl.style.display = "none";
     if (containerEl) containerEl.style.display = "block";
-    if (alertEl) alertEl.style.display = "none";
+    if (alertEl) alertEl.style.display = count === 0 ? "block" : "none";
     if (badgeEl) {
-      badgeEl.textContent = `✓ ${count} FOTO${count === 1 ? '' : 'S'} REAL${count === 1 ? '' : 'ES'}`;
-      badgeEl.style.background = "#ecfdf5";
-      badgeEl.style.color = "#065f46";
-      badgeEl.style.borderColor = "#a7f3d0";
+      badgeEl.textContent = currentApprovalHasStoreGallery
+        ? `🛒 GALERÍA REAL TIENDA · ${count} FOTO${count === 1 ? '' : 'S'}`
+        : `✓ ${count} FOTO${count === 1 ? '' : 'S'} REAL${count === 1 ? '' : 'ES'}`;
+      badgeEl.style.background = count > 0 ? "#ecfdf5" : "#fffbeb";
+      badgeEl.style.color = count > 0 ? "#065f46" : "#b45309";
+      badgeEl.style.borderColor = count > 0 ? "#a7f3d0" : "#fde68a";
     }
     if (btnConfirm) {
-      btnConfirm.disabled = false;
-      btnConfirm.style.opacity = "1";
-      btnConfirm.style.cursor = "pointer";
-      btnConfirm.title = "Publicar producto en catálogo activo";
+      const canPublish = count > 0;
+      btnConfirm.disabled = !canPublish;
+      btnConfirm.style.opacity = canPublish ? "1" : "0.5";
+      btnConfirm.style.cursor = canPublish ? "pointer" : "not-allowed";
+      btnConfirm.title = canPublish ? "Publicar producto en catálogo activo" : "Marca al menos una fotografía para publicar";
     }
 
     if (gridEl) {
-      gridEl.innerHTML = pendingApprovalImages.map((imgSrc, idx) => `
-        <div style="position: relative; width: 100%; aspect-ratio: 1; border-radius: 6px; overflow: hidden; border: 2px solid ${idx === 0 ? '#059669' : '#cbd5e1'}; background: #fff; box-shadow: 0 2px 6px rgba(0,0,0,0.1); display: flex; align-items: center; justify-content: center;">
-          <img src="${imgSrc}" alt="Foto ${idx + 1}" style="width: 100%; height: 100%; object-fit: contain;">
-          ${idx === 0 ? `
-            <span style="position: absolute; top: 3px; left: 3px; background: #059669; color: #fff; font-family: var(--font-mono); font-size: 0.58rem; font-weight: 800; padding: 1px 4px; border-radius: 3px; box-shadow: 0 1px 3px rgba(0,0,0,0.3);">
-              PORTADA
-            </span>
-          ` : `
-            <span style="position: absolute; top: 3px; left: 3px; background: rgba(15,23,42,0.75); color: #fff; font-family: var(--font-mono); font-size: 0.58rem; font-weight: 700; padding: 1px 4px; border-radius: 3px;">
-              #${idx + 1}
-            </span>
-          `}
-          <button type="button" onclick="removeApprovalImage(${idx})" style="position: absolute; top: 3px; right: 3px; background: rgba(239, 68, 68, 0.9); color: #fff; border: none; width: 20px; height: 20px; border-radius: 50%; font-size: 0.65rem; font-weight: 900; cursor: pointer; display: flex; align-items: center; justify-content: center; box-shadow: 0 1px 3px rgba(0,0,0,0.3);" title="Eliminar esta foto">
-            ✕
-          </button>
-        </div>
-      `).join("");
+      gridEl.innerHTML = pendingApprovalImages.map((imgSrc, idx) => {
+        const isExcluded = excludedApprovalImages.has(imgSrc);
+        const isMain = idx === 0 && !isExcluded;
+        const safeSrc = String(imgSrc || "").replace(/"/g, "&quot;");
+        return `
+          <div style="position: relative; width: 100%; border-radius: 6px; overflow: hidden; border: 2px solid ${isExcluded ? '#fca5a5' : (isMain ? '#059669' : '#cbd5e1')}; background: #fff; opacity: ${isExcluded ? '0.52' : '1'}; box-shadow: 0 2px 6px rgba(0,0,0,0.08); display: flex; flex-direction: column;">
+            <div style="position: relative; width: 100%; aspect-ratio: 1; display: flex; align-items: center; justify-content: center; background: #f8fafc;">
+              <img src="${safeSrc}" referrerpolicy="no-referrer" alt="Foto ${idx + 1}" style="width: 100%; height: 100%; object-fit: contain;">
+              ${isMain ? `
+                <span style="position: absolute; top: 3px; left: 3px; background: #059669; color: #fff; font-family: var(--font-mono); font-size: 0.56rem; font-weight: 800; padding: 1px 4px; border-radius: 3px;">
+                  ★ PORTADA
+                </span>
+              ` : `
+                <span style="position: absolute; top: 3px; left: 3px; background: rgba(15,23,42,0.75); color: #fff; font-family: var(--font-mono); font-size: 0.56rem; font-weight: 700; padding: 1px 4px; border-radius: 3px;">
+                  #${idx + 1}
+                </span>
+              `}
+              <label style="position: absolute; bottom: 3px; left: 3px; background: rgba(255,255,255,0.92); padding: 1px 4px; border-radius: 3px; font-size: 0.6rem; font-weight: 800; display: flex; align-items: center; gap: 3px; cursor: pointer; border: 1px solid #cbd5e1;">
+                <input type="checkbox" ${isExcluded ? "" : "checked"} onchange="toggleApprovalImageKeep(${idx})">
+                <span>${isExcluded ? "Off" : "Usar"}</span>
+              </label>
+              <button type="button" onclick="removeApprovalImage(${idx})" style="position: absolute; top: 3px; right: 3px; background: rgba(239, 68, 68, 0.92); color: #fff; border: none; width: 20px; height: 20px; border-radius: 50%; font-size: 0.65rem; font-weight: 900; cursor: pointer; display: flex; align-items: center; justify-content: center;" title="Eliminar esta foto">
+                ✕
+              </button>
+            </div>
+            <div style="display: flex; gap: 2px; padding: 3px; background: #f1f5f9; border-top: 1px solid #e2e8f0;">
+              <button type="button" onclick="moveApprovalImage(${idx}, -1)" ${idx === 0 ? "disabled" : ""} style="padding: 2px 5px; font-size: 0.66rem; font-weight: 800; border: 1px solid #cbd5e1; background: #fff; border-radius: 3px; cursor: pointer;" title="Mover antes">↑</button>
+              ${isMain
+                ? `<span style="flex:1; text-align:center; font-size:0.62rem; font-weight:800; color:#047857; padding-top:2px;">Portada</span>`
+                : `<button type="button" onclick="setApprovalMainImage(${idx})" style="flex:1; padding: 2px 4px; font-size: 0.62rem; font-weight: 800; border: 1px solid #10b981; background: #ecfdf5; color: #047857; border-radius: 3px; cursor: pointer;" title="Definir como portada">★ Portada</button>`
+              }
+              <button type="button" onclick="moveApprovalImage(${idx}, 1)" ${idx === pendingApprovalImages.length - 1 ? "disabled" : ""} style="padding: 2px 5px; font-size: 0.66rem; font-weight: 800; border: 1px solid #cbd5e1; background: #fff; border-radius: 3px; cursor: pointer;" title="Mover después">↓</button>
+            </div>
+          </div>
+        `;
+      }).join("");
     }
   }
 }
 
 export function removeApprovalImage(index) {
   if (index >= 0 && index < pendingApprovalImages.length) {
-    pendingApprovalImages.splice(index, 1);
+    const [removed] = pendingApprovalImages.splice(index, 1);
+    excludedApprovalImages.delete(removed);
     renderApprovalImagesGrid();
   }
+}
+
+export function moveApprovalImage(index, delta) {
+  const target = index + Number(delta || 0);
+  if (index < 0 || index >= pendingApprovalImages.length || target < 0 || target >= pendingApprovalImages.length || target === index) return;
+  const [item] = pendingApprovalImages.splice(index, 1);
+  pendingApprovalImages.splice(target, 0, item);
+  renderApprovalImagesGrid();
+}
+
+export function setApprovalMainImage(index) {
+  if (index > 0 && index < pendingApprovalImages.length) {
+    const [item] = pendingApprovalImages.splice(index, 1);
+    excludedApprovalImages.delete(item);
+    pendingApprovalImages.unshift(item);
+    renderApprovalImagesGrid();
+    showToast("✓ Portada principal actualizada.", "success");
+  }
+}
+
+export function toggleApprovalImageKeep(index) {
+  if (index < 0 || index >= pendingApprovalImages.length) return;
+  const src = pendingApprovalImages[index];
+  if (excludedApprovalImages.has(src)) excludedApprovalImages.delete(src);
+  else excludedApprovalImages.add(src);
+  renderApprovalImagesGrid();
+}
+
+export function removeExcludedApprovalImages() {
+  if (excludedApprovalImages.size === 0) return;
+  pendingApprovalImages = pendingApprovalImages.filter(src => !excludedApprovalImages.has(src));
+  excludedApprovalImages.clear();
+  renderApprovalImagesGrid();
+  showToast("✓ Fotos no marcadas removidas.", "info");
 }
 
 let currentProductMolds = [];
@@ -3783,7 +3951,8 @@ export async function loadLiveWebMoldsForProduct(p, customQuery = null) {
   const lensInput = document.getElementById("approval-lens-search-input");
   if (!lensGrid) return;
 
-  const targetQuery = (customQuery || (lensInput ? lensInput.value.trim() : "") || p.title || "").trim();
+  const rawTarget = (customQuery || (lensInput ? lensInput.value.trim() : "") || p.title || "").trim();
+  const targetQuery = sanitizeAdminVisualQuery(rawTarget, p?.detectedBrand || p?.brand || "") || rawTarget;
   if (lensInput && (!lensInput.value || customQuery)) {
     lensInput.value = targetQuery;
   }
@@ -3836,7 +4005,9 @@ export async function reloadLiveWebMoldsWithQuery() {
   const productId = document.getElementById("approval-product-id")?.value;
   const p = (vm ? vm.catalog : []).find(x => (x.id === productId || x.reward_id === productId));
   if (!p) return;
-  const targetQuery = query || p.title || "";
+  const rawTarget = query || p.title || "";
+  const targetQuery = sanitizeAdminVisualQuery(rawTarget, p?.detectedBrand || p?.brand || "") || rawTarget;
+  if (input && targetQuery) input.value = targetQuery;
   showToast(`Buscando 6 moldes en internet para: "${targetQuery}"...`, "info");
   p.moldCandidates = null;
   selectedMoldIndex = -1;
@@ -4009,6 +4180,353 @@ export async function adoptPastedLensUrl() {
   }
 }
 
+export function toggleOptionalWebSearchInApproval() {
+  const lensContainer = document.getElementById("approval-lens-molds-container");
+  const webBox = document.getElementById("approval-web-search-box");
+  const productId = document.getElementById("approval-product-id")?.value;
+  const p = (vm ? vm.catalog : []).find(x => (x.id === productId || x.reward_id === productId));
+  const willShow = webBox ? webBox.style.display === "none" : true;
+  if (lensContainer) lensContainer.style.display = willShow ? "block" : "none";
+  if (webBox) webBox.style.display = willShow ? "block" : "none";
+  if (willShow && p) {
+    const cleanQ = sanitizeAdminVisualQuery(p.title || "", p.detectedBrand || p.brand || "");
+    const lensInput = document.getElementById("approval-lens-search-input");
+    const webInput = document.getElementById("approval-search-query-input");
+    if (lensInput && !lensInput.value) lensInput.value = cleanQ;
+    if (webInput && !webInput.value) webInput.value = cleanQ;
+    loadLiveWebMoldsForProduct(p, cleanQ);
+    searchSuggestedWebImages(cleanQ);
+  }
+}
+
+export function renderApprovalComboItems() {
+  const listEl = document.getElementById("approval-combo-items-list");
+  if (!listEl) return;
+  if (!Array.isArray(approvalComboItems) || approvalComboItems.length === 0) {
+    listEl.innerHTML = `<div style="font-size:0.72rem; color:#64748b;">Agrega al menos 2 ítems para este combo.</div>`;
+    return;
+  }
+  listEl.innerHTML = approvalComboItems.map((it, idx) => `
+    <div style="display:grid; grid-template-columns: 1fr 82px 26px; gap:4px; align-items:center;">
+      <input type="text" value="${String(it.title || "").replace(/"/g, "&quot;")}" oninput="onApprovalComboItemChange(${idx}, 'title', this.value)" placeholder="Nombre ítem #${idx + 1}" class="form-control" style="padding:3px 6px; font-size:0.74rem;">
+      <input type="number" step="0.01" min="0" value="${Number(it.priceUsd || 0).toFixed(2)}" oninput="onApprovalComboItemChange(${idx}, 'priceUsd', this.value)" placeholder="$ USD" class="form-control" style="padding:3px 6px; font-size:0.74rem;">
+      <button type="button" onclick="removeApprovalComboItem(${idx})" ${approvalComboItems.length <= 2 ? "disabled" : ""} style="padding:2px; font-size:0.7rem; border:1px solid #fecaca; background:#fef2f2; color:#dc2626; border-radius:4px; cursor:pointer;" title="Quitar ítem">✕</button>
+    </div>
+  `).join("");
+}
+
+export function onApprovalComboItemChange(idx, field, val) {
+  if (!approvalComboItems[idx]) return;
+  if (field === "priceUsd") {
+    const num = parseFloat(val);
+    approvalComboItems[idx].priceUsd = isNaN(num) ? 0 : Math.max(0, num);
+    approvalComboItems[idx].residualPriceUsd = approvalComboItems[idx].priceUsd;
+  } else {
+    approvalComboItems[idx][field] = String(val || "");
+  }
+  syncApprovalCommercialSummary();
+}
+
+export function addApprovalComboItem() {
+  approvalComboItems.push({
+    id: `item-${approvalComboItems.length + 1}`,
+    title: `Artículo ${approvalComboItems.length + 1}`,
+    priceUsd: 0,
+    residualPriceUsd: 0,
+    residualDiscountPct: 0,
+    imageUrl: "",
+    description: ""
+  });
+  renderApprovalComboItems();
+  syncApprovalCommercialSummary();
+}
+
+export function removeApprovalComboItem(idx) {
+  if (approvalComboItems.length <= 2) return;
+  approvalComboItems.splice(idx, 1);
+  renderApprovalComboItems();
+  syncApprovalCommercialSummary();
+}
+
+export async function generateApprovalComboDescWithAi() {
+  const title = document.getElementById("approval-product-title-input")?.value?.trim() || "Combo Especial";
+  if (approvalComboItems.length < 2) {
+    showToast("⚠️ Agrega al menos 2 artículos para generar la ficha del combo.", "warning");
+    return;
+  }
+  const combined = await generateComboCombinedDescription(title, approvalComboItems);
+  const descInput = document.getElementById("approval-product-desc-input");
+  if (combined && descInput) {
+    descInput.value = combined;
+    showToast("✓ Descripción del combo generada.", "success");
+  }
+}
+
+export function setApprovalPublicationMode(mode) {
+  const resolved = ["PARTIAL_DISCOUNT", "INCOMING", "FREE_REWARD", "COMBO"].includes(mode) ? mode : "PARTIAL_DISCOUNT";
+  const sel = document.getElementById("approval-reward-type");
+  if (sel && sel.value !== resolved) sel.value = resolved;
+
+  const fUsd = document.getElementById("approval-field-price-usd");
+  const fNio = document.getElementById("approval-field-price-nio");
+  const fDisc = document.getElementById("approval-field-discount");
+  const presets = document.getElementById("approval-discount-presets");
+  const incBox = document.getElementById("approval-mode-incoming-box");
+  const freeBox = document.getElementById("approval-mode-free-box");
+  const comboBox = document.getElementById("approval-mode-combo-box");
+
+  if (fUsd) fUsd.style.display = resolved === "FREE_REWARD" ? "none" : "";
+  if (fNio) fNio.style.display = resolved === "FREE_REWARD" ? "none" : "";
+  if (fDisc) fDisc.style.display = (resolved === "PARTIAL_DISCOUNT" || resolved === "COMBO") ? "" : "none";
+  if (presets) presets.style.display = (resolved === "PARTIAL_DISCOUNT" || resolved === "COMBO") ? "flex" : "none";
+  if (incBox) incBox.style.display = resolved === "INCOMING" ? "block" : "none";
+  if (freeBox) freeBox.style.display = resolved === "FREE_REWARD" ? "block" : "none";
+  if (comboBox) comboBox.style.display = resolved === "COMBO" ? "block" : "none";
+
+  if (resolved === "COMBO") {
+    if (approvalComboItems.length < 2) {
+      const baseTitle = document.getElementById("approval-product-title-input")?.value?.trim() || "Artículo 1";
+      const basePrice = parseFloat(document.getElementById("approval-price-usd")?.value) || 0;
+      const baseImg = pendingApprovalImages[0] || "";
+      approvalComboItems = [
+        { id: "item-1", title: baseTitle, priceUsd: basePrice, residualPriceUsd: basePrice, residualDiscountPct: 0, imageUrl: baseImg, description: "" },
+        { id: "item-2", title: "Complemento", priceUsd: 0, residualPriceUsd: 0, residualDiscountPct: 0, imageUrl: pendingApprovalImages[1] || "", description: "" }
+      ];
+    }
+    renderApprovalComboItems();
+  }
+  const discEl = document.getElementById("approval-discount-pct");
+  if (discEl) {
+    const maxPct = resolved === "COMBO" ? 80 : 30;
+    discEl.max = String(maxPct);
+    const curVal = parseFloat(discEl.value);
+    if (!isNaN(curVal) && curVal > maxPct) {
+      discEl.value = String(maxPct);
+    }
+  }
+  syncApprovalCommercialSummary();
+}
+
+export function onApprovalPriceUsdInput() {
+  const usdEl = document.getElementById("approval-price-usd");
+  const nioEl = document.getElementById("approval-price-nio");
+  const usd = parseFloat(usdEl?.value);
+  if (!isNaN(usd) && usd >= 0 && nioEl) {
+    nioEl.value = roundToCleanNio(usd * 37.0);
+  }
+  syncApprovalCommercialSummary();
+}
+
+export function onApprovalPriceNioInput() {
+  const usdEl = document.getElementById("approval-price-usd");
+  const nioEl = document.getElementById("approval-price-nio");
+  const nio = parseFloat(nioEl?.value);
+  if (!isNaN(nio) && nio >= 0 && usdEl) {
+    usdEl.value = (nio / 37.0).toFixed(2);
+  }
+  syncApprovalCommercialSummary();
+}
+
+export function setApprovalDiscountPreset(pct) {
+  const mode = document.getElementById("approval-reward-type")?.value || "PARTIAL_DISCOUNT";
+  const maxPct = mode === "COMBO" ? 80 : 30;
+  const discEl = document.getElementById("approval-discount-pct");
+  if (discEl) discEl.value = String(Math.max(0, Math.min(maxPct, Number(pct) || 0)));
+  syncApprovalCommercialSummary();
+}
+
+export function syncApprovalCommercialSummary() {
+  const mode = document.getElementById("approval-reward-type")?.value || "PARTIAL_DISCOUNT";
+  const priceEl = document.getElementById("approval-product-price");
+  const cashEl = document.getElementById("approval-product-cash");
+  const pointsEl = document.getElementById("approval-product-points");
+
+  const usd = Math.max(0, parseFloat(document.getElementById("approval-price-usd")?.value) || 0);
+  const nio = Math.max(0, Math.round(parseFloat(document.getElementById("approval-price-nio")?.value) || (usd * 37.0)));
+  const maxPctLimit = mode === "COMBO" ? 80 : 30;
+  const pct = Math.max(0, Math.min(maxPctLimit, Math.round(parseFloat(document.getElementById("approval-discount-pct")?.value) || 0)));
+
+  if (mode === "FREE_REWARD") {
+    const pts = Math.max(10, Math.round((parseFloat(document.getElementById("approval-points-cost")?.value) || 0) / 10) * 10);
+    if (priceEl) priceEl.textContent = "Canje 100% Puntos";
+    if (cashEl) cashEl.textContent = "$0.00 USD";
+    if (pointsEl) pointsEl.textContent = `${pts.toLocaleString()} WP`;
+    return;
+  }
+
+  if (mode === "INCOMING") {
+    const presale = Math.max(0, parseFloat(document.getElementById("approval-incoming-presale-usd")?.value) || usd);
+    if (priceEl) priceEl.textContent = `Reg: $${usd.toFixed(2)} USD (C$${nio.toLocaleString()})`;
+    if (cashEl) cashEl.textContent = `Apartado: $${presale.toFixed(2)} USD`;
+    if (pointsEl) pointsEl.textContent = "0 WP (Preventa EN CAMINO)";
+    return;
+  }
+
+  const maxDiscUsd = Number((usd * (pct / 100)).toFixed(2));
+  const cashDue = Math.max(0, Number((usd - maxDiscUsd).toFixed(2)));
+  let pts = pct > 0 ? Math.max(10, Math.round((maxDiscUsd * 50) / 10) * 10) : 0;
+  if (priceEl) priceEl.textContent = `$${usd.toFixed(2)} USD (C$${nio.toLocaleString()} NIO)`;
+  if (cashEl) cashEl.textContent = `$${cashDue.toFixed(2)} USD`;
+  if (pointsEl) pointsEl.textContent = pct > 0 ? `${pts.toLocaleString()} WP (Tope ${pct}% OFF)` : "0 WP (Precio plano / Sin descuento)";
+}
+
+export function openNewProductEditorFromApproval() {
+  const productId = document.getElementById("approval-product-id")?.value;
+  if (!productId) return;
+  const editedTitle = document.getElementById("approval-product-title-input")?.value?.trim() || "";
+  const editedDesc = document.getElementById("approval-product-desc-input")?.value?.trim() || "";
+  const activeImgs = pendingApprovalImages.filter(src => src && !excludedApprovalImages.has(src));
+  const mode = document.getElementById("approval-reward-type")?.value || "PARTIAL_DISCOUNT";
+  const priceUsd = Math.max(0, parseFloat(document.getElementById("approval-price-usd")?.value) || 0);
+  const priceNio = Math.max(0, Math.round(parseFloat(document.getElementById("approval-price-nio")?.value) || (priceUsd * 37.0)));
+  const parsedStock = parseInt(document.getElementById("approval-stock")?.value, 10);
+  const stock = Math.max(0, Number.isFinite(parsedStock) ? parsedStock : 1);
+  const purchasePriceUsd = Math.max(0, Number(parseFloat(document.getElementById("approval-purchase-price-usd")?.value) || 0));
+  const maxPctLimit = mode === "COMBO" ? 80 : 30;
+  const discPct = Math.max(0, Math.min(maxPctLimit, Math.round(parseFloat(document.getElementById("approval-discount-pct")?.value) || 0)));
+  const presaleUsd = Math.max(0, parseFloat(document.getElementById("approval-incoming-presale-usd")?.value) || priceUsd);
+  const arrivalVal = document.getElementById("approval-incoming-arrival")?.value || "";
+  const ptsCost = Math.max(0, parseInt(document.getElementById("approval-points-cost")?.value, 10) || 0);
+
+  closeModal("modal-fb-approval");
+  openEditProductModal(productId);
+
+  if (currentEditingDraftMeta) {
+    currentEditingDraftMeta.hasSelectedMold = true;
+    currentEditingDraftMeta.purchasePriceUsd = purchasePriceUsd;
+  } else {
+    currentEditingDraftMeta = { isDraft: true, hasSelectedMold: true, draftSource: "approval_handoff", sourceUrl: "", sourcePriceUsd: 0, sourcePriceNio: 0, purchasePriceUsd, syncSource: "approval_handoff" };
+  }
+  const prodPurchaseEl = document.getElementById("prod-purchase-price-usd");
+  if (prodPurchaseEl) prodPurchaseEl.value = purchasePriceUsd > 0 ? purchasePriceUsd.toFixed(2) : "";
+
+  const titleEl = document.getElementById("prod-title");
+  if (titleEl && editedTitle) titleEl.value = editedTitle;
+  const descEl = document.getElementById("prod-desc");
+  if (descEl && editedDesc) { descEl.value = editedDesc; autoExpandAdminTextarea(descEl); }
+  const stockEl = document.getElementById("prod-stock");
+  if (stockEl) stockEl.value = String(stock);
+
+  if (activeImgs.length > 0) {
+    currentProductImages = [...activeImgs];
+    excludedProductImages.clear();
+    renderProductImagesPreview();
+  }
+
+  if (mode === "COMBO") {
+    if (approvalComboItems.length >= 2) {
+      currentComboItems = approvalComboItems.map((it, idx) => ({ ...it, id: it.id || `item-${idx + 1}` }));
+    }
+    activateComboBuilder();
+    const pkgTitleEl = document.getElementById("combo-package-title");
+    if (pkgTitleEl && editedTitle) pkgTitleEl.value = editedTitle;
+    const promoEl = document.getElementById("combo-promo-price-usd");
+    if (promoEl) promoEl.value = priceUsd.toFixed(2);
+    const maxDiscEl = document.getElementById("combo-max-discount-pct");
+    if (maxDiscEl) maxDiscEl.value = String(discPct);
+    updateComboLiveSummary();
+  } else if (mode === "INCOMING") {
+    deactivateComboBuilder();
+    setProductPublicationMode("INCOMING");
+    const incUsd = document.getElementById("calc-incoming-price-usd");
+    if (incUsd) incUsd.value = priceUsd.toFixed(2);
+    const incNio = document.getElementById("calc-incoming-price-nio");
+    if (incNio) incNio.value = String(priceNio);
+    const dtEl = document.getElementById("calc-incoming-arrival-datetime");
+    if (dtEl && arrivalVal) dtEl.value = arrivalVal;
+    const discUsd = Math.max(0, Number((priceUsd - presaleUsd).toFixed(2)));
+    setIncomingDiscountType("FIXED_AMOUNT");
+    const incDiscEl = document.getElementById("calc-incoming-discount-val");
+    if (incDiscEl) incDiscEl.value = discUsd.toFixed(2);
+    recalculateIncomingPresale();
+    applyCalculatedIncomingToProduct();
+  } else if (mode === "FREE_REWARD") {
+    deactivateComboBuilder();
+    setProductPublicationMode("FREE_REWARD");
+    const costEl = document.getElementById("prod-cost");
+    if (costEl) costEl.value = String(ptsCost);
+  } else {
+    deactivateComboBuilder();
+    setProductPublicationMode("PARTIAL_DISCOUNT");
+    const pUsd = document.getElementById("calc-sale-prod-price-usd");
+    if (pUsd) pUsd.value = priceUsd.toFixed(2);
+    const pNio = document.getElementById("calc-sale-prod-price-nio");
+    if (pNio) pNio.value = String(priceNio);
+    setProductDiscountPreset(discPct);
+  }
+}
+
+export async function openComboBuilderFromDrafts(draftIds = [], onSaved = null) {
+  const catalogList = (vm && vm.catalog) || window.adminViewModel?.catalog || [];
+  const selected = (Array.isArray(draftIds) ? draftIds : [])
+    .map(id => catalogList.find(p => p && (p.id === id || p.reward_id === id)))
+    .filter(Boolean);
+  if (selected.length < 2) {
+    showToast("⚠️ Selecciona al menos 2 borradores para combinar en un COMBO.", "warning");
+    return;
+  }
+
+  openNewProductModal();
+  onComboDraftSavedCallback = typeof onSaved === "function" ? onSaved : null;
+  const sumSourceUsd = Number(selected.reduce((acc, p) => acc + (Number(p.sourcePriceUsd) || 0), 0).toFixed(2));
+  const sumSourceNio = Math.round(selected.reduce((acc, p) => acc + (Number(p.sourcePriceNio) || Math.round((Number(p.sourcePriceUsd) || 0) * 37.0)), 0));
+  const sumPurchaseUsd = Number(selected.reduce((acc, p) => acc + (Number(p.purchasePriceUsd) || 0), 0).toFixed(2));
+  currentEditingDraftMeta = {
+    isDraft: false,
+    hasSelectedMold: true,
+    draftSource: selected[0]?.draftSource || "admin_combo_merge",
+    sourceUrl: selected[0]?.sourceUrl || "",
+    sourcePriceUsd: sumSourceUsd,
+    sourcePriceNio: sumSourceNio,
+    purchasePriceUsd: sumPurchaseUsd,
+    syncSource: "admin_combo_builder"
+  };
+  const srcRefEl = document.getElementById("prod-source-price-ref");
+  if (srcRefEl) srcRefEl.textContent = sumSourceUsd > 0 ? `$${sumSourceUsd.toFixed(2)} USD (solo ref.)` : "Sin ref.";
+  const purchEl = document.getElementById("prod-purchase-price-usd");
+  if (purchEl) purchEl.value = sumPurchaseUsd > 0 ? sumPurchaseUsd.toFixed(2) : "";
+
+  currentComboItems = selected.map((p, idx) => {
+    const imgs = typeof p.getImages === "function" ? p.getImages() : (Array.isArray(p.images) ? p.images : (p.imageUrl ? [p.imageUrl] : []));
+    const pUsd = Number(p.priceUsd || 0);
+    return {
+      id: p.id || `item-${idx + 1}`,
+      title: p.title || `Artículo ${idx + 1}`,
+      priceUsd: pUsd,
+      sourcePriceUsd: Number(p.sourcePriceUsd || 0),
+      residualPriceUsd: pUsd,
+      residualDiscountPct: 0,
+      imageUrl: imgs[0] || p.imageUrl || "",
+      description: p.description || ""
+    };
+  });
+
+  const allImages = [...new Set(
+    selected.flatMap(p => (typeof p.getImages === "function" ? p.getImages() : (Array.isArray(p.images) ? p.images : (p.imageUrl ? [p.imageUrl] : [])))).filter(Boolean)
+  )];
+  currentProductImages = allImages;
+  excludedProductImages.clear();
+  renderProductImagesPreview();
+
+  const sumUsd = Number(currentComboItems.reduce((acc, it) => acc + (Number(it.priceUsd) || 0), 0).toFixed(2));
+  const defaultTitle = `Combo ${currentComboItems.map(it => it.title.split(" ").slice(0, 3).join(" ")).slice(0, 2).join(" + ")}`.slice(0, 110);
+
+  activateComboBuilder();
+  const pkgTitleEl = document.getElementById("combo-package-title");
+  if (pkgTitleEl) pkgTitleEl.value = defaultTitle;
+  const prodTitleEl = document.getElementById("prod-title");
+  if (prodTitleEl) prodTitleEl.value = defaultTitle;
+  const promoEl = document.getElementById("combo-promo-price-usd");
+  if (promoEl) promoEl.value = sumUsd.toFixed(2);
+  const maxDiscEl = document.getElementById("combo-max-discount-pct");
+  if (maxDiscEl) maxDiscEl.value = "0";
+  const stockEl = document.getElementById("prod-stock");
+  if (stockEl) stockEl.value = "1";
+  updateComboLiveSummary();
+
+  await generateComboDescriptionWithAI();
+}
+
 export function openApprovalModal(productId) {
   const p = (vm ? vm.catalog : []).find(x => (x.id === productId || x.reward_id === productId));
   if (!p) {
@@ -4022,32 +4540,119 @@ export function openApprovalModal(productId) {
   const idBadge = document.getElementById("approval-item-id");
   const titleInput = document.getElementById("approval-product-title-input");
   const descInput = document.getElementById("approval-product-desc-input");
-  const priceEl = document.getElementById("approval-product-price");
-  const cashEl = document.getElementById("approval-product-cash");
-  const pointsEl = document.getElementById("approval-product-points");
   const badgeEl = document.getElementById("approval-status-badge");
   const lensContainer = document.getElementById("approval-lens-molds-container");
+  const lensBadge = document.getElementById("approval-lens-mandatory-badge");
+  const optionalBar = document.getElementById("approval-optional-web-bar");
+  const webBox = document.getElementById("approval-web-search-box");
   const btnConfirm = document.getElementById("btn-confirm-approval");
 
+  excludedApprovalImages.clear();
   if (idInput) idInput.value = p.id;
   if (idBadge) idBadge.textContent = p.id;
   if (titleInput) titleInput.value = p.title || "";
   if (descInput) descInput.value = p.description || "";
 
-  const isUsd = p.currency === "USD" || (p.priceUsd && p.priceUsd > 100);
-  const priceLabel = isUsd 
-    ? `$${(p.priceUsd || 0).toFixed(2)} USD (C$${(p.priceNio || Math.round((p.priceUsd || 0) * 37)).toLocaleString()} NIO)` 
-    : `C$${(p.priceNio || 0).toLocaleString()} NIO ($${(p.priceUsd || 0).toFixed(2)} USD)`;
-  if (priceEl) priceEl.textContent = priceLabel;
-  if (cashEl) cashEl.textContent = `$${(p.cashToPayUsd || p.priceUsd || 0).toFixed(2)} USD`;
-  if (pointsEl) pointsEl.textContent = (p.pointsCost && p.pointsCost > 0)
-    ? `${(p.pointsCost).toLocaleString()} WP (Tope ${p.maxDiscountPct || 0}% OFF)`
-    : `0 WP (Precio plano / Sin descuento)`;
+  // Inicializar configuración comercial completa (Paridad #modal-new-product)
+  const isComboProd = p.rewardType === "COMBO" || (Array.isArray(p.comboData?.items) && p.comboData.items.length >= 2);
+  const isIncomingProd = p.rewardType === "INCOMING" || p.status === "INCOMING" || Boolean(p.isIncomingFlag);
+  const isFreeProd = !isComboProd && !isIncomingProd && p.rewardType === "FREE_REWARD" && !(Number(p.priceUsd) > 0);
+  const initialMode = isComboProd ? "COMBO" : (isIncomingProd ? "INCOMING" : (isFreeProd ? "FREE_REWARD" : "PARTIAL_DISCOUNT"));
+
+  const initUsd = Number(p.priceUsd || 0);
+  const initNio = Number(p.priceNio || Math.round(initUsd * 37.0));
+  const usdEl = document.getElementById("approval-price-usd");
+  const nioEl = document.getElementById("approval-price-nio");
+  const stockEl = document.getElementById("approval-stock");
+  const discEl = document.getElementById("approval-discount-pct");
+  const incPresaleEl = document.getElementById("approval-incoming-presale-usd");
+  const incArrEl = document.getElementById("approval-incoming-arrival");
+  const ptsEl = document.getElementById("approval-points-cost");
+
+  const sourceRefEl = document.getElementById("approval-source-price-ref");
+  const purchaseEl = document.getElementById("approval-purchase-price-usd");
+  if (sourceRefEl) {
+    const srcUsd = Number(p.sourcePriceUsd || 0);
+    sourceRefEl.textContent = srcUsd > 0 ? `$${srcUsd.toFixed(2)} USD (solo ref.)` : "Sin ref.";
+  }
+  if (purchaseEl) {
+    const purchUsd = Number(p.purchasePriceUsd || 0);
+    purchaseEl.value = purchUsd > 0 ? purchUsd.toFixed(2) : "";
+  }
+  if (usdEl) usdEl.value = initUsd > 0 ? initUsd.toFixed(2) : "";
+  if (nioEl) nioEl.value = initNio > 0 ? String(initNio) : "";
+  if (stockEl) stockEl.value = String(p.stock != null ? p.stock : 1);
+  if (discEl) discEl.value = String(p.maxDiscountPct != null ? p.maxDiscountPct : 0);
+  if (incPresaleEl) incPresaleEl.value = Number(p.presalePriceUsd || initUsd).toFixed(2);
+  if (incArrEl) {
+    if (p.estimatedArrival) {
+      const d = new Date(p.estimatedArrival);
+      const pad = n => String(n).padStart(2, "0");
+      incArrEl.value = !isNaN(d.getTime()) ? `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}` : "";
+    } else {
+      incArrEl.value = "";
+    }
+  }
+  if (ptsEl) ptsEl.value = String(p.pointsCost || 500);
+  approvalComboItems = isComboProd
+    ? (p.comboData?.items || []).map((it, idx) => ({
+        id: it.id || `item-${idx + 1}`,
+        title: it.title || `Artículo ${idx + 1}`,
+        priceUsd: Number(it.priceUsd || 0),
+        residualPriceUsd: Number(it.residualPriceUsd ?? it.priceUsd ?? 0),
+        residualDiscountPct: Number(it.residualDiscountPct ?? it.residualMaxDiscountPct ?? 0),
+        imageUrl: it.imageUrl || "",
+        description: it.description || ""
+      }))
+    : [];
+
+  const isStoreDraft = Boolean(
+    p.isDraft ||
+    p.draftSource ||
+    p.syncSource === "extension_store_draft" ||
+    p.syncSource === "admin_quick_paste" ||
+    String(p.id || "").startsWith("DRAFT-")
+  );
+  const rawGalleryImgs = [
+    ...(Array.isArray(p.images) ? p.images : []),
+    ...(p.imageUrl ? [p.imageUrl] : []),
+    ...(Array.isArray(p.fbPhotos) ? p.fbPhotos : [])
+  ].filter((v, i, a) => v && !v.includes("unsplash.com") && a.indexOf(v) === i);
+  const hasRealStoreGallery = isStoreDraft && rawGalleryImgs.length > 0;
+  currentApprovalHasStoreGallery = hasRealStoreGallery;
 
   const isBrand = p.brandVerified !== undefined ? Boolean(p.brandVerified) : isBrandVerifiable(p.title, p.description);
   selectedMoldIndex = -1;
+  const cleanVisualQuery = sanitizeAdminVisualQuery(p.title || "", p.detectedBrand || p.brand || "");
+  const lensInput = document.getElementById("approval-lens-search-input");
+  const searchInput = document.getElementById("approval-search-query-input");
+  if (lensInput) lensInput.value = cleanVisualQuery;
+  if (searchInput) searchInput.value = cleanVisualQuery;
 
-  if (isBrand) {
+  if (hasRealStoreGallery) {
+    pendingApprovalImages = [...rawGalleryImgs];
+    if (lensContainer) lensContainer.style.display = "none";
+    if (webBox) webBox.style.display = "none";
+    if (optionalBar) optionalBar.style.display = "flex";
+    if (lensBadge) {
+      lensBadge.textContent = "OPCIONAL (GALERÍA REAL LISTA)";
+      lensBadge.style.background = "#ecfdf5";
+      lensBadge.style.color = "#047857";
+    }
+    if (badgeEl) {
+      badgeEl.textContent = `🛒 BORRADOR TIENDA // ${rawGalleryImgs.length} FOTOS REALES`;
+      badgeEl.style.background = "#ecfdf5";
+      badgeEl.style.color = "#065f46";
+      badgeEl.style.borderColor = "#6ee7b7";
+    }
+    if (btnConfirm) {
+      btnConfirm.disabled = false;
+      btnConfirm.style.opacity = "1";
+      btnConfirm.style.cursor = "pointer";
+    }
+  } else if (isBrand) {
+    if (optionalBar) optionalBar.style.display = "none";
+    if (webBox) webBox.style.display = "block";
     if (lensContainer) lensContainer.style.display = "none";
     if (badgeEl) {
       badgeEl.textContent = "🛡️ MARCA VERIFICADA // FOTO OFICIAL";
@@ -4056,22 +4661,24 @@ export function openApprovalModal(productId) {
       badgeEl.style.borderColor = "#6ee7b7";
     }
 
-    let existingImgs = [];
-    if (Array.isArray(p.images) && p.images.length > 0) {
-      existingImgs = p.images.filter(img => img && !img.includes("unsplash.com"));
-    } else if (p.imageUrl && !p.imageUrl.includes("unsplash.com")) {
-      existingImgs = [p.imageUrl];
-    }
-    pendingApprovalImages = [...existingImgs];
+    pendingApprovalImages = [...rawGalleryImgs];
 
     if (btnConfirm) {
       btnConfirm.disabled = pendingApprovalImages.length === 0;
       btnConfirm.style.opacity = pendingApprovalImages.length === 0 ? "0.5" : "1";
       btnConfirm.style.cursor = pendingApprovalImages.length === 0 ? "not-allowed" : "pointer";
     }
+    searchSuggestedWebImages(cleanVisualQuery || p.title || "");
   } else {
     // Producto Genérico / Chino: Exige selección obligatoria entre 6 moldes estilo Google Lens en vivo
+    if (optionalBar) optionalBar.style.display = "none";
+    if (webBox) webBox.style.display = "block";
     if (lensContainer) lensContainer.style.display = "block";
+    if (lensBadge) {
+      lensBadge.textContent = "SELECCIÓN OBLIGATORIA";
+      lensBadge.style.background = "#fef3c7";
+      lensBadge.style.color = "#b45309";
+    }
     if (badgeEl) {
       badgeEl.textContent = "⚠️ GENÉRICO CHINO // SELECCIONAR MOLDE WEB";
       badgeEl.style.background = "#fffbeb";
@@ -4099,16 +4706,12 @@ export function openApprovalModal(productId) {
       }
     }
 
-    // Cargar en vivo las 6 opciones reales desde internet
-    loadLiveWebMoldsForProduct(p);
+    loadLiveWebMoldsForProduct(p, cleanVisualQuery);
+    searchSuggestedWebImages(cleanVisualQuery || p.title || "");
   }
 
+  setApprovalPublicationMode(initialMode);
   renderApprovalImagesGrid();
-
-  // Iniciar búsqueda complementaria de fotos de catálogo en internet
-  const searchInput = document.getElementById("approval-search-query-input");
-  if (searchInput) searchInput.value = p.title || "";
-  searchSuggestedWebImages(p.title || "");
 
   modal.style.display = "flex";
   if (typeof window.syncModalScrollLock === "function") {
@@ -4119,7 +4722,8 @@ export function openApprovalModal(productId) {
 export async function searchSuggestedWebImages(forcedQuery = null) {
   const queryInput = document.getElementById("approval-search-query-input");
   const titleInput = document.getElementById("approval-product-title-input");
-  const query = (forcedQuery || (queryInput ? queryInput.value : "") || (titleInput ? titleInput.value : "")).trim();
+  const rawQ = (forcedQuery || (queryInput ? queryInput.value : "") || (titleInput ? titleInput.value : "")).trim();
+  const query = sanitizeAdminVisualQuery(rawQ) || rawQ;
 
   if (!query) {
     showToast("Escribe un término de búsqueda para buscar fotos de estudio.", "warning");
@@ -4298,15 +4902,16 @@ export async function approveAndPublishProduct(productId) {
     return;
   }
 
+  const activeApprovalImgs = pendingApprovalImages.filter(img => img && !excludedApprovalImages.has(img));
   const isBrand = p.brandVerified !== undefined ? Boolean(p.brandVerified) : isBrandVerifiable(p.title, p.description);
-  if (!isBrand && pendingApprovalImages.length === 0) {
+  if (!isBrand && !currentApprovalHasStoreGallery && activeApprovalImgs.length === 0) {
     showToast("⚠️ Producto genérico/chino: Debes seleccionar cuál de las 6 opciones coincide con el molde físico de tu producto antes de dar Luz Verde.", "warning");
     openApprovalModal(productId);
     return;
   }
 
-  if (pendingApprovalImages.length === 0) {
-    showToast("Debes agregar al menos una foto real del producto antes de dar luz verde.", "warning");
+  if (activeApprovalImgs.length === 0) {
+    showToast("Debes agregar o marcar al menos una foto real del producto antes de dar luz verde.", "warning");
     openApprovalModal(productId);
     return;
   }
@@ -4321,6 +4926,41 @@ export async function approveAndPublishProduct(productId) {
     return;
   }
 
+  const modeEl = document.getElementById("approval-reward-type");
+  const mode = modeEl ? modeEl.value : (p.rewardType || "PARTIAL_DISCOUNT");
+  const rawStock = parseInt(document.getElementById("approval-stock")?.value, 10);
+  const stock = Math.max(0, Number.isFinite(rawStock) ? rawStock : (p.stock ?? 1));
+  const rawPriceUsd = parseFloat(document.getElementById("approval-price-usd")?.value);
+  const priceUsd = Math.max(0, Number((Number.isFinite(rawPriceUsd) ? rawPriceUsd : (Number(p.priceUsd) || 0)).toFixed(2)));
+  const rawPriceNio = parseFloat(document.getElementById("approval-price-nio")?.value);
+  const priceNio = Math.max(0, Math.round(
+    (Number.isFinite(rawPriceNio) && rawPriceNio > 0)
+      ? rawPriceNio
+      : (priceUsd > 0 ? (priceUsd * 37.0) : (Number(p.priceNio) || 0))
+  ));
+  const rawPurchaseUsd = parseFloat(document.getElementById("approval-purchase-price-usd")?.value);
+  const purchasePriceUsd = Math.max(0, Number((Number.isFinite(rawPurchaseUsd) ? rawPurchaseUsd : (Number(p.purchasePriceUsd) || 0)).toFixed(2)));
+  const rawDiscPct = parseFloat(document.getElementById("approval-discount-pct")?.value);
+  const maxPctLimit = mode === "COMBO" ? 80 : 30;
+  const discPct = Math.max(0, Math.min(maxPctLimit, Math.round(Number.isFinite(rawDiscPct) ? rawDiscPct : (Number(p.maxDiscountPct) || 0))));
+
+  if (mode !== "FREE_REWARD" && priceUsd <= 0) {
+    showToast("⚠️ Ingresa manualmente tu precio de venta antes de publicar.", "warning");
+    return;
+  }
+
+  if (mode === "INCOMING") {
+    const arrivalStr = document.getElementById("approval-incoming-arrival")?.value || "";
+    if (!arrivalStr || isNaN(new Date(arrivalStr).getTime())) {
+      showToast("⚠️ Ingresa la fecha estimada de llegada para la preventa EN CAMINO.", "warning");
+      return;
+    }
+  }
+  if (mode === "COMBO" && approvalComboItems.length < 2) {
+    showToast("⚠️ Un COMBO requiere al menos 2 artículos en comboData.items.", "warning");
+    return;
+  }
+
   const btn = document.getElementById("btn-confirm-approval");
   const origText = btn ? btn.textContent : "";
   if (btn) {
@@ -4329,27 +4969,153 @@ export async function approveAndPublishProduct(productId) {
   }
 
   try {
-    p.title = newTitle;
-    p.description = newDesc;
-    p.status = "ACTIVE";
-    p.isDraft = false;
-    const finalApprovalImgs = [...pendingApprovalImages];
+    const finalApprovalImgs = [...activeApprovalImgs];
     if (finalApprovalImgs.length > 1) {
       const safeIdx = finalApprovalImgs.findIndex(img => img && (img.startsWith("data:image") || img.startsWith("blob:") || (!img.includes("fbcdn.net") && !img.includes("scontent."))));
-      if (safeIdx > 0) {
+      if (safeIdx > 0 && !currentApprovalHasStoreGallery) {
         const [safeItem] = finalApprovalImgs.splice(safeIdx, 1);
         finalApprovalImgs.unshift(safeItem);
       }
     }
     const safeCover = finalApprovalImgs.find(img => img && (img.startsWith("data:image") || img.startsWith("blob:") || (!img.includes("fbcdn.net") && !img.includes("scontent."))));
-    p.images = finalApprovalImgs;
-    p.imageUrl = safeCover || finalApprovalImgs[0] || "";
-    p.hasSelectedMold = true;
-    p.updated_at = new Date().toISOString();
 
-    const payload = typeof p.toJSON === "function" ? p.toJSON() : { ...p };
-    await FirestoreService.saveReward(payload);
-    showToast(`✓ ¡Luz verde concedida! "${p.title}" ahora está activo en el catálogo con ${pendingApprovalImages.length} foto(s) oficial(es)/real(es).`, "success");
+    const baseJson = typeof p.toJSON === "function" ? p.toJSON() : { ...p };
+    const updates = {
+      ...baseJson,
+      title: newTitle,
+      description: newDesc,
+      images: finalApprovalImgs,
+      imageUrl: currentApprovalHasStoreGallery ? (finalApprovalImgs[0] || "") : (safeCover || finalApprovalImgs[0] || ""),
+      hasSelectedMold: true,
+      has_selected_mold: true,
+      isDraft: false,
+      is_draft: false,
+      sourcePriceUsd: Number(p.sourcePriceUsd || 0),
+      sourcePriceNio: Number(p.sourcePriceNio || 0),
+      purchasePriceUsd,
+      stock,
+      updated_at: new Date().toISOString()
+    };
+
+    if (mode === "INCOMING") {
+      const rawPresaleUsd = parseFloat(document.getElementById("approval-incoming-presale-usd")?.value);
+      const presaleUsd = Math.max(0, Number((Number.isFinite(rawPresaleUsd) ? rawPresaleUsd : priceUsd).toFixed(2)));
+      const discUsd = Math.max(0, Number((priceUsd - presaleUsd).toFixed(2)));
+      const arrivalIso = new Date(document.getElementById("approval-incoming-arrival").value).toISOString();
+      Object.assign(updates, {
+        rewardType: "INCOMING",
+        reward_type: "INCOMING",
+        isIncoming: true,
+        is_incoming: true,
+        isCombo: false,
+        comboData: null,
+        combo_data: null,
+        status: "INCOMING",
+        priceUsd,
+        priceNio,
+        presalePriceUsd: presaleUsd,
+        presaleDiscountType: "FIXED_AMOUNT",
+        presaleDiscountValue: discUsd,
+        presaleDiscountUsd: discUsd,
+        estimatedArrival: arrivalIso,
+        estimated_arrival: arrivalIso,
+        pointsCost: 0,
+        maxDiscountPct: 0,
+        maxDiscountUsd: 0,
+        cashToPayUsd: presaleUsd
+      });
+    } else if (mode === "FREE_REWARD") {
+      const rawPts = parseInt(document.getElementById("approval-points-cost")?.value, 10);
+      const pts = Math.max(10, Number.isFinite(rawPts) ? rawPts : (p.pointsCost || 500));
+      Object.assign(updates, {
+        rewardType: "FREE_REWARD",
+        reward_type: "FREE_REWARD",
+        isIncoming: false,
+        is_incoming: false,
+        isCombo: false,
+        comboData: null,
+        combo_data: null,
+        estimatedArrival: "",
+        estimated_arrival: "",
+        presaleDiscountType: "",
+        presaleDiscountValue: 0,
+        presaleDiscountUsd: 0,
+        presalePriceUsd: 0,
+        status: stock > 0 ? "ACTIVE" : "SOLD_OUT",
+        pointsCost: pts,
+        priceUsd: 0,
+        priceNio: 0,
+        maxDiscountPct: 0,
+        maxDiscountUsd: 0,
+        cashToPayUsd: 0
+      });
+    } else if (mode === "COMBO") {
+      const maxDiscUsd = Number((priceUsd * (discPct / 100)).toFixed(2));
+      const cashDue = Math.max(0, Number((priceUsd - maxDiscUsd).toFixed(2)));
+      const pts = discPct > 0 ? Math.max(10, Math.round((maxDiscUsd * 50) / 10) * 10) : 0;
+      Object.assign(updates, {
+        rewardType: "COMBO",
+        reward_type: "COMBO",
+        isIncoming: false,
+        is_incoming: false,
+        isCombo: true,
+        estimatedArrival: "",
+        estimated_arrival: "",
+        presaleDiscountType: "",
+        presaleDiscountValue: 0,
+        presaleDiscountUsd: 0,
+        presalePriceUsd: 0,
+        status: stock > 0 ? "ACTIVE" : "SOLD_OUT",
+        priceUsd,
+        priceNio,
+        maxDiscountPct: discPct,
+        maxDiscountUsd: maxDiscUsd,
+        cashToPayUsd: cashDue,
+        pointsCost: pts,
+        comboData: {
+          items: approvalComboItems.map((it, idx) => ({
+            id: it.id || `item-${idx + 1}`,
+            title: String(it.title || `Artículo ${idx + 1}`).trim(),
+            description: String(it.description || "").trim(),
+            imageUrl: String(it.imageUrl || finalApprovalImgs[idx] || finalApprovalImgs[0] || "").trim(),
+            priceUsd: Number(Number(it.priceUsd || 0).toFixed(2)),
+            residualPriceUsd: Number(Number(it.residualPriceUsd ?? it.priceUsd ?? 0).toFixed(2)),
+            residualMaxDiscountPct: Number(it.residualDiscountPct ?? 0)
+          }))
+        }
+      });
+      updates.combo_data = updates.comboData;
+    } else {
+      const maxDiscUsd = Number((priceUsd * (discPct / 100)).toFixed(2));
+      const cashDue = Math.max(0, Number((priceUsd - maxDiscUsd).toFixed(2)));
+      const pts = discPct > 0 ? Math.max(10, Math.round((maxDiscUsd * 50) / 10) * 10) : 0;
+      Object.assign(updates, {
+        rewardType: "PARTIAL_DISCOUNT",
+        reward_type: "PARTIAL_DISCOUNT",
+        isIncoming: false,
+        is_incoming: false,
+        isCombo: false,
+        comboData: null,
+        combo_data: null,
+        estimatedArrival: "",
+        estimated_arrival: "",
+        presaleDiscountType: "",
+        presaleDiscountValue: 0,
+        presaleDiscountUsd: 0,
+        presalePriceUsd: 0,
+        status: stock > 0 ? "ACTIVE" : "SOLD_OUT",
+        priceUsd,
+        priceNio,
+        maxDiscountPct: discPct,
+        maxDiscountUsd: maxDiscUsd,
+        cashToPayUsd: cashDue,
+        pointsCost: pts
+      });
+    }
+
+    const rewardModel = new RewardModel(updates);
+    await FirestoreService.saveReward(rewardModel.toJSON());
+    showToast(`✓ ¡Luz verde concedida! "${updates.title}" publicado (${mode}) con ${finalApprovalImgs.length} foto(s).`, "success");
 
     const modal = document.getElementById("modal-fb-approval");
     if (modal) modal.style.display = "none";
@@ -4392,15 +5158,22 @@ export async function approveAndPublishProduct(productId) {
 
 export async function approveAllBrandVerifiedProducts() {
   const catalog = (vm && vm.catalog) ? vm.catalog : [];
-  const verifiedPending = catalog.filter(p => {
+  const allVerifiedPending = catalog.filter(p => {
     const isPending = p.status === "PENDING_APPROVAL" || p.status === "PENDING_IMAGE";
     const isBrand = p.brandVerified !== undefined ? Boolean(p.brandVerified) : isBrandVerifiable(p.title, p.description);
     const hasImage = Boolean((p.imageUrl && !p.imageUrl.includes("unsplash.com") && !/(brak[-_]?zdj|no[-_]?image|placeholder|sin[-_]?foto)/i.test(p.imageUrl)) || (Array.isArray(p.images) && p.images.length > 0));
     return isPending && isBrand && hasImage;
   });
+  const verifiedPending = allVerifiedPending.filter(p => p.rewardType === "FREE_REWARD" || Number(p.priceUsd || 0) > 0);
+  const skippedZeroPrice = allVerifiedPending.length - verifiedPending.length;
 
   if (verifiedPending.length === 0) {
-    showToast("No hay productos de marca verificada pendientes con fotografía oficial.", "info");
+    showToast(
+      skippedZeroPrice > 0
+        ? `⚠️ ${skippedZeroPrice} producto(s) de marca verificada omitido(s) por tener precio $0.00 USD.`
+        : "No hay productos de marca verificada pendientes con fotografía oficial.",
+      skippedZeroPrice > 0 ? "warning" : "info"
+    );
     return;
   }
 
@@ -4419,7 +5192,8 @@ export async function approveAllBrandVerifiedProducts() {
       await FirestoreService.saveReward(payload);
     }
 
-    showToast(`✓ ¡Luz verde masiva concedida! ${verifiedPending.length} producto(s) de marca verificada ahora están activos en el catálogo.`, "success");
+    const skippedNote = skippedZeroPrice > 0 ? ` (${skippedZeroPrice} omitido(s) por precio $0.00 USD)` : "";
+    showToast(`✓ ¡Luz verde masiva concedida! ${verifiedPending.length} producto(s) de marca verificada ahora están activos en el catálogo.${skippedNote}`, "success");
 
     if (vm && typeof vm.refreshData === "function") {
       await vm.refreshData();
@@ -4448,6 +5222,23 @@ if (typeof window !== "undefined") {
   window.openApprovalModal = openApprovalModal;
   window.handleApprovalImageSelect = handleApprovalImageSelect;
   window.removeApprovalImage = removeApprovalImage;
+  window.moveApprovalImage = moveApprovalImage;
+  window.setApprovalMainImage = setApprovalMainImage;
+  window.toggleApprovalImageKeep = toggleApprovalImageKeep;
+  window.removeExcludedApprovalImages = removeExcludedApprovalImages;
+  window.toggleOptionalWebSearchInApproval = toggleOptionalWebSearchInApproval;
+  window.setApprovalPublicationMode = setApprovalPublicationMode;
+  window.onApprovalPriceUsdInput = onApprovalPriceUsdInput;
+  window.onApprovalPriceNioInput = onApprovalPriceNioInput;
+  window.setApprovalDiscountPreset = setApprovalDiscountPreset;
+  window.syncApprovalCommercialSummary = syncApprovalCommercialSummary;
+  window.onApprovalComboItemChange = onApprovalComboItemChange;
+  window.addApprovalComboItem = addApprovalComboItem;
+  window.removeApprovalComboItem = removeApprovalComboItem;
+  window.generateApprovalComboDescWithAi = generateApprovalComboDescWithAi;
+  window.openNewProductEditorFromApproval = openNewProductEditorFromApproval;
+  window.openComboBuilderFromDrafts = openComboBuilderFromDrafts;
+  window.sanitizeAdminVisualQuery = sanitizeAdminVisualQuery;
   window.regenerateApprovalDescriptionWithAi = regenerateApprovalDescriptionWithAi;
   window.confirmApprovalAndPublish = confirmApprovalAndPublish;
   window.approveAndPublishProduct = approveAndPublishProduct;

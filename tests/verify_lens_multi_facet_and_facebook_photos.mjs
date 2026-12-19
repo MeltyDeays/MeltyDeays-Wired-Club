@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
-import searchHandler from "../api/search-product-images.js";
+import searchHandler, { sanitizeVisualSearchQuery, isRelevantVisualSearchResult } from "../api/search-product-images.js";
 import { RewardModel } from "../js/models/RewardModel.js";
-import { FB_USER_DEFAULT_LISTINGS } from "../js/views/AdminInvoiceBatchView.js";
+import { FB_USER_DEFAULT_LISTINGS, sanitizeAdminVisualQuery } from "../js/views/AdminInvoiceBatchView.js";
 
 console.log("╔════════════════════════════════════════════════════════════════════╗");
 console.log("║   TEST SUITE: GOOGLE LENS FACETAS Y MULTI-FOTOS DE FACEBOOK        ║");
@@ -91,6 +91,46 @@ assert.equal(approvedModel.images.length, existingFbPhotos.length + 1, "Debe con
 assert.equal(approvedModel.images[1], existingFbPhotos[0], "La primera foto de Facebook (ej. caja) se mantiene como foto secundaria");
 console.log(`  ✓ Portada oficial fijada en molde web de estudio.`);
 console.log(`  ✓ Galería del producto retiene ${approvedModel.images.length} imágenes (Molde + Caja/Accesorios reales).`);
+
+// 4. Saneamiento de consultas visuales y filtrado de resultados absurdos / fuera de rubro (R3)
+console.log("\n=== SEC 4: SANEAMIENTO DE QUERIES VISUALES Y FILTRO DE RELEVANCIA ===");
+const dirtyVisual = "Sin cargos por importaciónAlmacén local - Entrega más rápida: 2 DÍAS HÁBILES Depiladora Láser IPL LEFINEE Sapphire Ice C$1480 Envío gratis | Temu";
+const cleanVisualApi = sanitizeVisualSearchQuery(dirtyVisual);
+assert.ok(!/sin cargos|almac[eé]n local|entrega|temu|1480|env[ií]o gratis/i.test(cleanVisualApi), `Query saneada no debe contener ruido: ${cleanVisualApi}`);
+assert.ok(cleanVisualApi.includes("LEFINEE") && cleanVisualApi.includes("Depiladora"), "Query saneada debe conservar marca y producto");
+
+const cleanVisualAdmin = sanitizeAdminVisualQuery(dirtyVisual, "LEFINEE");
+assert.ok(cleanVisualAdmin.includes("LEFINEE"), `Admin visual query debe incluir marca: ${cleanVisualAdmin}`);
+assert.ok(cleanVisualAdmin.split(/\s+/).length <= 9, "Admin visual query debe ser concisa");
+const cleanVisualPrepended = sanitizeAdminVisualQuery("Depiladora Láser IPL Sapphire Ice | Temu", "LEFINEE");
+assert.ok(cleanVisualPrepended.startsWith("LEFINEE"), `Admin visual query debe priorizar marca si falta en el título: ${cleanVisualPrepended}`);
+
+assert.equal(
+  isRelevantVisualSearchResult({ title: "Mini Cooper BMW Sedan 2024", imageUrl: "https://paultan.org/car.jpg", source: "paultan.org" }, "Mini Jet Fan Soplador"),
+  false,
+  "Debe filtrar autos / dominios automotrices"
+);
+assert.equal(
+  isRelevantVisualSearchResult({ title: "Tour en Paris Hotel Eiffel", imageUrl: "https://tripadvisor.com/paris.jpg", source: "tripadvisor.com" }, "LEFINEE Depiladora Laser IPL"),
+  false,
+  "Debe filtrar turismo / resultados totalmente ajenos al rubro"
+);
+assert.equal(
+  isRelevantVisualSearchResult({ title: "Depiladora Laser IPL LEFINEE Sapphire", imageUrl: "https://m.media-amazon.com/images/I/lefinee.jpg", source: "amazon.com" }, "LEFINEE Depiladora Laser IPL"),
+  true,
+  "Debe aceptar foto relevante de estudio de la misma marca/producto"
+);
+assert.equal(
+  isRelevantVisualSearchResult({ title: "Mini Jet Fan Blower 130000 RPM", imageUrl: "https://m.media-amazon.com/images/I/jetfan.jpg", source: "amazon.com" }, "Mini Jet Fan 2 en 1 Soplador Turbo"),
+  true,
+  "Debe mantener compatibilidad con Mini Jet Fan"
+);
+assert.equal(
+  isRelevantVisualSearchResult({ title: "Windchaser Wireless Switch Controller", imageUrl: "https://m.media-amazon.com/images/I/windchaser.jpg", source: "amazon.com" }, "Windchaser controller switch green"),
+  true,
+  "Debe mantener compatibilidad con Windchaser"
+);
+console.log("  ✓ Saneamiento de consultas y filtrado de resultados absurdos verificados.");
 
 console.log("\n========================================================");
 console.log("TODAS LAS PRUEBAS DE GOOGLE LENS Y MULTI-FOTOS PASARON");
