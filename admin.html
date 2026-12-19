@@ -2285,12 +2285,12 @@
 
         <div class="prod-provider-cost-grid" style="display: grid; grid-template-columns: 1fr 1fr; gap: 0.55rem; width: 100%; box-sizing: border-box; padding: 0.45rem 0.55rem; background: #f8fafc; border: 1px dashed #cbd5e1; border-radius: 5px;">
           <div style="min-width: 0;">
-            <span style="display:block; font-size:0.64rem; font-weight:800; color:#64748b; text-transform:uppercase;">Ref. página proveedor</span>
+            <span style="display:block; font-size:0.64rem; font-weight:800; color:#64748b; text-transform:uppercase;" title="Precio detectado automáticamente en Temu o AliExpress (solo referencia)">Ref. página proveedor</span>
             <strong id="prod-source-price-ref" style="font-size:0.78rem; font-family:var(--font-mono); color:#334155;">Sin ref.</strong>
           </div>
           <div style="min-width: 0;">
-            <label for="prod-purchase-price-usd" style="display:block; font-size:0.64rem; font-weight:800; color:#475569; margin-bottom:2px;">Costo compra real ($ USD)</label>
-            <input type="number" id="prod-purchase-price-usd" step="0.01" min="0" placeholder="Ej. con cupones" class="form-input" style="height: 32px; width: 100%; box-sizing: border-box; font-size: 0.8rem; font-weight: 700; text-align: center;">
+            <label for="prod-purchase-price-usd" style="display:block; font-size:0.64rem; font-weight:800; color:#475569; margin-bottom:2px;" title="Lo que realmente pagaste por unidad después de cupones o descuentos">Costo final / unidad ($ USD)</label>
+            <input type="number" id="prod-purchase-price-usd" step="0.01" min="0" placeholder="Ej. 15.00 (con cupones)" class="form-input" style="height: 32px; width: 100%; box-sizing: border-box; font-size: 0.8rem; font-weight: 700; text-align: center;">
           </div>
         </div>
 
@@ -2340,7 +2340,7 @@
             </button>
             <span style="font-size: 0.62rem; color: var(--gray-500); font-family: var(--font-mono); flex-shrink: 0; white-space: nowrap;">• Viñetas auto</span>
           </div>
-          <textarea id="prod-desc" class="form-input" rows="3" placeholder="Escribe la descripción o especificaciones del artículo (viñetas • automáticas)..." style="min-height: 85px; max-height: 380px; height: 95px; line-height: 1.45; resize: vertical; overflow-y: auto; font-family: var(--font-mono); font-size: 0.8rem; padding: 8px 10px; border: 1.5px solid var(--dark); border-radius: 4px; width: 100%; min-width: 0; box-sizing: border-box;" oninput="if (typeof autoExpandAdminTextarea === 'function') autoExpandAdminTextarea(this);" onkeydown="if (typeof handleDescKeydown === 'function') handleDescKeydown(event, this);"></textarea>
+          <textarea id="prod-desc" class="form-input" rows="5" placeholder="Escribe la descripción o especificaciones del artículo (viñetas • automáticas)..." style="min-height: 110px; max-height: 220px; height: 150px; line-height: 1.45; resize: vertical; overflow-y: auto; overscroll-behavior: contain; font-family: var(--font-mono); font-size: 0.8rem; padding: 8px 10px; border: 1.5px solid var(--dark); border-radius: 4px; width: 100%; min-width: 0; box-sizing: border-box;" oninput="if (typeof autoExpandAdminTextarea === 'function') autoExpandAdminTextarea(this);" onkeydown="if (typeof handleDescKeydown === 'function') handleDescKeydown(event, this);"></textarea>
         </div>
       </div>
 
@@ -2456,8 +2456,8 @@
               <strong id="approval-source-price-ref" style="font-size:0.8rem; font-family:var(--font-mono); color:#334155;">Sin ref.</strong>
             </div>
             <div>
-              <label for="approval-purchase-price-usd" style="display:block; font-size:0.65rem; font-weight:800; color:#475569; margin-bottom:2px;">Costo compra real ($ USD)</label>
-              <input type="number" id="approval-purchase-price-usd" step="0.01" min="0" placeholder="Ej. con cupones" class="form-control" style="width:100%; padding:4px 7px; font-size:0.78rem; font-weight:700;">
+              <label for="approval-purchase-price-usd" style="display:block; font-size:0.65rem; font-weight:800; color:#475569; margin-bottom:2px;" title="Lo que realmente pagaste por unidad después de cupones o descuentos">Costo final / unidad ($ USD)</label>
+              <input type="number" id="approval-purchase-price-usd" step="0.01" min="0" placeholder="Ej. 15.00 (con cupones)" class="form-control" style="width:100%; padding:4px 7px; font-size:0.78rem; font-weight:700;">
             </div>
           </div>
 

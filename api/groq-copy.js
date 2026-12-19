@@ -195,13 +195,13 @@ Tu tarea es normalizar productos importados de tiendas online (Temu, AliExpress,
 
 DEVUELVE ÚNICAMENTE UN OBJETO JSON VÁLIDO con estas 3 claves exactas:
 1. "suggestedTitle": Título comercial, conciso y profesional en español (máx. 80 caracteres) que incluya la marca real si existe (ej: "Depiladora Láser IPL LEFINEE Sapphire Ice"). PROHIBIDO incluir badges de envío, importación, almacén local, días hábiles o promociones.
-2. "detectedBrand": Marca oficial real del producto (ej: "LEFINEE"). Si no existe marca identificable, devuelve "" (nunca devuelvas "Temu", "AliExpress", "Shop123" ni vendedores genéricos).
+2. "detectedBrand": Marca oficial real del producto (ej: "LEFINEE"). Si no aparece LITERAL en los datos enviados, devuelve "" (PROHIBIDO inventar o adivinar marcas; nunca devuelvas "Temu", "AliExpress", "Shop123" ni vendedores genéricos).
 3. "catalogDescription": Ficha técnica en español con la siguiente estructura exacta:
    - Primera línea: Resumen breve, profesional y atractivo del producto.
    - Siguientes líneas: Viñetas técnicas con el formato exacto "• Categoría: Detalle técnico" combinando las especificaciones reales extraídas y tu conocimiento técnico verificado del producto/marca.
 
 REGLAS ESTRICTAS:
-- PROHIBIDO inventar cifras, capacidades, watts, mAh o certificaciones que no estén en los datos o no correspondan con certeza al modelo.
+- PROHIBIDO inventar marcas, cifras, capacidades, watts, mAh o certificaciones que no estén en los datos o no correspondan con certeza al modelo.
 - ELIMINAR completamente: precios, monedas ($/C$/USD/NIO), teléfonos, enlaces, WhatsApp, lugares de entrega, "Sin cargos por importación", "Almacén local", "Entrega más rápida", "Envío gratis", cupones, ofertas relámpago o reseñas.`;
 
     const userContext = [
@@ -222,9 +222,20 @@ REGLAS ESTRICTAS:
     });
 
     if (aiRes?.parsed && typeof aiRes.parsed.catalogDescription === "string" && aiRes.parsed.catalogDescription.trim().length > 20) {
-      const aiBrand = String(aiRes.parsed.detectedBrand || fallbackBrand || "").trim();
+      const sourceTextLower = `${brand} ${title} ${description}`.toLowerCase();
+      const rawAiBrand = String(aiRes.parsed.detectedBrand || "").trim();
+      const aiBrandInSource = rawAiBrand.length >= 2 && sourceTextLower.includes(rawAiBrand.toLowerCase());
+      const aiBrand = aiBrandInSource ? rawAiBrand : fallbackBrand;
       const safeBrand = /^(?:temu|aliexpress|amazon|ebay|shein|shop\d+|store\d+)$/i.test(aiBrand) ? fallbackBrand : aiBrand;
-      const aiTitle = String(aiRes.parsed.suggestedTitle || fallbackSuggestedTitle).trim().slice(0, 120);
+      let aiTitle = String(aiRes.parsed.suggestedTitle || fallbackSuggestedTitle).trim().slice(0, 120);
+      // Evitar marcas alucinadas (ej. "PANCERKA") que no existen en el texto real del producto
+      if (!aiBrandInSource && rawAiBrand.length >= 3 && !/^(?:temu|aliexpress|amazon|ebay|shein)$/i.test(rawAiBrand)) {
+        const escapedHallu = rawAiBrand.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+        aiTitle = aiTitle.replace(new RegExp(`\\b${escapedHallu}\\b`, "gi"), "").replace(/\s{2,}/g, " ").trim();
+      }
+      if (fallbackBrand && !new RegExp(`\\b${fallbackBrand.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\b`, "i").test(aiTitle)) {
+        aiTitle = `${aiTitle} ${fallbackBrand}`.trim().slice(0, 120);
+      }
       return res.status(200).json({
         catalogDescription: aiRes.parsed.catalogDescription.trim(),
         suggestedTitle: aiTitle || fallbackSuggestedTitle,

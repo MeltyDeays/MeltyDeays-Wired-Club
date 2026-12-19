@@ -585,6 +585,36 @@ export function extractStoreProductFromPage() {
     }
   }
 
+  // Fallback geométrico para páginas con clases ofuscadas (ej. Temu): buscar precio visible junto al H1
+  if (priceAmount <= 0 && titleNode) {
+    let heroScope = titleNode.parentElement;
+    for (let i = 0; i < 6 && heroScope && heroScope !== document.body; i++) {
+      const hTxt = cleanText(heroScope.textContent);
+      if (hTxt.length > 3500) break;
+      const priceNodes = heroScope.querySelectorAll ? heroScope.querySelectorAll("span, div, strong, b, p") : [];
+      for (const el of priceNodes) {
+        if (isStrikethroughOrJunkPrice(el)) continue;
+        if (el.children && el.children.length > 4) continue;
+        const txt = cleanText(el.textContent);
+        if (!txt || txt.length > 45 || !/(?:US\$|C\$|\$|NIO)/i.test(txt)) continue;
+        if (/(desde|ahorra|save|off|envío|shipping|cuota|installment|meses|months|antes|was|pvpr|rrp|de\s+dto|dto\.|paga\s+.*\s+hoy|paypal|afterpay|klarna|promoci[oó]n|cr[eé]dito|por\s+retraso)/i.test(txt)) continue;
+        const p = parsePriceNumber(txt);
+        if (p > 0) {
+          priceAmount = p;
+          if (/C\$|NIO/i.test(txt)) {
+            priceCurrency = "NIO";
+            isNio = true;
+          } else {
+            priceCurrency = "USD";
+          }
+          break;
+        }
+      }
+      if (priceAmount > 0) break;
+      heroScope = heroScope.parentElement;
+    }
+  }
+
   // 4. Imágenes HD (acotadas ESTRICTAMENTE a galería principal / miniaturas / variantes del mismo producto)
   const EXCLUDED_SECTION_RE = /(explora\s+tus\s+intereses|explore\s+your\s+interests|tambi[eé]n\s+te\s+puede\s+interesar|productos\s+relacionados|recomendados|m[aá]s\s+para\s+amar|similar\s+items|you\s+may\s+also\s+like|related\s+products|more\s+to\s+love|guess\s+you\s+like|rese[ñn]as|comentarios|customer\s+reviews|shopping\s+cart|tu\s+carrito)/i;
   const EXCLUDED_ANCESTOR_SELECTOR = [
@@ -715,6 +745,76 @@ export function extractStoreProductFromPage() {
       if (images.length >= 25) break;
     }
     if (images.length >= 25) break;
+  }
+
+  // Respaldo geométrico para Temu / AliExpress cuando usan clases CSS ofuscadas (captura tira vertical izquierda + galería + variantes sin "Explora tus intereses")
+  if (images.length < 3) {
+    const allImgs = Array.from(document.querySelectorAll("img"));
+    const mainHeroImg = allImgs.find(img => {
+      if (isExcludedImageNode(img)) return false;
+      const src = normalizeUrl(img.getAttribute("data-src") || img.currentSrc || img.src);
+      if (!src || junkRe.test(src)) return false;
+      const rect = img.getBoundingClientRect ? img.getBoundingClientRect() : { width: 0, height: 0, top: 0 };
+      const w = Math.max(img.naturalWidth || 0, rect.width || 0);
+      const h = Math.max(img.naturalHeight || 0, rect.height || 0);
+      return w >= 220 && h >= 220 && (!rect.top || rect.top < 1200) && (isTemu ? /kwcdn\.com/i.test(src) : (isAli ? /alicdn\.com/i.test(src) : true));
+    });
+
+    const extractImgUrl = (img) => {
+      const srcsetLast = (img.getAttribute("srcset") || "")
+        .split(",")
+        .map(s => s.trim().split(/\s+/)[0])
+        .filter(Boolean)
+        .pop();
+      return img.getAttribute("data-src") || img.getAttribute("data-original") || srcsetLast || img.currentSrc || img.src;
+    };
+
+    if (mainHeroImg && titleNode) {
+      let commonHero = mainHeroImg.parentElement;
+      while (commonHero && commonHero !== document.body && !commonHero.contains(titleNode)) {
+        commonHero = commonHero.parentElement;
+      }
+      if (commonHero && commonHero !== document.body && !isExcludedImageNode(commonHero)) {
+        const mainHeroRect = mainHeroImg.getBoundingClientRect ? mainHeroImg.getBoundingClientRect() : null;
+        const heroImgs = commonHero.querySelectorAll("img");
+        for (const img of heroImgs) {
+          if (isExcludedImageNode(img)) continue;
+          const rect = img.getBoundingClientRect ? img.getBoundingClientRect() : { width: 0, height: 0 };
+          // Descartar cualquier imagen ubicada muy por debajo del bloque principal (ej. "Explora tus intereses" sin clase semántica)
+          if (mainHeroRect && mainHeroRect.height >= 200 && rect.top && rect.top > mainHeroRect.bottom + 260) continue;
+          const w = Math.max(img.naturalWidth || 0, rect.width || 0);
+          const h = Math.max(img.naturalHeight || 0, rect.height || 0);
+          if (w > 0 && w < 38 && h > 0 && h < 38) continue;
+          const candidate = normalizeUrl(extractImgUrl(img));
+          if (!candidate) continue;
+          if (isTemu && !/kwcdn\.com/i.test(candidate)) continue;
+          if (isAli && !/alicdn\.com/i.test(candidate)) continue;
+          pushImg(candidate);
+          if (images.length >= 20) break;
+        }
+      }
+    }
+
+    // Tira vertical adyacente a la izquierda de la foto principal (por si vive fuera del ancestro común con H1)
+    if (mainHeroImg && mainHeroImg.getBoundingClientRect) {
+      const mainRect = mainHeroImg.getBoundingClientRect();
+      if (mainRect.width >= 200) {
+        for (const img of allImgs) {
+          if (images.length >= 20) break;
+          if (isExcludedImageNode(img)) continue;
+          const r = img.getBoundingClientRect ? img.getBoundingClientRect() : null;
+          if (!r || (r.width < 32 && r.height < 32)) continue;
+          const isLeftStrip = r.right <= mainRect.left + 140 && r.top >= mainRect.top - 80 && r.bottom <= mainRect.bottom + 140;
+          const isBottomStrip = r.top >= mainRect.bottom - 20 && r.top <= mainRect.bottom + 140 && r.left >= mainRect.left - 40 && r.right <= mainRect.right + 40;
+          if (!isLeftStrip && !isBottomStrip) continue;
+          const candidate = normalizeUrl(extractImgUrl(img));
+          if (!candidate) continue;
+          if (isTemu && !/kwcdn\.com/i.test(candidate)) continue;
+          if (isAli && !/alicdn\.com/i.test(candidate)) continue;
+          pushImg(candidate);
+        }
+      }
+    }
   }
 
   // 5. Características / Especificaciones (excluyendo reseñas/recomendados/footer)

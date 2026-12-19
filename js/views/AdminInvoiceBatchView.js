@@ -400,17 +400,17 @@ export function selectComboItemTab(index) {
 export function autoExpandAdminTextarea(el) {
   if (!el) return;
   el.style.height = 'auto';
-  const minH = 85;
+  const minH = 110;
   const isMobile = typeof window !== 'undefined' && window.innerWidth <= 640;
-  const maxH = isMobile ? 320 : 400;
+  const maxH = isMobile ? 190 : 220;
   const contentH = el.scrollHeight;
-  if (contentH > maxH) {
-    el.style.height = `${maxH}px`;
-    el.style.overflowY = 'auto';
+  if (contentH > 0) {
+    el.style.height = `${Math.min(Math.max(contentH, minH), maxH)}px`;
   } else {
-    el.style.height = `${Math.max(contentH, minH)}px`;
-    el.style.overflowY = 'hidden';
+    el.style.height = '150px';
   }
+  el.style.overflowY = 'auto';
+  el.style.overscrollBehavior = 'contain';
 }
 
 export function handleDescKeydown(e, el) {
@@ -981,7 +981,7 @@ export function openEditProductModal(productId) {
   const stockInput = document.getElementById("prod-stock");
   if (stockInput) stockInput.value = product.stock != null ? product.stock : 1;
   const descInput = document.getElementById("prod-desc");
-  if (descInput) { descInput.value = product.description || ""; autoExpandAdminTextarea(descInput); }
+  if (descInput) { descInput.value = product.description || ""; }
 
   const productImages = typeof product.getImages === "function" 
     ? product.getImages() 
@@ -994,10 +994,12 @@ export function openEditProductModal(productId) {
   renderProductImagesPreview();
 
   modal.style.display = "flex";
+  if (descInput) autoExpandAdminTextarea(descInput);
   modal.scrollTop = 0;
   const modalContentEl = modal.querySelector(".modal-content");
   if (modalContentEl) modalContentEl.scrollTop = 0;
   requestAnimationFrame(() => {
+    if (descInput) autoExpandAdminTextarea(descInput);
     modal.scrollTop = 0;
     if (modalContentEl) modalContentEl.scrollTop = 0;
   });
