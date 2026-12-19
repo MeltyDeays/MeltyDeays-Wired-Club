@@ -727,4 +727,397 @@ assert.ok((popupJs.match(/world:\s*"MAIN"/g) || []).length >= 2, "popup.js debe 
   assert.ok(/#prod-desc,\s*#approval-product-desc-input\s*\{[^}]*overflow-y:\s*auto\s*!important/i.test(adminCss), "css/admin.css debe forzar scroll interno en #prod-desc y #approval-product-desc-input");
 }
 
+// 10. Regresión Bug 1 (Temu): galería vertical con scroll + swatches SKU derecha (<img> y background-image) + og:image/ld+json + exclusión de secciones inferiores
+{
+  const origDoc = globalThis.document;
+  const origLoc = globalThis.location;
+  const origWin = globalThis.window;
+  const origFetch = globalThis.fetch;
+
+  const makeTemuEl = (tag, { id = "", className = "", attrs = {}, text = "", children = [], natW = 800, natH = 800, rect = null } = {}) => {
+    const computedRect = rect
+      ? {
+          top: rect.top ?? 0,
+          left: rect.left ?? 0,
+          width: rect.width ?? natW,
+          height: rect.height ?? natH,
+          right: rect.right ?? ((rect.left ?? 0) + (rect.width ?? natW)),
+          bottom: rect.bottom ?? ((rect.top ?? 0) + (rect.height ?? natH))
+        }
+      : { top: 0, left: 0, width: natW, height: natH, right: natW, bottom: natH };
+
+    const el = {
+      nodeType: 1,
+      tagName: tag.toUpperCase(),
+      id,
+      className,
+      attrs: { ...attrs },
+      textContent: text,
+      children: [],
+      parentElement: null,
+      previousElementSibling: null,
+      naturalWidth: natW,
+      naturalHeight: natH,
+      src: attrs.src || "",
+      currentSrc: attrs.src || "",
+      getAttribute(name) {
+        if (name === "class") return this.className;
+        if (name === "id") return this.id;
+        return Object.prototype.hasOwnProperty.call(this.attrs, name) ? this.attrs[name] : null;
+      },
+      getBoundingClientRect() { return computedRect; },
+      contains(other) {
+        let cur = other;
+        while (cur) {
+          if (cur === this) return true;
+          cur = cur.parentElement;
+        }
+        return false;
+      },
+      matches(sel) {
+        return sel.split(",").map(s => s.trim()).some(part => {
+          if (!part) return false;
+          if (part.startsWith(":scope > ")) return false;
+          const attrMatches = [...part.matchAll(/\[([^\]=*~^$]+)(?:\*=|"([^"]*)")?([*=~^$]*)"?([^"\]]*)"?\]/g)];
+          const tagPart = part.replace(/\[[^\]]+\]/g, "").trim();
+          if (/\s+/.test(tagPart)) {
+            const parts = part.trim().split(/\s+/);
+            if (!this.matches(parts[parts.length - 1])) return false;
+            let p = this.parentElement;
+            const ancestorSel = parts.slice(0, -1).join(" ");
+            while (p) {
+              if (p.matches(ancestorSel)) return true;
+              p = p.parentElement;
+            }
+            return false;
+          }
+          if (tagPart && tagPart !== "*" && this.tagName.toLowerCase() !== tagPart.toLowerCase()) return false;
+          for (const [, attr, , , val] of attrMatches) {
+            const actual = attr === "class" ? this.className : (this.getAttribute(attr) || "");
+            if (part.includes(`"${attr}"`) && !val) continue;
+            if (part.includes(`${attr}*=`)) {
+              const rawVal = part.match(new RegExp(`\\[${attr}\\*="([^"]+)"\\]`))?.[1] || val;
+              if (!actual.toLowerCase().includes(rawVal.toLowerCase())) return false;
+            } else if (part.includes(`${attr}=`)) {
+              const rawVal = part.match(new RegExp(`\\[${attr}="([^"]+)"\\]`))?.[1] || val;
+              if (actual !== rawVal) return false;
+            } else if (!actual) {
+              return false;
+            }
+          }
+          return true;
+        });
+      },
+      closest(sel) {
+        let cur = this;
+        while (cur) {
+          if (cur.matches(sel)) return cur;
+          cur = cur.parentElement;
+        }
+        return null;
+      },
+      querySelectorAll(sel) {
+        const out = [];
+        const walk = (node, directOnly = false) => {
+          for (const ch of node.children) {
+            if (directOnly) {
+              if (sel.split(",").some(s => {
+                const clean = s.trim().replace(/^:scope\s*>\s*/, "");
+                if (clean.startsWith("div > ")) return false;
+                return ch.matches(clean);
+              })) out.push(ch);
+            } else {
+              if (ch.matches(sel)) out.push(ch);
+              walk(ch, false);
+            }
+          }
+        };
+        walk(this, sel.includes(":scope >"));
+        return out;
+      },
+      querySelector(sel) {
+        return this.querySelectorAll(sel)[0] || null;
+      }
+    };
+    let prev = null;
+    for (const ch of children) {
+      ch.parentElement = el;
+      ch.previousElementSibling = prev;
+      el.children.push(ch);
+      prev = ch;
+    }
+    return el;
+  };
+
+  // Fixture 10a: Temu con og:image + ld+json (1 foto), clases ofuscadas, tira vertical con scroll (rect.top < 50),
+  // swatches SKU a la derecha (rect.left >= vw*0.75, 32x32, <img> + background-image), H1 en columna hermana y secciones inferiores excluidas
+  const ldJsonScript = makeTemuEl("script", {
+    attrs: { type: "application/ld+json" },
+    text: JSON.stringify({
+      "@type": "Product",
+      name: "Audífonos Gamer Inalámbricos Temu X90",
+      image: ["https://img.kwcdn.com/product/open/temu-x90-hero-og.jpg?imageView2/2/w/800/q/70"],
+      offers: { price: "925", priceCurrency: "NIO" }
+    })
+  });
+  const ogImageMeta = makeTemuEl("meta", {
+    attrs: {
+      property: "og:image",
+      content: "https://img.kwcdn.com/product/open/temu-x90-hero-og.jpg?imageView2/2/w/800/q/70"
+    }
+  });
+  const ogTitleMeta = makeTemuEl("meta", {
+    attrs: {
+      property: "og:title",
+      content: "Sin cargos por importación Audífonos Gamer Inalámbricos Temu X90 | Temu"
+    }
+  });
+
+  // Tira vertical izquierda (clases ofuscadas, algunas miniaturas scrolleadas con top < 50)
+  const leftVerticalStrip = makeTemuEl("div", {
+    className: "_3f8a1b _9c0d2e",
+    rect: { top: -80, left: 40, width: 64, height: 420 },
+    children: [
+      makeTemuEl("img", {
+        className: "_img_a1",
+        attrs: { src: "https://img.kwcdn.com/product/open/temu-x90-thumb-1-scrolled.jpg?imageView2/2/w/120/q/70" },
+        natW: 120,
+        natH: 120,
+        rect: { top: -60, left: 44, width: 56, height: 56 }
+      }),
+      makeTemuEl("img", {
+        className: "_img_a2",
+        attrs: { src: "https://img.kwcdn.com/product/open/temu-x90-thumb-2-top.jpg?imageMogr2/thumbnail/120x120" },
+        natW: 120,
+        natH: 120,
+        rect: { top: 20, left: 44, width: 56, height: 56 }
+      }),
+      makeTemuEl("img", {
+        className: "_img_a3",
+        attrs: { "data-src": "https://img.kwcdn.com/product/open/temu-x90-thumb-3.jpg?imageView2/2/w/180" },
+        natW: 180,
+        natH: 180,
+        rect: { top: 120, left: 44, width: 56, height: 56 }
+      }),
+      makeTemuEl("img", {
+        className: "_img_a4",
+        attrs: { src: "https://img.kwcdn.com/product/open/temu-x90-thumb-4.jpg?imageMogr2/format/webp" },
+        natW: 180,
+        natH: 180,
+        rect: { top: 200, left: 44, width: 56, height: 56 }
+      })
+    ]
+  });
+
+  const heroMainImg = makeTemuEl("img", {
+    className: "_hero_x7z",
+    attrs: { src: "https://img.kwcdn.com/product/open/temu-x90-hero-og.jpg?imageView2/2/w/800/q/70" },
+    natW: 800,
+    natH: 800,
+    rect: { top: 100, left: 130, width: 520, height: 520 }
+  });
+
+  const galleryCol = makeTemuEl("div", {
+    className: "_col_left_obf",
+    rect: { top: 80, left: 30, width: 650, height: 580 },
+    children: [leftVerticalStrip, heroMainImg]
+  });
+
+  // Columna derecha (rect.left >= 1440 * 0.75 = 1080) con H1 hermano y swatches SKU compactos 32x32 (<img> + background-image)
+  const siblingTitleH1 = makeTemuEl("h1", {
+    className: "_title_obf",
+    text: "Audífonos Gamer Inalámbricos Temu X90",
+    rect: { top: 110, left: 720, width: 640, height: 60 }
+  });
+
+  const skuSwatchesRightCol = makeTemuEl("div", {
+    className: "_sku_wrap_obf",
+    attrs: { role: "radiogroup" },
+    rect: { top: 280, left: 1120, width: 240, height: 90 },
+    children: [
+      makeTemuEl("button", {
+        className: "_sw_btn",
+        attrs: { "aria-checked": "true", "aria-label": "Negro Obsidiana" },
+        rect: { top: 290, left: 1120, width: 32, height: 32 },
+        children: [
+          makeTemuEl("img", {
+            className: "_sw_img",
+            attrs: { src: "https://img.kwcdn.com/product/open/temu-x90-sku-negro.jpg?imageView2/2/w/100" },
+            natW: 32,
+            natH: 32,
+            rect: { top: 290, left: 1120, width: 32, height: 32 }
+          })
+        ]
+      }),
+      makeTemuEl("div", {
+        className: "_sw_bg",
+        attrs: {
+          role: "radio",
+          style: "background-image: url('https://img.kwcdn.com/product/open/temu-x90-sku-blanco.jpg?imageMogr2/thumbnail/64x64')"
+        },
+        natW: 32,
+        natH: 32,
+        rect: { top: 290, left: 1164, width: 32, height: 32 }
+      }),
+      makeTemuEl("div", {
+        className: "_sw_bg_2",
+        attrs: {
+          role: "radio",
+          style: 'background-image: url("https://img.kwcdn.com/product/open/temu-x90-sku-rojo.png?imageView2/2/w/80/format/avif")'
+        },
+        natW: 32,
+        natH: 32,
+        rect: { top: 290, left: 1208, width: 32, height: 32 }
+      })
+    ]
+  });
+
+  const rightCol = makeTemuEl("div", {
+    className: "_col_right_obf",
+    rect: { top: 90, left: 700, width: 680, height: 500 },
+    children: [
+      siblingTitleH1,
+      makeTemuEl("span", { className: "_p_obf", text: "C$ 925", rect: { top: 200, left: 720, width: 120, height: 30 } }),
+      skuSwatchesRightCol
+    ]
+  });
+
+  // Secciones inferiores dentro del mismo ancestro a nivel de página
+  const exploreBlock = makeTemuEl("div", {
+    className: "_sec_obf_1",
+    rect: { top: 1250, left: 40, width: 1300, height: 400 },
+    children: [
+      makeTemuEl("h2", { text: "Explora tus intereses", rect: { top: 1250, left: 40, width: 400, height: 40 } }),
+      makeTemuEl("img", {
+        attrs: { src: "https://img.kwcdn.com/product/open/decoy-explore-99.jpg?imageView2/2/w/400" },
+        natW: 300,
+        natH: 300,
+        rect: { top: 1320, left: 60, width: 220, height: 220 }
+      })
+    ]
+  });
+  const relatedBlock = makeTemuEl("div", {
+    className: "_sec_obf_2",
+    rect: { top: 1700, left: 40, width: 1300, height: 400 },
+    children: [
+      makeTemuEl("h2", { text: "Productos relacionados", rect: { top: 1700, left: 40, width: 400, height: 40 } }),
+      makeTemuEl("img", {
+        attrs: { src: "https://img.kwcdn.com/product/open/decoy-related-88.jpg" },
+        natW: 300,
+        natH: 300,
+        rect: { top: 1760, left: 60, width: 220, height: 220 }
+      })
+    ]
+  });
+  const reviewsBlock = makeTemuEl("div", {
+    className: "_sec_obf_3",
+    rect: { top: 2150, left: 40, width: 1300, height: 300 },
+    children: [
+      makeTemuEl("h3", { text: "Reseñas", rect: { top: 2150, left: 40, width: 300, height: 36 } }),
+      makeTemuEl("img", {
+        attrs: { src: "https://img.kwcdn.com/product/open/decoy-review-77.jpg" },
+        natW: 160,
+        natH: 160,
+        rect: { top: 2210, left: 60, width: 120, height: 120 }
+      })
+    ]
+  });
+
+  const pageShell = makeTemuEl("div", {
+    className: "_page_shell_obf",
+    rect: { top: 0, left: 0, width: 1400, height: 2500 },
+    children: [
+      makeTemuEl("div", {
+        className: "_top_product_grid",
+        rect: { top: 80, left: 30, width: 1360, height: 600 },
+        children: [galleryCol, rightCol]
+      }),
+      exploreBlock,
+      relatedBlock,
+      reviewsBlock
+    ]
+  });
+
+  const temuBody = makeTemuEl("body", {
+    children: [ldJsonScript, ogImageMeta, ogTitleMeta, pageShell]
+  });
+
+  globalThis.document = {
+    title: "Audífonos Gamer Inalámbricos Temu X90 | Temu",
+    body: temuBody,
+    querySelectorAll: (s) => temuBody.querySelectorAll(s),
+    querySelector: (s) => temuBody.querySelector(s)
+  };
+  globalThis.location = {
+    hostname: "www.temu.com",
+    href: "https://www.temu.com/ni/audifonos-gamer-x90-g-601099.html"
+  };
+  globalThis.window = { innerWidth: 1440 };
+
+  try {
+    const rawProduct = extractStoreProductFromPage();
+    const expectedTemuGalleryAndSkus = [
+      "https://img.kwcdn.com/product/open/temu-x90-hero-og.jpg",
+      "https://img.kwcdn.com/product/open/temu-x90-thumb-1-scrolled.jpg",
+      "https://img.kwcdn.com/product/open/temu-x90-thumb-2-top.jpg",
+      "https://img.kwcdn.com/product/open/temu-x90-thumb-3.jpg",
+      "https://img.kwcdn.com/product/open/temu-x90-thumb-4.jpg",
+      "https://img.kwcdn.com/product/open/temu-x90-sku-negro.jpg",
+      "https://img.kwcdn.com/product/open/temu-x90-sku-blanco.jpg",
+      "https://img.kwcdn.com/product/open/temu-x90-sku-rojo.png"
+    ];
+
+    assert.equal(rawProduct.images.length, expectedTemuGalleryAndSkus.length, "Temu debe extraer hero + 4 miniaturas verticales (incluyendo scroll top < 50) + 3 swatches SKU derecha sin truncar a 1 ni 3");
+    for (const expectedImg of expectedTemuGalleryAndSkus) {
+      assert.ok(rawProduct.images.includes(expectedImg), `Falta imagen esperada en HD maestro: ${expectedImg}`);
+    }
+    assert.ok(!rawProduct.images.some(u => /imageView2|imageMogr2/i.test(u)), "Ninguna URL debe conservar query params ?imageView2 o ?imageMogr2");
+    assert.ok(!rawProduct.images.some(u => /decoy-(explore|related|review)/i.test(u)), "Debe excluir imágenes de Explora tus intereses, Productos relacionados y Reseñas");
+
+    // Flujo sin titleNode (null): page-level ancestor compartido no debe rechazar galería/SKU
+    const noTitleBody = makeTemuEl("body", {
+      children: [ldJsonScript, ogImageMeta, makeTemuEl("div", {
+        className: "_page_shell_no_h1",
+        children: [galleryCol, skuSwatchesRightCol, exploreBlock, relatedBlock, reviewsBlock]
+      })]
+    });
+    globalThis.document = {
+      title: "Audífonos Gamer Inalámbricos Temu X90 | Temu",
+      body: noTitleBody,
+      querySelectorAll: (s) => noTitleBody.querySelectorAll(s),
+      querySelector: (s) => noTitleBody.querySelector(s)
+    };
+    const rawWithoutTitleNode = extractStoreProductFromPage();
+    assert.equal(rawWithoutTitleNode.images.length, expectedTemuGalleryAndSkus.length, "Sin titleNode en DOM tampoco debe truncar galería/SKU ni incluir relacionados");
+    assert.ok(!rawWithoutTitleNode.images.some(u => /decoy-(explore|related|review)/i.test(u)));
+
+    // Flujo extremo-a-extremo: rawProduct -> normalizeStoreDraftPayload -> saveStoreDraft (con fetch mock)
+    const normalizedTemu = normalizeStoreDraftPayload(rawProduct, globalThis.location.href, { id: "DRAFT-TEMU-GALLERY" });
+    assert.deepEqual(normalizedTemu.images, rawProduct.images, "normalizeStoreDraftPayload debe preservar el arreglo completo de imágenes Temu");
+
+    let capturedFirestoreFields = null;
+    globalThis.fetch = async (_url, opts) => {
+      capturedFirestoreFields = JSON.parse(opts.body).fields;
+      return { ok: true, json: async () => ({ name: "projects/test/documents/dev_rewards_catalog/DRAFT-TEMU-GALLERY" }) };
+    };
+    const savedTemuDraft = await saveStoreDraft(normalizedTemu, "dev_rewards_catalog");
+    assert.deepEqual(savedTemuDraft.images, rawProduct.images, "saveStoreDraft debe retornar el arreglo completo de imágenes HD");
+    assert.deepEqual(
+      capturedFirestoreFields.images.arrayValue.values.map(v => v.stringValue),
+      rawProduct.images,
+      "Payload REST hacia Firestore debe conservar todas las imágenes de galería y SKU"
+    );
+
+    // Invariantes popup.js y background.js (SAVE_STORE_DRAFT_TO_FIRESTORE y storeComboQueue)
+    assert.ok(popupJs.includes("action: \"SAVE_STORE_DRAFT_TO_FIRESTORE\"") && popupJs.includes("rawProduct"), "popup.js debe enviar rawProduct íntegro en SAVE_STORE_DRAFT_TO_FIRESTORE");
+    assert.ok(popupJs.includes("images: normalized.images"), "popup.js debe preservar normalized.images en storeComboQueue");
+    assert.ok(backgroundJs.includes("request.rawProduct") && backgroundJs.includes("saveStoreDraft(draft, col)") && backgroundJs.includes("imageCount: saved.images.length"), "background.js debe preservar imágenes completas en SAVE_STORE_DRAFT_TO_FIRESTORE");
+  } finally {
+    globalThis.document = origDoc;
+    globalThis.location = origLoc;
+    globalThis.window = origWin;
+    globalThis.fetch = origFetch;
+  }
+}
+
 console.log("PASS: store draft importer, flat price, and gallery controls verified.");

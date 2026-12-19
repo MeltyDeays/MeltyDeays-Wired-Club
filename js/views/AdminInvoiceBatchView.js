@@ -122,6 +122,89 @@ export async function printFromModal() {
 
 
 // =============================================================================
+// GESTIÓN DE SELECCIÓN DE BORRADORES PARA COMBO (DEPURACIÓN REACTIVA)
+// =============================================================================
+
+const selectedDraftIdsForCombo = new Set();
+
+export function isCatalogItemPendingDraft(item) {
+  if (!item || typeof item !== "object") return false;
+  const status = String(item.status || "").toUpperCase();
+  return Boolean(item.isDraft || status === "PENDING_APPROVAL" || status === "PENDING_IMAGE");
+}
+
+export function getSelectedDraftIdsForCombo() {
+  return selectedDraftIdsForCombo;
+}
+
+export function pruneDraftComboSelection(catalogItems = [], selectedSet = selectedDraftIdsForCombo) {
+  if (!selectedSet || typeof selectedSet.delete !== "function") return [];
+  const validPendingIds = new Set();
+  for (const item of Array.isArray(catalogItems) ? catalogItems : []) {
+    if (!isCatalogItemPendingDraft(item)) continue;
+    const id = item.id || item.reward_id;
+    if (id) validPendingIds.add(String(id));
+  }
+  const removed = [];
+  for (const id of Array.from(selectedSet)) {
+    if (!validPendingIds.has(String(id))) {
+      selectedSet.delete(id);
+      removed.push(id);
+    }
+  }
+  return removed;
+}
+
+export function updateDraftComboSelectionBar(selectedSet = selectedDraftIdsForCombo) {
+  if (typeof document === "undefined") return;
+  const count = selectedSet && typeof selectedSet.size === "number" ? selectedSet.size : 0;
+  const bar = document.getElementById("catalog-combo-selection-bar");
+  const countEl = document.getElementById("catalog-combo-selection-count");
+  const btn = document.getElementById("btn-combine-selected-drafts");
+  if (bar && bar.style) bar.style.display = count > 0 ? "flex" : "none";
+  if (countEl) countEl.textContent = String(count);
+  if (btn) {
+    btn.disabled = count < 2;
+    btn.textContent = `🎁 Combinar en COMBO (${count})`;
+  }
+  if (typeof document.querySelectorAll === "function") {
+    document.querySelectorAll(".draft-combo-checkbox").forEach((cb) => {
+      if (!cb) return;
+      const draftId = cb.getAttribute?.("data-draft-id") || cb.dataset?.draftId || "";
+      if (draftId && selectedSet && typeof selectedSet.has === "function") {
+        cb.checked = selectedSet.has(String(draftId));
+      } else if (count === 0) {
+        cb.checked = false;
+      }
+    });
+  }
+}
+
+export function syncDraftComboSelectionWithCatalog(catalogItems = [], selectedSet = selectedDraftIdsForCombo) {
+  const removed = pruneDraftComboSelection(catalogItems, selectedSet);
+  updateDraftComboSelectionBar(selectedSet);
+  return removed;
+}
+
+export function toggleDraftComboSelection(productId, checked) {
+  if (!productId) return;
+  const id = String(productId);
+  if (checked) selectedDraftIdsForCombo.add(id);
+  else selectedDraftIdsForCombo.delete(id);
+  updateDraftComboSelectionBar(selectedDraftIdsForCombo);
+}
+
+export function clearDraftComboSelection() {
+  selectedDraftIdsForCombo.clear();
+  if (typeof document !== "undefined" && typeof document.querySelectorAll === "function") {
+    document.querySelectorAll(".draft-combo-checkbox").forEach((cb) => {
+      if (cb) cb.checked = false;
+    });
+  }
+  updateDraftComboSelectionBar(selectedDraftIdsForCombo);
+}
+
+// =============================================================================
 // GESTIÓN DE COMBOS FLEXIBLES (DYNAMIC PRODUCT TABS & STICKY SUMMARY)
 // =============================================================================
 
@@ -1633,14 +1716,18 @@ export async function saveProductAdmin(options = {}) {
         if (typeof onComboDraftSavedCallback === "function") {
           onComboDraftSavedCallback();
           onComboDraftSavedCallback = null;
-        } else if (typeof window !== "undefined" && typeof window.clearDraftComboSelection === "function") {
-          window.clearDraftComboSelection();
+        } else {
+          clearDraftComboSelection();
         }
       }
       if (vm && typeof vm.refreshData === "function") {
         await vm.refreshData();
         if (typeof vm.notify === "function") vm.notify();
       }
+      if (!keepAsDraft && editId) {
+        selectedDraftIdsForCombo.delete(String(editId));
+      }
+      syncDraftComboSelectionWithCatalog(vm?.catalog || []);
 
       closeModal("modal-new-product");
       const editInput = document.getElementById("prod-edit-id");
@@ -1730,6 +1817,10 @@ export async function saveProductAdmin(options = {}) {
         await vm.refreshData();
         if (typeof vm.notify === "function") vm.notify();
       }
+      if (!keepAsDraft && editId) {
+        selectedDraftIdsForCombo.delete(String(editId));
+      }
+      syncDraftComboSelectionWithCatalog(vm?.catalog || []);
 
       closeModal("modal-new-product");
       const editInput = document.getElementById("prod-edit-id");
@@ -1835,6 +1926,10 @@ export async function saveProductAdmin(options = {}) {
 
     await vm.addReward(rewardPayload);
     currentEditingDraftMeta = null;
+    if (!keepAsDraft && editId) {
+      selectedDraftIdsForCombo.delete(String(editId));
+    }
+    syncDraftComboSelectionWithCatalog(vm?.catalog || []);
     closeModal("modal-new-product");
     const editInput = document.getElementById("prod-edit-id");
     if (editInput) editInput.value = "";
@@ -2043,6 +2138,8 @@ export async function removeProductAdmin(id) {
   showToast("Eliminando producto del catálogo...", "info");
   try {
     await vm.deleteReward(id);
+    if (id) selectedDraftIdsForCombo.delete(String(id));
+    syncDraftComboSelectionWithCatalog(vm?.catalog || []);
     showToast("Producto eliminado del catálogo", "info");
   } catch (err) {
     showToast("❌ Error al eliminar producto: " + err.message, "error");
@@ -5171,6 +5268,10 @@ export async function approveAndPublishProduct(productId) {
     if (vm && typeof vm.refreshData === "function") {
       await vm.refreshData();
     }
+    if (!updates.isDraft && updates.status !== "PENDING_APPROVAL" && updates.status !== "PENDING_IMAGE" && productId) {
+      selectedDraftIdsForCombo.delete(String(productId));
+    }
+    syncDraftComboSelectionWithCatalog(vm?.catalog || []);
     if (typeof window.filterCatalogAdmin === "function") {
       window.filterCatalogAdmin();
     }
@@ -5243,6 +5344,7 @@ export async function approveAllBrandVerifiedProducts() {
     if (vm && typeof vm.refreshData === "function") {
       await vm.refreshData();
     }
+    syncDraftComboSelectionWithCatalog(vm?.catalog || []);
     if (typeof window.filterCatalogAdmin === "function") {
       window.filterCatalogAdmin();
     }
@@ -5283,6 +5385,13 @@ if (typeof window !== "undefined") {
   window.generateApprovalComboDescWithAi = generateApprovalComboDescWithAi;
   window.openNewProductEditorFromApproval = openNewProductEditorFromApproval;
   window.openComboBuilderFromDrafts = openComboBuilderFromDrafts;
+  window.isCatalogItemPendingDraft = isCatalogItemPendingDraft;
+  window.getSelectedDraftIdsForCombo = getSelectedDraftIdsForCombo;
+  window.pruneDraftComboSelection = pruneDraftComboSelection;
+  window.updateDraftComboSelectionBar = updateDraftComboSelectionBar;
+  window.syncDraftComboSelectionWithCatalog = syncDraftComboSelectionWithCatalog;
+  window.toggleDraftComboSelection = toggleDraftComboSelection;
+  window.clearDraftComboSelection = clearDraftComboSelection;
   window.sanitizeAdminVisualQuery = sanitizeAdminVisualQuery;
   window.regenerateApprovalDescriptionWithAi = regenerateApprovalDescriptionWithAi;
   window.confirmApprovalAndPublish = confirmApprovalAndPublish;

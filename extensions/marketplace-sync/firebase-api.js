@@ -58,7 +58,7 @@ export function upgradeImageUrlToMasterHd(url) {
 
   // 2. Temu / KWCDN: goods.jpeg?imageView2/2/w/800/q/70/format/avif -> .jpeg (master 1600px+ sin comprimir)
   if (clean.includes("kwcdn.com")) {
-    clean = clean.replace(/\?imageView2.*$/i, "");
+    clean = clean.replace(/[?&](?:imageView2|imageMogr2).*$/i, "");
   }
 
   // 3. Amazon: ._AC_SL1500_.jpg / ._AC_US40_.jpg -> ._AC_SL1500_.jpg
@@ -456,9 +456,18 @@ export async function saveStoreDraft(draftData, targetCollection = "rewards_cata
   const sourcePriceUsd = Math.max(0, Math.min(1000000, Number(Number(draftData?.sourcePriceUsd || 0).toFixed(2))));
   const sourcePriceNio = Math.max(0, Math.round(Number(draftData?.sourcePriceNio || (sourcePriceUsd * 37.0))));
   const purchasePriceUsd = Math.max(0, Math.min(1000000, Number(Number(draftData?.purchasePriceUsd || 0).toFixed(2))));
-  const images = Array.isArray(draftData?.images)
-    ? draftData.images.filter(u => typeof u === "string" && /^https?:\/\//i.test(u)).slice(0, 20)
-    : [];
+  const images = [];
+  const seenDraftImgs = new Set();
+  if (Array.isArray(draftData?.images)) {
+    for (const rawUrl of draftData.images) {
+      if (typeof rawUrl !== "string" || !/^https?:\/\//i.test(rawUrl.trim())) continue;
+      const upgraded = upgradeImageUrlToMasterHd(rawUrl.trim());
+      if (!upgraded || seenDraftImgs.has(upgraded)) continue;
+      seenDraftImgs.add(upgraded);
+      images.push(upgraded);
+      if (images.length >= 20) break;
+    }
+  }
   const now = new Date().toISOString();
   const title = String(draftData?.title || "Borrador de tienda").slice(0, 200);
   const desc = String(draftData?.description || "").slice(0, 4000);

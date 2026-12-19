@@ -184,6 +184,13 @@ import {
   activateComboBuilder,
   deactivateComboBuilder,
   openComboBuilderFromDrafts,
+  isCatalogItemPendingDraft,
+  getSelectedDraftIdsForCombo,
+  pruneDraftComboSelection,
+  updateDraftComboSelectionBar,
+  syncDraftComboSelectionWithCatalog,
+  toggleDraftComboSelection,
+  clearDraftComboSelection,
   removeProductAdmin,
   handleAdminMarkSold,
   openMarkProductSoldModal,
@@ -547,36 +554,10 @@ function maybeOpenDraftFromUrl(catalog) {
   }
 }
 
-const selectedDraftIdsForCombo = new Set();
-
-function updateDraftComboSelectionBar() {
-  const bar = document.getElementById("catalog-combo-selection-bar");
-  const countEl = document.getElementById("catalog-combo-selection-count");
-  const btn = document.getElementById("btn-combine-selected-drafts");
-  const count = selectedDraftIdsForCombo.size;
-  if (bar) bar.style.display = count > 0 ? "flex" : "none";
-  if (countEl) countEl.textContent = String(count);
-  if (btn) {
-    btn.disabled = count < 2;
-    btn.textContent = `🎁 Combinar en COMBO (${count})`;
-  }
-}
-
-function toggleDraftComboSelection(productId, checked) {
-  if (!productId) return;
-  if (checked) selectedDraftIdsForCombo.add(productId);
-  else selectedDraftIdsForCombo.delete(productId);
-  updateDraftComboSelectionBar();
-}
-
-function clearDraftComboSelection() {
-  selectedDraftIdsForCombo.clear();
-  document.querySelectorAll(".draft-combo-checkbox").forEach(cb => { cb.checked = false; });
-  updateDraftComboSelectionBar();
-}
-
 async function combineSelectedDraftsIntoCombo() {
-  const ids = Array.from(selectedDraftIdsForCombo);
+  const activeCatalog = (vm && vm.catalog) || [];
+  syncDraftComboSelectionWithCatalog(activeCatalog);
+  const ids = Array.from(getSelectedDraftIdsForCombo());
   if (ids.length < 2) {
     if (typeof showToast === "function") showToast("⚠️ Selecciona al menos 2 borradores para combinar en COMBO.", "warning");
     return;
@@ -654,11 +635,13 @@ export function handleAdminCatalogImgError(imgEl, productId) {
 }
 
 function renderCatalogTable(catalog) {
+  const allItems = catalog || [];
+  syncDraftComboSelectionWithCatalog(allItems);
+
   const tbody = document.getElementById("catalog-table-body");
   if (!tbody) return;
 
-  const allItems = catalog || [];
-  const pendingCount = allItems.filter(p => p.isDraft || p.status === "PENDING_APPROVAL" || p.status === "PENDING_IMAGE").length;
+  const pendingCount = allItems.filter(p => isCatalogItemPendingDraft(p)).length;
   const pendingBadge = document.getElementById("catalog-pending-badge");
   if (pendingBadge) {
     if (pendingCount > 0) {
@@ -671,8 +654,8 @@ function renderCatalogTable(catalog) {
 
   let filtered = [...allItems];
 
+  const isPendingItem = p => isCatalogItemPendingDraft(p);
   const isIncomingItem = p => !isPendingItem(p) && (typeof p.isIncoming === "function" ? p.isIncoming() : (p.status === "INCOMING" && !(typeof p.isIncomingExpired === "function" && p.isIncomingExpired())));
-  const isPendingItem = p => Boolean(p.isDraft || p.status === "PENDING_APPROVAL" || p.status === "PENDING_IMAGE");
 
   if (catalogTypeFilter === "PENDING") {
     filtered = filtered.filter(p => isPendingItem(p));
@@ -730,6 +713,7 @@ function renderCatalogTable(catalog) {
     return;
   }
 
+  const selectedDraftIdsForCombo = getSelectedDraftIdsForCombo();
   tbody.innerHTML = filtered.map(p => {
     if (typeof p.checkIncomingTransition === "function" && p.checkIncomingTransition()) {
       if (typeof FirestoreService !== "undefined" && FirestoreService.saveReward) {
@@ -834,7 +818,7 @@ function renderCatalogTable(catalog) {
       <tr>
         <td>
           <div style="display: flex; align-items: flex-start; gap: 10px;">
-            ${isPending ? `<input type="checkbox" class="draft-combo-checkbox" data-draft-id="${p.id}" ${selectedDraftIdsForCombo.has(p.id) ? "checked" : ""} onchange="toggleDraftComboSelection('${p.id}', this.checked)" title="Seleccionar para combinar en COMBO" style="width:15px; height:15px; accent-color:#7c3aed; cursor:pointer; flex-shrink:0; margin-top:4px;">` : ""}
+            ${isPending ? `<input type="checkbox" class="draft-combo-checkbox" data-draft-id="${p.id}" ${selectedDraftIdsForCombo.has(String(p.id)) ? "checked" : ""} onchange="toggleDraftComboSelection('${p.id}', this.checked)" title="Seleccionar para combinar en COMBO" style="width:15px; height:15px; accent-color:#7c3aed; cursor:pointer; flex-shrink:0; margin-top:4px;">` : ""}
             ${pThumbHtml}
             <div style="flex: 1; min-width: 0;">
               <div style="display:flex; align-items:center; gap:6px; margin-bottom:2px; flex-wrap:wrap;">

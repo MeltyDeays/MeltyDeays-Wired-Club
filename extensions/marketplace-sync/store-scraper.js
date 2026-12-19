@@ -28,7 +28,7 @@ function upgradeCandidateImage(url) {
     clean = clean.replace(/\.jpg_\.(avif|webp)$/i, ".jpg").replace(/\.png_\.(avif|webp)$/i, ".png");
   }
   if (clean.includes("kwcdn.com")) {
-    clean = clean.replace(/\?imageView2.*$/i, "");
+    clean = clean.replace(/[?&](?:imageView2|imageMogr2).*$/i, "");
   }
   if (clean.includes("media-amazon.com") || clean.includes("images-amazon.com")) {
     clean = clean.replace(/\._[A-Z0-9_,]+_\./i, "._AC_SL1500_.");
@@ -383,7 +383,7 @@ export function extractStoreProductFromPage() {
       out = out.replace(/\.jpg_\.(avif|webp)$/i, ".jpg").replace(/\.png_\.(avif|webp)$/i, ".png");
     }
     if (out.includes("kwcdn.com")) {
-      out = out.replace(/\?imageView2.*$/i, "");
+      out = out.replace(/[?&](?:imageView2|imageMogr2).*$/i, "");
     }
     return out;
   };
@@ -446,31 +446,70 @@ export function extractStoreProductFromPage() {
     const initData = win?.rawData?.store?.initDataObj;
     if (initData && typeof initData === "object") {
       const goods = initData.goods || initData.goodsInfo || initData.goodsDetail || null;
+      const pushHydratedImg = (u) => {
+        if (!u || typeof u !== "string" || videoUrlRe.test(u)) return;
+        hydratedImages.push(u);
+      };
+      const pushHydratedMediaItem = (item) => {
+        if (!item) return;
+        if (typeof item === "string") {
+          pushHydratedImg(item);
+          return;
+        }
+        if (typeof item !== "object") return;
+        if (item.type === 2 || item.videoUrl || item.isVideo) return;
+        pushHydratedImg(
+          item.url || item.imageUrl || item.hdUrl || item.src ||
+          item.picUrl || item.imgUrl || item.originUrl || item.hdThumbUrl || item.thumbUrl
+        );
+      };
+
+      const gallerySources = [
+        goods?.gallery,
+        goods?.detailGallery,
+        goods?.viewImageData,
+        initData.gallery,
+        initData.detailGallery,
+        initData.viewImageData
+      ];
+      for (const gList of gallerySources) {
+        if (Array.isArray(gList)) {
+          gList.forEach(pushHydratedMediaItem);
+        }
+      }
+      if (goods?.hdThumbUrl) pushHydratedImg(goods.hdThumbUrl);
+      if (goods?.thumbUrl) pushHydratedImg(goods.thumbUrl);
+
+      const skuSources = [
+        initData.sku,
+        initData.skus,
+        initData.skuList,
+        goods?.sku,
+        goods?.skuList,
+        goods?.skus
+      ];
+      for (const list of skuSources) {
+        if (!Array.isArray(list)) continue;
+        for (const sku of list) {
+          if (!sku || typeof sku !== "object") continue;
+          if (sku.type === 2 || sku.videoUrl || sku.isVideo) continue;
+          [sku.thumbUrl, sku.skuThumbUrl, sku.picUrl, sku.imgUrl, sku.imageUrl, sku.hdThumbUrl].forEach(pushHydratedImg);
+          if (Array.isArray(sku.specs)) {
+            for (const sp of sku.specs) {
+              if (!sp || typeof sp !== "object" || sp.type === 2 || sp.videoUrl || sp.isVideo) continue;
+              [sp.thumbUrl, sp.skuThumbUrl, sp.picUrl, sp.imgUrl, sp.imageUrl].forEach(pushHydratedImg);
+            }
+          }
+        }
+      }
+
+      const skuList = skuSources.find(arr => Array.isArray(arr) && arr.length > 0) || [];
+
       if (goods && typeof goods === "object") {
         if (goods.goodsName || goods.title) hydratedTitle = cleanText(goods.goodsName || goods.title);
         if (goods.brandName) hydratedBrand = cleanText(goods.brandName);
         if (!hydratedBrand && initData.mall?.mallName && !genericSellerRe.test(cleanText(initData.mall.mallName))) {
           hydratedBrand = cleanText(initData.mall.mallName);
-        }
-        const pushHydratedImg = (u) => {
-          if (!u || typeof u !== "string" || videoUrlRe.test(u)) return;
-          hydratedImages.push(u);
-        };
-        if (Array.isArray(goods.gallery)) {
-          for (const item of goods.gallery) {
-            if (!item || typeof item !== "object") continue;
-            if (item.type === 2 || item.videoUrl || item.isVideo) continue;
-            pushHydratedImg(item.url || item.imageUrl || item.hdUrl || item.src);
-          }
-        }
-        if (Array.isArray(goods.viewImageData)) {
-          goods.viewImageData.forEach(item => pushHydratedImg(typeof item === "string" ? item : item?.url));
-        }
-        if (goods.hdThumbUrl) pushHydratedImg(goods.hdThumbUrl);
-        if (goods.thumbUrl) pushHydratedImg(goods.thumbUrl);
-        const skuList = Array.isArray(initData.sku) ? initData.sku : (Array.isArray(goods.sku) ? goods.sku : []);
-        for (const sku of skuList) {
-          if (sku?.thumbUrl) pushHydratedImg(sku.thumbUrl);
         }
         if (Array.isArray(goods.goodsProperty)) {
           for (const prop of goods.goodsProperty) {
@@ -815,24 +854,26 @@ export function extractStoreProductFromPage() {
 
   const isProductCarouselHint = (node) => {
     let cur = node;
-    for (let d = 0; d < 3 && cur && cur !== document.body; d++, cur = cur.parentElement) {
+    for (let d = 0; d < 4 && cur && cur !== document.body; d++, cur = cur.parentElement) {
       const label = `${cur.getAttribute?.("aria-label") || ""} ${cur.getAttribute?.("alt") || ""}`;
       if (/(?:imagen\s+del\s+producto|product\s+image|miniatura|gallery)/i.test(label)) return true;
+      const role = cur.getAttribute?.("role") || "";
+      const testId = cur.getAttribute?.("data-testid") || "";
+      const cls = String(cur.className || "");
+      if (role === "radiogroup" || /(?:sku|variant|swatch|gallery|thumb|main-pic)/i.test(`${cls} ${testId}`)) return true;
     }
     return false;
   };
 
-  const STRICT_EXCLUDED_ANCESTOR_SELECTOR = [
+  const HARD_EXCLUDED_ANCESTOR_SELECTOR = [
     "footer",
     "aside",
     '[role="complementary"]',
     '[class*="review"]',
     '[class*="comment"]',
-    '[class*="rating"]',
     '[class*="cart"]',
     '[id*="cart"]',
     '[class*="drawer"]',
-    '[class*="sidebar"]',
     '[class*="mini-cart"]',
     '[class*="recommend"]',
     '[class*="related"]',
@@ -848,25 +889,65 @@ export function extractStoreProductFromPage() {
     '[data-testid*="cart"]'
   ].join(", ");
 
+  const isTargetAfterHeading = (headingEl, targetEl, ancestorEl) => {
+    if (!headingEl || !targetEl) return false;
+    if (headingEl === targetEl || headingEl.contains?.(targetEl)) return true;
+    const hRect = headingEl.getBoundingClientRect ? headingEl.getBoundingClientRect() : null;
+    const tRect = targetEl.getBoundingClientRect ? targetEl.getBoundingClientRect() : null;
+    if (hRect && tRect && hRect.height > 0 && tRect.height > 0 && (hRect.top || hRect.bottom) && (tRect.top || tRect.bottom)) {
+      if (tRect.bottom <= hRect.top + 8) return false;
+      if (tRect.top >= hRect.bottom - 8) return true;
+    }
+    if (typeof headingEl.compareDocumentPosition === "function") {
+      const pos = headingEl.compareDocumentPosition(targetEl);
+      if (pos & 2) return false;
+      if (pos & 4) return true;
+    }
+    if (ancestorEl && ancestorEl.children) {
+      let scope = ancestorEl;
+      for (let d = 0; d < 12 && scope && scope.children && scope.children.length > 0; d++) {
+        const children = Array.from(scope.children);
+        const idxH = children.findIndex(c => c === headingEl || c.contains?.(headingEl));
+        const idxT = children.findIndex(c => c === targetEl || c.contains?.(targetEl));
+        if (idxH !== -1 && idxT !== -1) {
+          if (idxT !== idxH) return idxT > idxH;
+          scope = children[idxH];
+          continue;
+        }
+        break;
+      }
+    }
+    return !(titleNode && ancestorEl?.contains?.(titleNode));
+  };
+
   const isExcludedImageNode = (img) => {
     if (!img) return true;
     const protectCarousel = isProductCarouselHint(img);
-    if (img.closest && img.closest(protectCarousel ? STRICT_EXCLUDED_ANCESTOR_SELECTOR : EXCLUDED_ANCESTOR_SELECTOR)) return true;
+    if (img.closest && img.closest(HARD_EXCLUDED_ANCESTOR_SELECTOR)) return true;
+    if (!protectCarousel && img.closest && img.closest('header, nav, [role="navigation"], [class*="sidebar"]')) return true;
 
     let cur = img.parentElement;
     let depth = 0;
-    while (cur && cur !== document.body && depth < 8) {
+    while (cur && cur !== document.body && depth < 10) {
       const attrs = `${cur.className || ""} ${cur.id || ""} ${cur.getAttribute?.("data-testid") || ""} ${cur.getAttribute?.("aria-label") || ""}`;
-      if (/(recommend|related|similar|interest|explore|more-to-love|review|comment|cart|drawer|sidebar|footer|header|\b(?:navbar|site-nav|top-nav|header-nav|footer-nav)\b)/i.test(attrs)) {
-        if (!(protectCarousel && /\b(?:navbar|site-nav|top-nav|header-nav|footer-nav)\b/i.test(attrs) && !/(recommend|related|similar|interest|explore|more-to-love|review|comment|cart|drawer|sidebar|footer)/i.test(attrs))) {
-          return true;
-        }
+      if (/(recommend|related|similar|interest|explore|more-to-love|cross-sell|upsell|review|comment|cart|drawer|footer)/i.test(attrs)) {
+        return true;
       }
-      // Verificar encabezado de la sección contenedora (evitando el H1 propio del producto)
+      const isNavOrSiteHeader = /\b(?:navbar|site-nav|top-nav|header-nav|footer-nav)\b/i.test(attrs) ||
+        (/(?:^|[\s_-])(?:site|page|top|global|main|app)?-?header(?:$|[\s_-])/i.test(attrs) && !/(?:product|goods|item|gallery|detail|sku|variant)[-_]?header/i.test(attrs));
+      const isNonMediaSidebar = /sidebar/i.test(attrs) && !/(?:gallery|thumb|media|product|sku|variant)[-_]?sidebar/i.test(attrs);
+      const isPureRatingNode = /rating/i.test(attrs) && !(cur.querySelector && cur.querySelector('[role="radiogroup"], [class*="sku"], [class*="variant"], [data-testid*="sku"], [class*="gallery"]'));
+      if (!protectCarousel && (isNavOrSiteHeader || isNonMediaSidebar || isPureRatingNode)) {
+        return true;
+      }
+
+      // Verificar encabezado de la sección contenedora solo si la imagen está después/debajo de ese encabezado
       const headings = cur.querySelectorAll ? cur.querySelectorAll(":scope > h2, :scope > h3, :scope > h4, :scope > [role='heading'], :scope > div > h2, :scope > div > h3") : [];
       for (const h of headings) {
-        if (titleNode && (h === titleNode || cur.contains(titleNode))) continue;
-        if (EXCLUDED_SECTION_RE.test(cleanText(h.textContent))) return true;
+        if (titleNode && h === titleNode) continue;
+        if (EXCLUDED_SECTION_RE.test(cleanText(h.textContent)) && isTargetAfterHeading(h, img, cur)) {
+          return true;
+        }
       }
       // Verificar hermano anterior inmediato que actúe como título de sección
       const prev = cur.previousElementSibling;
@@ -896,7 +977,30 @@ export function extractStoreProductFromPage() {
       .map(s => s.trim().split(/\s+/)[0])
       .filter(Boolean)
       .pop();
-    return img.getAttribute("data-src") || img.getAttribute("data-original") || srcsetLast || img.currentSrc || img.src;
+    return img.getAttribute("data-src") || img.getAttribute("data-original") || img.getAttribute("data-lazy-src") || srcsetLast || img.currentSrc || img.src;
+  };
+
+  const extractBgUrls = (el) => {
+    if (!el) return [];
+    const rawValues = [];
+    if (el.style?.backgroundImage) rawValues.push(el.style.backgroundImage);
+    const inlineStyle = el.getAttribute?.("style");
+    if (inlineStyle && inlineStyle.includes("url(")) rawValues.push(inlineStyle);
+    if (typeof getComputedStyle === "function" && el.nodeType === 1) {
+      try {
+        const bg = getComputedStyle(el)?.backgroundImage;
+        if (bg && bg !== "none" && bg.includes("url(")) rawValues.push(bg);
+      } catch (_) {}
+    }
+    const found = [];
+    const bgRe = /url\(\s*(['"]?)(https?:\/\/[^)'"\s]+|\/\/[^)'"\s]+)\1\s*\)/gi;
+    for (const val of rawValues) {
+      let m;
+      while ((m = bgRe.exec(String(val))) !== null) {
+        if (m[2]) found.push(m[2]);
+      }
+    }
+    return found;
   };
 
   hydratedImages.forEach(pushImg);
@@ -907,12 +1011,16 @@ export function extractStoreProductFromPage() {
   }
 
   // Miniaturas explícitas por accesibilidad (sobreviven a clases CSS ofuscadas de Temu)
-  const explicitCarouselImgs = document.querySelectorAll(
-    '[aria-label*="Imagen del producto"] img, img[aria-label*="Imagen del producto"], img[alt*="Imagen del producto"], [aria-label*="Product image"] img, img[alt*="Product image"]'
+  const explicitCarouselNodes = document.querySelectorAll(
+    '[aria-label*="Imagen del producto"] img, img[aria-label*="Imagen del producto"], img[alt*="Imagen del producto"], [aria-label*="Product image"] img, img[alt*="Product image"], [aria-label*="Imagen del producto"], [aria-label*="Product image"]'
   );
-  for (const img of explicitCarouselImgs) {
-    if (isExcludedImageNode(img)) continue;
-    pushImg(extractImgUrl(img));
+  for (const node of explicitCarouselNodes) {
+    if (isExcludedImageNode(node)) continue;
+    if (node.tagName === "IMG") {
+      pushImg(extractImgUrl(node));
+    } else {
+      extractBgUrls(node).forEach(pushImg);
+    }
     if (images.length >= 25) break;
   }
 
@@ -936,8 +1044,12 @@ export function extractStoreProductFromPage() {
           '[class*="thumb"]',
           '[class*="carousel"]',
           '[class*="slider"]',
+          '[role="radiogroup"]',
+          '[data-testid*="sku"]',
+          '[data-testid*="variant"]',
           '[class*="sku"]',
-          '[class*="variant"]'
+          '[class*="variant"]',
+          '[class*="swatch"]'
         ]
       : [
           '[class*="gallery"]',
@@ -958,50 +1070,124 @@ export function extractStoreProductFromPage() {
         const rect = img.getBoundingClientRect ? img.getBoundingClientRect() : { width: 0, height: 0 };
         const natW = img.naturalWidth || rect.width || 0;
         const natH = img.naturalHeight || rect.height || 0;
-        if (natW > 0 && natW < 45 && natH > 0 && natH < 45) continue;
+        if (natW > 0 && natW < 24 && natH > 0 && natH < 24) continue;
 
-        const srcsetLast = (img.getAttribute("srcset") || "")
-          .split(",")
-          .map(s => s.trim().split(/\s+/)[0])
-          .filter(Boolean)
-          .pop();
-        pushImg(img.getAttribute("data-src") || img.getAttribute("data-original") || srcsetLast || img.currentSrc || img.src);
+        pushImg(extractImgUrl(img));
         if (images.length >= 25) break;
+      }
+
+      if (images.length < 25) {
+        const bgCandidates = [
+          container,
+          ...(container.querySelectorAll ? Array.from(container.querySelectorAll('[style*="background"], [style*="url("], [role="radio"], button, li')) : [])
+        ];
+        for (const bgNode of bgCandidates) {
+          if (bgNode !== container && isExcludedImageNode(bgNode)) continue;
+          const bgUrls = extractBgUrls(bgNode);
+          if (bgUrls.length === 0) continue;
+          const rect = bgNode.getBoundingClientRect ? bgNode.getBoundingClientRect() : { width: 0, height: 0 };
+          if (rect.width > 0 && rect.width < 24 && rect.height > 0 && rect.height < 24) continue;
+          bgUrls.forEach(pushImg);
+          if (images.length >= 25) break;
+        }
       }
       if (images.length >= 25) break;
     }
     if (images.length >= 25) break;
   }
 
-  // Respaldo geométrico para Temu / AliExpress cuando usan clases CSS ofuscadas (captura tira vertical izquierda + galería + variantes sin "Explora tus intereses")
-  if (images.length < 3) {
+  // Respaldo geométrico: en Temu se ejecuta siempre mientras haya < 20 fotos (no abortar por og:image + ld+json + 1 hero)
+  if ((isTemu && images.length < 20) || (!isTemu && images.length < 3)) {
     const allImgs = Array.from(document.querySelectorAll("img"));
     const mainHeroImg = allImgs.find(img => {
       if (isExcludedImageNode(img)) return false;
-      const src = normalizeUrl(img.getAttribute("data-src") || img.currentSrc || img.src);
+      const src = normalizeUrl(extractImgUrl(img));
       if (!src || junkRe.test(src)) return false;
       const rect = img.getBoundingClientRect ? img.getBoundingClientRect() : { width: 0, height: 0, top: 0 };
       const w = Math.max(img.naturalWidth || 0, rect.width || 0);
       const h = Math.max(img.naturalHeight || 0, rect.height || 0);
-      return w >= 220 && h >= 220 && (!rect.top || rect.top < 1200) && (isTemu ? /kwcdn\.com/i.test(src) : (isAli ? /alicdn\.com/i.test(src) : true));
+      return w >= 180 && h >= 180 && (!rect.top || (rect.top > -600 && rect.top < 1400)) && (isTemu ? /kwcdn\.com/i.test(src) : (isAli ? /alicdn\.com/i.test(src) : true));
     });
+    const mainHeroRect = mainHeroImg?.getBoundingClientRect ? mainHeroImg.getBoundingClientRect() : null;
+    const titleRect = titleNode?.getBoundingClientRect ? titleNode.getBoundingClientRect() : null;
+
+    let excludedCutoffTop = Infinity;
+    const sectionHeadingNodes = document.querySelectorAll(
+      'h2, h3, h4, [role="heading"], [class*="recommend"], [class*="related"], [class*="interest"], [class*="explore"], [data-testid*="recommend"], [data-testid*="related"], [data-testid*="interest"]'
+    );
+    for (const secEl of sectionHeadingNodes) {
+      if (!secEl || (titleNode && secEl === titleNode)) continue;
+      const isExcludedCls = /recommend|related|interest|explore/i.test(`${secEl.className || ""} ${secEl.getAttribute?.("data-testid") || ""}`);
+      if (!isExcludedCls && !EXCLUDED_SECTION_RE.test(cleanText(secEl.textContent))) continue;
+      const r = secEl.getBoundingClientRect ? secEl.getBoundingClientRect() : null;
+      if (r && r.top > 120 && (!mainHeroRect || r.top > mainHeroRect.top + 80)) {
+        excludedCutoffTop = Math.min(excludedCutoffTop, r.top);
+      }
+    }
 
     const vw = (typeof window !== "undefined" && window.innerWidth) ? window.innerWidth : 1400;
 
-    // Fallback superior izquierdo (funciona incluso sin titleNode/h1 en páginas ofuscadas)
+    // Fallback de galería + columna derecha SKU (soporta scroll, swatches >= 24px y clases ofuscadas)
     for (const img of allImgs) {
       if (images.length >= 20) break;
       if (isExcludedImageNode(img)) continue;
+      if (img.closest && img.closest('[class*="mall-logo"], [class*="shop-logo"], [class*="avatar"]')) continue;
       const rect = img.getBoundingClientRect ? img.getBoundingClientRect() : { width: 0, height: 0, top: 0, left: 0 };
-      const hasLayout = rect.width > 0 || rect.height > 0 || rect.top > 0 || rect.left > 0;
-      if (hasLayout && (rect.top < 50 || rect.top > 1050 || rect.left >= vw * 0.75 || rect.left > vw * 0.78)) continue;
+      const hasLayout = rect.width > 0 || rect.height > 0 || rect.top !== 0 || rect.left !== 0;
+      if (hasLayout) {
+        if (rect.top >= excludedCutoffTop - 8) continue;
+        if (isTemu) {
+          if (mainHeroRect && mainHeroRect.height >= 150) {
+            if ((rect.bottom || rect.top) < mainHeroRect.top - 180 || rect.top > mainHeroRect.bottom + 420) continue;
+          } else if (titleRect && titleRect.height > 0) {
+            if ((rect.bottom || rect.top) < titleRect.top - 450 || rect.top > titleRect.bottom + 650) continue;
+          } else if (rect.top < -400 || rect.top > 1100) {
+            continue;
+          }
+          if (rect.right !== undefined && rect.right < -50) continue;
+          if (rect.left > vw + 50) continue;
+        } else {
+          if (rect.top < 50 || rect.top > 1050 || rect.left >= vw * 0.75 || rect.left > vw * 0.78) continue;
+        }
+      }
       const w = Math.max(img.naturalWidth || 0, rect.width || 0);
-      if (hasLayout && w < 36) continue;
+      const h = Math.max(img.naturalHeight || 0, rect.height || 0);
+      if (hasLayout && ((w > 0 && w < (isTemu ? 24 : 36)) || (h > 0 && h < (isTemu ? 24 : 36)))) continue;
       const candidate = normalizeUrl(extractImgUrl(img));
       if (!candidate || junkRe.test(candidate)) continue;
       if (isTemu && !/kwcdn\.com/i.test(candidate)) continue;
       if (isAli && !/alicdn\.com/i.test(candidate)) continue;
       pushImg(candidate);
+    }
+
+    if (isTemu && images.length < 20) {
+      const bgEls = document.querySelectorAll('[style*="background"], [style*="url("], [role="radiogroup"] [role="radio"], [role="radiogroup"] button, [role="radiogroup"] div');
+      for (const el of bgEls) {
+        if (images.length >= 20) break;
+        if (isExcludedImageNode(el)) continue;
+        if (el.closest && el.closest('[class*="mall-logo"], [class*="shop-logo"], [class*="avatar"]')) continue;
+        const bgUrls = extractBgUrls(el);
+        if (bgUrls.length === 0) continue;
+        const rect = el.getBoundingClientRect ? el.getBoundingClientRect() : { width: 0, height: 0, top: 0, left: 0 };
+        const hasLayout = rect.width > 0 || rect.height > 0 || rect.top !== 0 || rect.left !== 0;
+        if (hasLayout) {
+          if (rect.top >= excludedCutoffTop - 8) continue;
+          if (mainHeroRect && mainHeroRect.height >= 150) {
+            if ((rect.bottom || rect.top) < mainHeroRect.top - 180 || rect.top > mainHeroRect.bottom + 420) continue;
+          } else if (titleRect && titleRect.height > 0) {
+            if ((rect.bottom || rect.top) < titleRect.top - 450 || rect.top > titleRect.bottom + 650) continue;
+          } else if (rect.top < -400 || rect.top > 1100) {
+            continue;
+          }
+          if ((rect.width > 0 && rect.width < 24) || (rect.height > 0 && rect.height < 24)) continue;
+        }
+        for (const rawBg of bgUrls) {
+          const candidate = normalizeUrl(rawBg);
+          if (!candidate || junkRe.test(candidate) || !/kwcdn\.com/i.test(candidate)) continue;
+          pushImg(candidate);
+          if (images.length >= 20) break;
+        }
+      }
     }
 
     if (mainHeroImg && titleNode) {
@@ -1010,16 +1196,15 @@ export function extractStoreProductFromPage() {
         commonHero = commonHero.parentElement;
       }
       if (commonHero && commonHero !== document.body && !isExcludedImageNode(commonHero)) {
-        const mainHeroRect = mainHeroImg.getBoundingClientRect ? mainHeroImg.getBoundingClientRect() : null;
         const heroImgs = commonHero.querySelectorAll("img");
         for (const img of heroImgs) {
           if (isExcludedImageNode(img)) continue;
           const rect = img.getBoundingClientRect ? img.getBoundingClientRect() : { width: 0, height: 0 };
-          // Descartar cualquier imagen ubicada muy por debajo del bloque principal (ej. "Explora tus intereses" sin clase semántica)
-          if (mainHeroRect && mainHeroRect.height >= 200 && rect.top && rect.top > mainHeroRect.bottom + 260) continue;
+          const maxBottom = Math.min(excludedCutoffTop - 8, (mainHeroRect?.bottom || 900) + (isTemu ? 420 : 260));
+          if (mainHeroRect && mainHeroRect.height >= 200 && rect.top && rect.top > maxBottom) continue;
           const w = Math.max(img.naturalWidth || 0, rect.width || 0);
           const h = Math.max(img.naturalHeight || 0, rect.height || 0);
-          if (w > 0 && w < 38 && h > 0 && h < 38) continue;
+          if (w > 0 && w < 24 && h > 0 && h < 24) continue;
           const candidate = normalizeUrl(extractImgUrl(img));
           if (!candidate) continue;
           if (isTemu && !/kwcdn\.com/i.test(candidate)) continue;
@@ -1031,23 +1216,21 @@ export function extractStoreProductFromPage() {
     }
 
     // Tira vertical adyacente a la izquierda de la foto principal (por si vive fuera del ancestro común con H1)
-    if (mainHeroImg && mainHeroImg.getBoundingClientRect) {
-      const mainRect = mainHeroImg.getBoundingClientRect();
-      if (mainRect.width >= 200) {
-        for (const img of allImgs) {
-          if (images.length >= 20) break;
-          if (isExcludedImageNode(img)) continue;
-          const r = img.getBoundingClientRect ? img.getBoundingClientRect() : null;
-          if (!r || (r.width < 32 && r.height < 32)) continue;
-          const isLeftStrip = r.right <= mainRect.left + 140 && r.top >= mainRect.top - 80 && r.bottom <= mainRect.bottom + 140;
-          const isBottomStrip = r.top >= mainRect.bottom - 20 && r.top <= mainRect.bottom + 140 && r.left >= mainRect.left - 40 && r.right <= mainRect.right + 40;
-          if (!isLeftStrip && !isBottomStrip) continue;
-          const candidate = normalizeUrl(extractImgUrl(img));
-          if (!candidate) continue;
-          if (isTemu && !/kwcdn\.com/i.test(candidate)) continue;
-          if (isAli && !/alicdn\.com/i.test(candidate)) continue;
-          pushImg(candidate);
-        }
+    if (mainHeroRect && mainHeroRect.width >= 180) {
+      for (const img of allImgs) {
+        if (images.length >= 20) break;
+        if (isExcludedImageNode(img)) continue;
+        const r = img.getBoundingClientRect ? img.getBoundingClientRect() : null;
+        if (!r || (r.width > 0 && r.width < 24 && r.height > 0 && r.height < 24)) continue;
+        if (r.top >= excludedCutoffTop - 8) continue;
+        const isLeftStrip = r.right <= mainHeroRect.left + 160 && r.top >= mainHeroRect.top - 120 && r.bottom <= mainHeroRect.bottom + 220;
+        const isBottomStrip = r.top >= mainHeroRect.bottom - 20 && r.top <= mainHeroRect.bottom + 180 && r.left >= mainHeroRect.left - 40 && r.right <= mainHeroRect.right + 40;
+        if (!isLeftStrip && !isBottomStrip) continue;
+        const candidate = normalizeUrl(extractImgUrl(img));
+        if (!candidate) continue;
+        if (isTemu && !/kwcdn\.com/i.test(candidate)) continue;
+        if (isAli && !/alicdn\.com/i.test(candidate)) continue;
+        pushImg(candidate);
       }
     }
   }

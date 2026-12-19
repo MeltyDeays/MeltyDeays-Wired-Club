@@ -1655,6 +1655,97 @@ export async function runComboProductsTestSuite() {
     expect(Number((item1.priceUsd + item2.priceUsd).toFixed(2))).toBe(29.73, 'Rebalanced combo item prices must sum to combo priceUsd');
   });
 
+  await t4Ctx.test('Bug 2 Regression: AdminInvoiceBatchView prunes obsolete draft combo selections immediately on delete/publish/remove', async () => {
+    const {
+      toggleDraftComboSelection,
+      clearDraftComboSelection,
+      getSelectedDraftIdsForCombo,
+      pruneDraftComboSelection,
+      syncDraftComboSelectionWithCatalog,
+      updateDraftComboSelectionBar
+    } = await loadModule('js/views/AdminInvoiceBatchView.js');
+
+    const prevDoc = globalThis.document;
+    const barEl = { id: 'catalog-combo-selection-bar', style: { display: 'none' } };
+    const countEl = { id: 'catalog-combo-selection-count', textContent: '0' };
+    const btnEl = { id: 'btn-combine-selected-drafts', disabled: true, textContent: '🎁 Combinar en COMBO (0)' };
+    const checkboxes = ['D1', 'D2', 'D3'].map(id => ({
+      checked: false,
+      dataset: { draftId: id },
+      getAttribute: (name) => (name === 'data-draft-id' ? id : null)
+    }));
+
+    globalThis.document = {
+      getElementById: (id) => {
+        if (id === 'catalog-combo-selection-bar') return barEl;
+        if (id === 'catalog-combo-selection-count') return countEl;
+        if (id === 'btn-combine-selected-drafts') return btnEl;
+        return null;
+      },
+      querySelectorAll: (sel) => (sel === '.draft-combo-checkbox' ? checkboxes : [])
+    };
+
+    try {
+      clearDraftComboSelection();
+      expect(getSelectedDraftIdsForCombo().size).toBe(0);
+      expect(barEl.style.display).toBe('none');
+      expect(btnEl.textContent).toBe('🎁 Combinar en COMBO (0)');
+      expect(btnEl.disabled).toBe(true);
+
+      const initialCatalog = [
+        { id: 'D1', status: 'PENDING_APPROVAL', isDraft: true },
+        { id: 'D2', status: 'PENDING_APPROVAL', isDraft: true },
+        { id: 'D3', status: 'PENDING_IMAGE', isDraft: false }
+      ];
+
+      toggleDraftComboSelection('D1', true);
+      toggleDraftComboSelection('D2', true);
+      toggleDraftComboSelection('D3', true);
+      syncDraftComboSelectionWithCatalog(initialCatalog);
+
+      expect(getSelectedDraftIdsForCombo().size).toBe(3);
+      expect(barEl.style.display).toBe('flex');
+      expect(countEl.textContent).toBe('3');
+      expect(btnEl.textContent).toBe('🎁 Combinar en COMBO (3)');
+      expect(btnEl.disabled).toBe(false);
+      expect(checkboxes.every(cb => cb.checked)).toBe(true);
+
+      // D1 deleted from catalog, D2 published (ACTIVE, isDraft: false), only D3 remains pending
+      const catalogAfterDeleteAndPublish = [
+        { id: 'D2', status: 'ACTIVE', isDraft: false },
+        { id: 'D3', status: 'PENDING_IMAGE', isDraft: false }
+      ];
+      const pruned = syncDraftComboSelectionWithCatalog(catalogAfterDeleteAndPublish);
+      expect(pruned.sort()).toEqual(['D1', 'D2']);
+      expect(Array.from(getSelectedDraftIdsForCombo())).toEqual(['D3']);
+      expect(barEl.style.display).toBe('flex');
+      expect(countEl.textContent).toBe('1');
+      expect(btnEl.textContent).toBe('🎁 Combinar en COMBO (1)');
+      expect(btnEl.disabled).toBe(true);
+      expect(checkboxes[0].checked).toBe(false);
+      expect(checkboxes[1].checked).toBe(false);
+      expect(checkboxes[2].checked).toBe(true);
+
+      // Verify pruneDraftComboSelection + updateDraftComboSelectionBar directly on a custom Set
+      const customSet = new Set(['D3', 'GHOST']);
+      expect(pruneDraftComboSelection(catalogAfterDeleteAndPublish, customSet)).toEqual(['GHOST']);
+      updateDraftComboSelectionBar(customSet);
+      expect(countEl.textContent).toBe('1');
+
+      // Remove D3 as well -> selection drops to 0 and bar hides
+      const prunedLast = syncDraftComboSelectionWithCatalog([]);
+      expect(prunedLast).toEqual(['D3']);
+      expect(getSelectedDraftIdsForCombo().size).toBe(0);
+      expect(barEl.style.display).toBe('none');
+      expect(countEl.textContent).toBe('0');
+      expect(btnEl.textContent).toBe('🎁 Combinar en COMBO (0)');
+      expect(btnEl.disabled).toBe(true);
+      expect(checkboxes.every(cb => cb.checked === false)).toBe(true);
+    } finally {
+      globalThis.document = prevDoc;
+    }
+  });
+
   summaries.push(t4Ctx.summary());
 
   // =========================================================================
