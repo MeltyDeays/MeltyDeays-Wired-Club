@@ -574,5 +574,157 @@ assert.ok(popupHtml.includes('id="store-combo-queue-list"'), "popup.html debe te
 assert.ok(popupJs.includes("storeComboQueue"), "popup.js debe persistir storeComboQueue");
 assert.ok(popupJs.includes("SAVE_STORE_COMBO_DRAFT_TO_FIRESTORE"), "popup.js debe enviar SAVE_STORE_COMBO_DRAFT_TO_FIRESTORE");
 assert.ok(backgroundJs.includes("SAVE_STORE_COMBO_DRAFT_TO_FIRESTORE"), "background.js debe manejar SAVE_STORE_COMBO_DRAFT_TO_FIRESTORE");
+assert.ok((popupJs.match(/world:\s*"MAIN"/g) || []).length >= 2, "popup.js debe ejecutar extractStoreProductFromPage en world: MAIN en ambos escaneos");
+
+// Regresión: Temu window.rawData hidratado extrae todas las fotos, marca LEFINEE, precio en centavos, specs limpias y sin variante de carrusel
+{
+  const origDoc = globalThis.document;
+  const origLoc = globalThis.location;
+  const origWin = globalThis.window;
+  const fakeDoc = {
+    title: "Depiladora IPL | Temu",
+    body: {},
+    querySelector: () => null,
+    querySelectorAll: (sel) => {
+      if (sel.includes("sku") || sel.includes("radiogroup")) {
+        return [{
+          closest: () => null,
+          querySelectorAll: () => [{
+            getAttribute: (k) => k === "aria-label" ? "Imagen del producto 1 de 13" : null,
+            querySelector: () => null,
+            textContent: ""
+          }]
+        }];
+      }
+      return [];
+    }
+  };
+  globalThis.document = fakeDoc;
+  globalThis.location = { hostname: "www.temu.com", href: "https://www.temu.com/ni/lefinee-ipl.html" };
+  globalThis.window = {
+    innerWidth: 1440,
+    rawData: {
+      store: {
+        initDataObj: {
+          mall: { mallName: "Velsa" },
+          goods: {
+            goodsName: "Sin cargos por importación Depiladora IPL LEFINEE Sapphire Ice 999,900 pulsos",
+            minOnSalePrice: 3411,
+            currency: "USD",
+            gallery: [
+              { url: "https://img.kwcdn.com/product/lefinee-1.jpg?imageView2/2/w/800" },
+              { url: "https://img.kwcdn.com/product/lefinee-2.jpg" },
+              { url: "https://img.kwcdn.com/product/lefinee-3.jpg" },
+              { url: "https://img.kwcdn.com/product/lefinee-video.mp4", type: 2 },
+              { url: "https://img.kwcdn.com/product/lefinee-4.jpg" }
+            ],
+            goodsProperty: [
+              { key: "Marca", values: ["LEFINEE"] },
+              { key: "Pulsos", values: ["999,900"] },
+              { key: "Nota", values: ["Shop this item at the lowest price at Temu"] }
+            ]
+          },
+          sku: [{ thumbUrl: "https://img.kwcdn.com/product/lefinee-sku1.jpg", normalPrice: 3411 }]
+        }
+      }
+    }
+  };
+  try {
+    const out = extractStoreProductFromPage();
+    assert.equal(out.detectedBrand, "LEFINEE");
+    assert.equal(out.priceAmount, 34.11);
+    assert.equal(out.priceCurrency, "USD");
+    assert.equal(out.images.length, 5, "debe incluir 4 fotos de galería + 1 SKU y excluir el video .mp4");
+    assert.ok(!out.images.some(u => u.includes(".mp4")));
+    assert.notEqual(out.variant, "Imagen del producto 1 de 13");
+    assert.equal(out.variant, "");
+    assert.ok(out.specs.some(s => s.includes("Pulsos: 999,900")));
+    assert.ok(!out.specs.some(s => /at the lowest price at temu/i.test(s)));
+  } finally {
+    globalThis.document = origDoc;
+    globalThis.location = origLoc;
+    globalThis.window = origWin;
+  }
+}
+
+// Regresión: DOM fallback sin H1 extrae solo miniaturas [aria-label*="Imagen del producto"] e ignora marcas/fotos en "Explora tus intereses"
+{
+  const origDoc = globalThis.document;
+  const origLoc = globalThis.location;
+  const origWin = globalThis.window;
+  const makeThumb = (i) => ({
+    tagName: "IMG",
+    src: `https://img.kwcdn.com/product/thumb-${i}.jpg`,
+    currentSrc: `https://img.kwcdn.com/product/thumb-${i}.jpg`,
+    naturalWidth: 100,
+    naturalHeight: 100,
+    parentElement: null,
+    closest: () => null,
+    getAttribute: (k) => (k === "aria-label" || k === "alt") ? `Imagen del producto ${i} de 4` : null,
+    getBoundingClientRect: () => ({ top: 200 + i * 70, left: 60, width: 64, height: 64 })
+  });
+  const thumbs = [1, 2, 3, 4].map(makeThumb);
+  const interestImg = {
+    tagName: "IMG",
+    src: "https://img.kwcdn.com/product/other-gupup.jpg",
+    currentSrc: "https://img.kwcdn.com/product/other-gupup.jpg",
+    naturalWidth: 300,
+    naturalHeight: 300,
+    parentElement: null,
+    closest: (sel) => sel && (sel.includes("interest") || sel.includes("recommend")) ? {} : null,
+    getAttribute: () => null,
+    getBoundingClientRect: () => ({ top: 1400, left: 100, width: 220, height: 220 })
+  };
+  const interestBrands = [
+    {
+      textContent: "Marca: GUPUP",
+      children: [],
+      closest: (sel) => sel && sel.includes("interest") ? {} : null,
+      getBoundingClientRect: () => ({ top: 1450, left: 100, width: 120, height: 20 })
+    },
+    {
+      textContent: "Marca: PANCERKA",
+      children: [],
+      closest: () => null,
+      getBoundingClientRect: () => ({ top: 1550, left: 100, width: 120, height: 20 })
+    }
+  ];
+  globalThis.document = {
+    title: "Depiladora IPL",
+    body: {},
+    querySelector: () => null,
+    querySelectorAll: (sel) => {
+      if (sel.includes("Imagen del producto")) return thumbs;
+      if (sel === "img") return [...thumbs, interestImg];
+      if (sel.includes("brand")) return interestBrands;
+      return [];
+    }
+  };
+  globalThis.location = { hostname: "www.temu.com", href: "https://www.temu.com/ni/depiladora.html" };
+  globalThis.window = { innerWidth: 1440 };
+  try {
+    const out = extractStoreProductFromPage();
+    assert.deepEqual(out.images, [1, 2, 3, 4].map(i => `https://img.kwcdn.com/product/thumb-${i}.jpg`));
+    assert.notEqual(out.detectedBrand, "GUPUP");
+    assert.notEqual(out.detectedBrand, "PANCERKA");
+  } finally {
+    globalThis.document = origDoc;
+    globalThis.location = origLoc;
+    globalThis.window = origWin;
+  }
+}
+
+// Regresión UI: galería del modal de aprobación está arriba de moldes/búsqueda web y textarea tiene scroll interno
+{
+  const adminHtml = fs.readFileSync(path.join(root, "admin.html"), "utf8");
+  const adminCss = fs.readFileSync(path.join(root, "css/admin.css"), "utf8");
+  const idxGrid = adminHtml.indexOf('id="approval-images-grid"');
+  const idxLens = adminHtml.indexOf('id="approval-lens-molds-container"');
+  const idxWeb = adminHtml.indexOf('id="approval-web-search-box"');
+  assert.ok(idxGrid > 0 && idxLens > 0 && idxWeb > 0, "admin.html debe conservar los IDs del modal de aprobación");
+  assert.ok(idxGrid < idxLens && idxGrid < idxWeb, "La galería de fotos reales debe aparecer arriba de Google Lens y búsqueda web");
+  assert.ok(adminHtml.includes("Importar rápido desde celular/tablet (sin extensión)"), "admin.html debe aclarar el bloque de importación móvil");
+  assert.ok(/#prod-desc,\s*#approval-product-desc-input\s*\{[^}]*overflow-y:\s*auto\s*!important/i.test(adminCss), "css/admin.css debe forzar scroll interno en #prod-desc y #approval-product-desc-input");
+}
 
 console.log("PASS: store draft importer, flat price, and gallery controls verified.");

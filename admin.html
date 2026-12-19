@@ -15,9 +15,15 @@
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
   <meta name="application-name" content="Wired Club Admin">
-  <link rel="stylesheet" href="./styles.css?v=2.9.99">
-  <link rel="stylesheet" href="./css/admin.css?v=2.9.99">
-  <link rel="stylesheet" href="./css/modals/admin.css?v=2.9.99">
+  <!-- Preconnect para recursos críticos y fuentes -->
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="preload" as="style" href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600;700;800;900&family=Outfit:wght@400;500;600;700;800;900&display=swap">
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600;700;800;900&family=Outfit:wght@400;500;600;700;800;900&display=swap" media="print" onload="this.media='all'">
+  <noscript><link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600;700;800;900&family=Outfit:wght@400;500;600;700;800;900&display=swap"></noscript>
+  <link rel="stylesheet" href="./styles.css?v=2.9.101">
+  <link rel="stylesheet" href="./css/admin.css?v=2.9.101">
+  <link rel="stylesheet" href="./css/modals/admin.css?v=2.9.101">
   
   <!-- Auto-registro PWA Service Worker -->
   <script>
@@ -2231,10 +2237,13 @@
       <!-- PEGADO RÁPIDO DE BORRADOR EN TELÉFONO / TABLET SIN EXTENSIÓN -->
       <details id="prod-quick-paste-details" class="prod-quick-paste-box" style="background: #fffbeb; border: 1.5px solid #f59e0b; border-radius: 6px; padding: 0.5rem 0.65rem; margin-bottom: 0.6rem; box-sizing: border-box;">
         <summary style="cursor: pointer; font-family: var(--font-mono); font-size: 0.72rem; font-weight: 900; color: #92400e; display: flex; align-items: center; justify-content: space-between; gap: 6px; min-height: 28px; list-style: none;">
-          <span>📋 PEGAR FICHA / ENLACE RÁPIDO (SIN EXTENSIÓN)</span>
-          <span style="font-size: 0.64rem; color: #b45309; flex-shrink: 0;">Safari · AliExpress · Temu ▾</span>
+          <span>📱 Importar rápido desde celular/tablet (sin extensión)</span>
+          <span style="font-size: 0.64rem; color: #b45309; flex-shrink: 0;">Solo teléfono / iPad ▾</span>
         </summary>
         <div style="margin-top: 0.5rem; display: flex; flex-direction: column; gap: 0.45rem;">
+          <div style="font-size: 0.69rem; color: #78350f; line-height: 1.35;">
+            Solo para teléfono o iPad: pega texto o enlace de Temu/AliExpress
+          </div>
           <textarea id="prod-quick-paste-input" class="form-input" rows="3" placeholder="Pega aquí el título, enlace de tienda, precio ($ o C$), viñetas o URLs de fotos..." style="width: 100%; box-sizing: border-box; min-height: 72px; font-size: 0.8rem; font-family: var(--font-mono); padding: 7px 9px; resize: vertical;"></textarea>
           <div style="display: flex; gap: 0.4rem; flex-wrap: wrap;">
             <button type="button" id="btn-apply-quick-paste" class="btn-secondary" onclick="applyQuickPasteDraft()" style="flex: 1 1 180px; min-height: 40px; font-weight: 900; background: #fef3c7; color: #92400e; border-color: #d97706;">
@@ -2527,12 +2536,48 @@
               <span>✨</span> <span id="btn-approval-regenerate-text">Regenerar Ficha con IA</span>
             </button>
           </div>
-          <textarea id="approval-product-desc-input" rows="4" style="width: 100%; border: 1px solid #cbd5e1; border-radius: 6px; padding: 0.5rem; font-size: 0.82rem; font-family: inherit; line-height: 1.45; resize: vertical;" placeholder="Intro breve y viñetas técnicas con formato '• Categoría: Detalle'"></textarea>
+          <textarea id="approval-product-desc-input" rows="4" style="width: 100%; min-height: 110px; max-height: 220px; overflow-y: auto; overscroll-behavior: contain; border: 1px solid #cbd5e1; border-radius: 6px; padding: 0.5rem; font-size: 0.82rem; font-family: inherit; line-height: 1.45; resize: vertical; box-sizing: border-box;" placeholder="Intro breve y viñetas técnicas con formato '• Categoría: Detalle'"></textarea>
+        </div>
+      </div>
+
+      <!-- Zona de Gestión de Múltiples Fotos Reales (principal, arriba de moldes web) -->
+      <div style="background: #ffffff; border: 1.5px solid #cbd5e1; border-radius: 10px; padding: 0.9rem; margin-bottom: 1rem; box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04);">
+        <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 0.6rem; flex-wrap: wrap; gap: 0.4rem;">
+          <div style="font-size: 0.8rem; font-weight: 800; color: var(--dark); text-transform: uppercase; display: flex; align-items: center; gap: 6px;">
+            <span>📸</span> <span>Galería del Artículo</span>
+          </div>
+          <span id="approval-images-counter" style="font-size: 0.72rem; font-weight: 800; color: #0284c7; font-family: var(--font-mono); background: #f0f9ff; padding: 2px 8px; border-radius: 10px; border: 1px solid #bae6fd;">
+            0 fotos agregadas
+          </span>
+        </div>
+
+        <input type="file" id="approval-file-input" accept="image/*" multiple style="display: none;" onchange="handleApprovalImageSelect(event)">
+
+        <!-- Contenedor vacío (cuando no hay fotos) -->
+        <div id="approval-upload-dropzone" style="border: 2px dashed #0284c7; background: #f0f9ff; border-radius: 8px; padding: 1.35rem 1rem; text-align: center; cursor: pointer; transition: all 0.2s ease;" onclick="document.getElementById('approval-file-input').click()">
+          <div style="font-size: 2rem; margin-bottom: 0.3rem;">📸</div>
+          <div style="font-size: 0.9rem; font-weight: 800; color: #0369a1;">Haz clic para agregar fotos reales (1, 2, 3, 4 o más)</div>
+          <div style="font-size: 0.74rem; color: var(--gray-600); margin-top: 3px;">JPG, PNG, WebP · Selecciona una o varias fotos a la vez</div>
+        </div>
+
+        <!-- Cuadrícula de fotos cargadas (con botón para añadir más) -->
+        <div id="approval-images-container" style="display: none;">
+          <div id="approval-images-grid" style="display: grid; grid-template-columns: repeat(auto-fill, minmax(112px, 1fr)); gap: 10px; margin-bottom: 0.75rem;">
+            <!-- Generado dinámicamente -->
+          </div>
+          <div style="display: flex; justify-content: flex-end; gap: 6px; flex-wrap: wrap;">
+            <button type="button" id="btn-approval-remove-excluded" class="btn-secondary" onclick="removeExcludedApprovalImages()" style="display: none; padding: 4px 10px; font-size: 0.75rem; font-weight: 800; border-color: #f59e0b; color: #92400e; background: #fffbeb;">
+              🧹 Quitar No Marcadas
+            </button>
+            <button type="button" class="btn-secondary" onclick="document.getElementById('approval-file-input').click()" style="padding: 4px 10px; font-size: 0.75rem; font-weight: 800; border-color: #0284c7; color: #0369a1; background: #f0f9ff;">
+              ➕ Añadir más fotos
+            </button>
+          </div>
         </div>
       </div>
 
       <!-- Barra Opcional bajo demanda cuando el borrador de tienda ya posee fotos reales -->
-      <div id="approval-optional-web-bar" style="display: none; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 0.5rem; background: #ecfdf5; border: 1px solid #a7f3d0; border-radius: 8px; padding: 0.55rem 0.8rem; margin-bottom: 0.85rem;">
+      <div id="approval-optional-web-bar" style="display: none; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 0.5rem; background: #ecfdf5; border: 1px solid #a7f3d0; border-radius: 10px; padding: 0.6rem 0.85rem; margin-bottom: 0.85rem;">
         <span style="font-size: 0.74rem; font-weight: 800; color: #065f46;">
           ✓ Galería real importada de tienda lista para revisar y publicar (moldes no obligatorios).
         </span>
@@ -2542,19 +2587,19 @@
       </div>
 
       <!-- ZONA: DETECCIÓN VISUAL DE MOLDES (Google Lens · 6 Candidatos Obligatorios para Genéricos Chinos) -->
-      <div id="approval-lens-molds-container" style="display: none; background: #fffbeb; border: 2px solid #f59e0b; border-radius: 8px; padding: 0.85rem; margin-bottom: 1.25rem;">
-        <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 0.4rem; flex-wrap: wrap; gap: 0.4rem;">
+      <div id="approval-lens-molds-container" style="display: none; background: #fffbeb; border: 1.5px solid #f59e0b; border-radius: 10px; padding: 0.9rem; margin-bottom: 1rem; box-shadow: 0 1px 2px rgba(146, 64, 14, 0.06);">
+        <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 0.45rem; flex-wrap: wrap; gap: 0.4rem;">
           <div style="font-size: 0.8rem; font-weight: 900; color: #92400e; display: flex; align-items: center; gap: 6px;">
-            <span>🔍</span> <span>DETECCIÓN VISUAL DE MOLDES (Google Lens Style · 6 Opciones)</span>
+            <span>🔍</span> <span>Buscar Molde en Google Lens (6 Opciones)</span>
           </div>
-          <span id="approval-lens-mandatory-badge" style="font-size: 0.68rem; color: #b45309; font-weight: 800; background: #fef3c7; padding: 2px 6px; border-radius: 4px; border: 1px solid #fde68a;">SELECCIÓN OBLIGATORIA</span>
+          <span id="approval-lens-mandatory-badge" style="font-size: 0.68rem; color: #b45309; font-weight: 800; background: #fef3c7; padding: 2px 7px; border-radius: 999px; border: 1px solid #fde68a;">SELECCIÓN OBLIGATORIA</span>
         </div>
         <p style="font-size: 0.73rem; color: #78350f; margin-bottom: 0.75rem; line-height: 1.4;">
-          ⚠️ Este artículo es un producto genérico / chino sin marca propietaria (diversos nombres para un mismo chasis). <strong>Por norma obligatoria, debes seleccionar cuál de las 6 opciones coincide con el diseño físico de tu producto</strong> antes de otorgar Luz Verde.
+          Para artículos genéricos sin marca propia, elige la referencia física que coincide con tu producto antes de aprobar.
         </p>
         <!-- BOTONES DE ACCIÓN: GOOGLE LENS REAL Y ADOPCIÓN DIRECTA -->
         <div style="display: flex; gap: 8px; margin-bottom: 0.75rem; flex-wrap: wrap; align-items: center;">
-          <button type="button" id="btn-open-google-lens" class="btn-primary" onclick="openProductInGoogleLens()" style="padding: 0.4rem 0.85rem; font-size: 0.75rem; font-weight: 800; background: #2563eb; border-color: #1d4ed8; color: #fff; display: flex; align-items: center; gap: 6px; border-radius: 6px; cursor: pointer; box-shadow: 0 1px 3px rgba(37,99,235,0.3);">
+          <button type="button" id="btn-open-google-lens" class="btn-primary" onclick="openProductInGoogleLens()" style="padding: 0.4rem 0.85rem; font-size: 0.75rem; font-weight: 800; background: #2563eb; border-color: #1d4ed8; color: #fff; display: flex; align-items: center; gap: 6px; border-radius: 6px; cursor: pointer; box-shadow: 0 1px 3px rgba(37,99,235,0.25);">
             <span>🔍</span> <span>Abrir en Google Lens Real (1-Clic)</span>
           </button>
           <button type="button" class="btn-secondary" onclick="togglePasteLensInput()" style="padding: 0.4rem 0.75rem; font-size: 0.75rem; font-weight: 800; background: #ecfdf5; border-color: #10b981; color: #047857; display: flex; align-items: center; gap: 6px; border-radius: 6px; cursor: pointer;">
@@ -2587,7 +2632,7 @@
       </div>
 
       <!-- Sugerencias de Fotos de Estudio en la Web (Amazon / Temu / eBay) -->
-      <div id="approval-web-search-box" style="background: #f8fafc; border: 1px solid #cbd5e1; border-radius: 8px; padding: 0.85rem; margin-bottom: 1.25rem;">
+      <div id="approval-web-search-box" style="background: #f8fafc; border: 1px solid #cbd5e1; border-radius: 10px; padding: 0.9rem; margin-bottom: 1rem;">
         <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 0.5rem; flex-wrap: wrap; gap: 0.4rem;">
           <div style="font-size: 0.78rem; font-weight: 800; color: #0f172a; display: flex; align-items: center; gap: 6px;">
             <span>🌐</span> <span>Fotos de Estudio en la Web (Amazon / Temu / eBay)</span>
@@ -2613,43 +2658,7 @@
         </div>
 
         <div id="approval-web-empty" style="display: none; font-size: 0.72rem; color: #64748b; text-align: center; padding: 0.4rem;">
-          No se encontraron fotos con este término. Puedes modificar el texto arriba o subir tus propias fotos abajo.
-        </div>
-      </div>
-
-      <!-- Zona de Gestión de Múltiples Fotos Reales -->
-      <div style="margin-bottom: 1.25rem;">
-        <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 0.5rem; flex-wrap: wrap; gap: 0.4rem;">
-          <div style="font-size: 0.8rem; font-weight: 800; color: var(--dark); text-transform: uppercase; display: flex; align-items: center; gap: 6px;">
-            <span>📸</span> <span>Fotografías Reales del Artículo</span>
-          </div>
-          <span id="approval-images-counter" style="font-size: 0.72rem; font-weight: 800; color: #0284c7; font-family: var(--font-mono); background: #f0f9ff; padding: 2px 8px; border-radius: 10px; border: 1px solid #bae6fd;">
-            0 fotos agregadas
-          </span>
-        </div>
-
-        <input type="file" id="approval-file-input" accept="image/*" multiple style="display: none;" onchange="handleApprovalImageSelect(event)">
-
-        <!-- Contenedor vacío (cuando no hay fotos) -->
-        <div id="approval-upload-dropzone" style="border: 2px dashed #0284c7; background: #f0f9ff; border-radius: 8px; padding: 1.5rem 1rem; text-align: center; cursor: pointer; transition: all 0.2s ease;" onclick="document.getElementById('approval-file-input').click()">
-          <div style="font-size: 2.2rem; margin-bottom: 0.35rem;">📸</div>
-          <div style="font-size: 0.92rem; font-weight: 800; color: #0369a1;">Haz clic para agregar fotos reales (1, 2, 3, 4 o más)</div>
-          <div style="font-size: 0.74rem; color: var(--gray-600); margin-top: 3px;">JPG, PNG, WebP · Selecciona una o varias fotos a la vez</div>
-        </div>
-
-        <!-- Cuadrícula de fotos cargadas (con botón para añadir más) -->
-        <div id="approval-images-container" style="display: none;">
-          <div id="approval-images-grid" style="display: grid; grid-template-columns: repeat(auto-fill, minmax(110px, 1fr)); gap: 10px; margin-bottom: 0.75rem;">
-            <!-- Generado dinámicamente -->
-          </div>
-          <div style="display: flex; justify-content: flex-end; gap: 6px; flex-wrap: wrap;">
-            <button type="button" id="btn-approval-remove-excluded" class="btn-secondary" onclick="removeExcludedApprovalImages()" style="display: none; padding: 4px 10px; font-size: 0.75rem; font-weight: 800; border-color: #f59e0b; color: #92400e; background: #fffbeb;">
-              🧹 Quitar No Marcadas
-            </button>
-            <button type="button" class="btn-secondary" onclick="document.getElementById('approval-file-input').click()" style="padding: 4px 10px; font-size: 0.75rem; font-weight: 800; border-color: #0284c7; color: #0369a1; background: #f0f9ff;">
-              ➕ Añadir más fotos
-            </button>
-          </div>
+          No se encontraron fotos con este término. Puedes modificar el texto arriba o subir tus propias fotos arriba.
         </div>
       </div>
 
@@ -4195,6 +4204,6 @@
     </button>
   </nav>
 
-  <script type="module" src="./js/admin-app.js?v=2.9.99"></script>
+  <script type="module" src="./js/admin-app.js?v=2.9.101"></script>
 </body>
 </html>

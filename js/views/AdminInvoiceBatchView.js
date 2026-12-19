@@ -261,6 +261,30 @@ export function activateComboBuilder(existingProduct = null) {
     if (prodTitleInput && existingProduct.title) {
       prodTitleInput.value = existingProduct.title;
     }
+  } else if (
+    currentComboItems[0] &&
+    currentComboItems[0].title === "Ítem 1" &&
+    !currentComboItems[0].imageUrl
+  ) {
+    const prodTitle = (document.getElementById("prod-title")?.value || "").trim();
+    if (prodTitle) {
+      const saleUsd = parseFloat(document.getElementById("calc-sale-prod-price-usd")?.value || "0");
+      const priceUsd = Number.isFinite(saleUsd) && saleUsd > 0 ? Number(saleUsd.toFixed(2)) : 0;
+      const firstImg = Array.isArray(currentProductImages) ? (currentProductImages[0] || "") : "";
+      const prodDesc = (document.getElementById("prod-desc")?.value || "").trim();
+      currentComboItems[0] = {
+        ...currentComboItems[0],
+        title: prodTitle,
+        priceUsd,
+        residualPriceUsd: priceUsd,
+        imageUrl: firstImg,
+        description: prodDesc
+      };
+      const pkgTitleInput = document.getElementById("combo-package-title");
+      if (pkgTitleInput && !pkgTitleInput.value.trim()) {
+        pkgTitleInput.value = `Combo ${prodTitle}`;
+      }
+    }
   }
 
   activeComboItemIndex = 0;
@@ -782,7 +806,10 @@ export function openNewProductModal(options = {}) {
   const quickPasteDetails = document.getElementById("prod-quick-paste-details");
   const quickPasteInput = document.getElementById("prod-quick-paste-input");
   if (quickPasteInput) quickPasteInput.value = "";
-  if (quickPasteDetails) quickPasteDetails.open = Boolean(options && options.focusQuickPaste);
+  if (quickPasteDetails) {
+    quickPasteDetails.style.display = "";
+    quickPasteDetails.open = Boolean(options && options.focusQuickPaste);
+  }
 
   const titleInput = document.getElementById("prod-title");
   if (titleInput) titleInput.value = "";
@@ -906,7 +933,10 @@ export function openEditProductModal(productId) {
   const quickPasteDetails = document.getElementById("prod-quick-paste-details");
   const quickPasteInput = document.getElementById("prod-quick-paste-input");
   if (quickPasteInput) quickPasteInput.value = "";
-  if (quickPasteDetails) quickPasteDetails.open = false;
+  if (quickPasteDetails) {
+    quickPasteDetails.open = false;
+    quickPasteDetails.style.display = "none";
+  }
 
   const editIdEl = document.getElementById("prod-edit-id");
   if (editIdEl) editIdEl.value = product.id;
@@ -923,6 +953,19 @@ export function openEditProductModal(productId) {
   const isIncoming = (typeof product.isIncoming === "function" ? product.isIncoming() : (product.status === "INCOMING" || Boolean(product.isIncomingFlag))) && !(typeof product.isIncomingExpired === "function" && product.isIncomingExpired());
   const isCombo = product.rewardType === "COMBO" || (typeof product.isCombo === "function" && product.isCombo());
   const isPartial = !isIncoming && !isCombo && (product.rewardType === "PARTIAL_DISCOUNT" || (typeof product.isPartialDiscount === "function" && product.isPartialDiscount()) || Number(product.priceUsd) > 0);
+
+  // Reiniciar estado de combo antes de poblar para evitar fugas entre productos
+  currentComboItems = [
+    { id: "item-1", title: "Ítem 1", priceUsd: 0, residualPriceUsd: 0, residualDiscountPct: 0, imageUrl: "", description: "" },
+    { id: "item-2", title: "Ítem 2", priceUsd: 0, residualPriceUsd: 0, residualDiscountPct: 0, imageUrl: "", description: "" }
+  ];
+  activeComboItemIndex = 0;
+  const comboPromoInput = document.getElementById("combo-promo-price-usd");
+  if (comboPromoInput) comboPromoInput.value = "";
+  const comboMaxDiscInput = document.getElementById("combo-max-discount-pct");
+  if (comboMaxDiscInput) comboMaxDiscInput.value = "0";
+  const comboPkgTitleInput = document.getElementById("combo-package-title");
+  if (comboPkgTitleInput) comboPkgTitleInput.value = "";
 
   if (isCombo) {
     activateComboBuilder(product);

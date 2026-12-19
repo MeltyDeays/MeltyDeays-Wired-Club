@@ -1,5 +1,5 @@
-// Service Worker Oficial PWA & Web Push de MeltyDeays Wired Club (v2.9.99)
-const CACHE_NAME = 'wired-club-v2.9.99';
+// Service Worker Oficial PWA & Web Push de MeltyDeays Wired Club (v2.9.101)
+const CACHE_NAME = 'wired-club-v2.9.101';
 
 const PRECACHE_ASSETS = [
   './',
@@ -72,9 +72,15 @@ self.addEventListener('fetch', (event) => {
   if (url.origin !== self.location.origin) return;
   if (url.pathname.startsWith('/api/')) return;
 
+  // Forzar revalidación en /js/ y /css/ para neutralizar entradas previas con cache immutable
+  const isCodeAsset = url.pathname.startsWith('/js/') || url.pathname.startsWith('/css/') || url.pathname === '/styles.css';
+  const fetchPromise = isCodeAsset
+    ? fetch(event.request, { cache: 'no-cache' })
+    : fetch(event.request);
+
   // Estrategia Network-First con fallback a CacheStorage local
   event.respondWith(
-    fetch(event.request)
+    fetchPromise
       .then((networkResponse) => {
         if (networkResponse && networkResponse.status === 200 && networkResponse.type === 'basic') {
           const responseToCache = networkResponse.clone();

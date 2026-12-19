@@ -134,6 +134,7 @@ export function extractOfficialBrand(candidates = [], rawTitle = "") {
 }
 
 const JUNK_IMAGE_REGEX = /(avatar|favicon|logo|badge|flag|payment|visa|mastercard|paypal|sprite|loading|placeholder|blank|1x1|spacer|tracking|pixel|icon[-_]|btn[-_]|banner[-_]promo|coupon|voucher|qr[-_]?code|review[-_]?avatar|headimg|\.svg(?:$|\?)|\.gif(?:$|\?))/i;
+const SPEC_BOILERPLATE_RE = /(?:at the lowest price at temu|check reviews and see what|explore the latest arrivals|high-quality\s*&(?:amp;)?\s*affordable|ready to shop online today|part of our latest|find .* at temu)/i;
 
 export function normalizeStoreDraftPayload(raw = {}, sourceUrl = "", options = {}) {
   const source = detectStoreSource(sourceUrl || raw.sourceUrl || "");
@@ -185,6 +186,7 @@ export function normalizeStoreDraftPayload(raw = {}, sourceUrl = "", options = {
   for (const line of rawLines) {
     const cleaned = String(line || "").replace(/\s+/g, " ").replace(/^[•\-\*▸✓✔]\s*/, "").trim();
     if (cleaned.length < 4 || cleaned.length > 260) continue;
+    if (SPEC_BOILERPLATE_RE.test(cleaned)) continue;
     const key = cleaned.toLowerCase();
     if (seenSpecs.has(key)) continue;
     seenSpecs.add(key);
@@ -332,7 +334,10 @@ export function extractStoreProductFromPage() {
       .slice(0, 200);
   };
 
-  const genericSellerRe = /^(?:temu|aliexpress|amazon|ebay|shein|wish|tienda\s+web|web\s+store|official\s+store|tienda\s+oficial|shop\d+|store\d+|seller\d*|vendido\s+por.*|sold\s+by.*)$/i;
+  const genericSellerRe = /^(?:temu|aliexpress|amazon|ebay|shein|wish|tienda\s+web|web\s+store|official\s+store|tienda\s+oficial|tienda\s+estrella|star\s+shop|star\s+store|velsa|shop\d+|store\d+|seller\d*|vendido\s+por.*|sold\s+by.*)$/i;
+  const specBoilerplateRe = /(?:at the lowest price at temu|check reviews and see what|explore the latest arrivals|high-quality\s*&(?:amp;)?\s*affordable|ready to shop online today|part of our latest|find .* at temu)/i;
+  const carouselLabelRe = /(?:imagen\s+del\s+producto|product\s+image|foto\s+\d+|slide\s+\d+|\b\d+\s+(?:de|of)\s+\d+\b)/i;
+  const videoUrlRe = /\.(?:mp4|m3u8|webm|mov)(?:$|\?)/i;
   const officialHintRe = /(?:tienda\s+oficial\s+de|official\s+store\s+(?:of|by)|visita\s+la\s+tienda\s+de|visit\s+the\s+store\s+of|marca\s*:|brand\s*:|\bmall\b)/i;
   const uiBrandSuffixRe = /(?:\s+(?:seguir|follow|ver\s+tienda|visit\s+store|official\s+store|tienda\s+oficial|store|shop|mall))+$/i;
   const extractBrandLocal = (candidates, fallbackTitle) => {
@@ -400,9 +405,154 @@ export function extractStoreProductFromPage() {
     } catch (_) {}
   }
 
+  // 1b. Lectura pasiva de estado hidratado (window.rawData en Temu / window.runParams en AliExpress)
+  let hydratedTitle = "";
+  let hydratedBrand = "";
+  const hydratedImages = [];
+  const hydratedSpecs = [];
+  let hydratedPrice = 0;
+  let hydratedCurrency = "";
+  let hydratedIsNio = false;
+
+  const parseTemuPriceValue = (val, assumeCents = false) => {
+    if (val == null || val === "") return 0;
+    if (typeof val === "number" && Number.isFinite(val) && val > 0) {
+      if (assumeCents && Number.isInteger(val) && val >= 100) return Number((val / 100).toFixed(2));
+      if (Number.isInteger(val) && val > 10000) return Number((val / 100).toFixed(2));
+      return Number(val.toFixed(2));
+    }
+    const str = cleanText(val);
+    const m = str.match(/(\d{1,3}(?:[.,]\d{3})+(?:[.,]\d{1,2})?(?!\d)|\d+(?:[.,]\d{1,2})?(?!\d))/);
+    if (!m) return 0;
+    let numStr = m[1];
+    if (numStr.includes(",") && numStr.includes(".")) {
+      numStr = numStr.lastIndexOf(",") > numStr.lastIndexOf(".")
+        ? numStr.replace(/\./g, "").replace(",", ".")
+        : numStr.replace(/,/g, "");
+    } else if (numStr.includes(",")) {
+      const parts = numStr.split(",");
+      numStr = parts[parts.length - 1].length === 2 ? numStr.replace(",", ".") : numStr.replace(/,/g, "");
+    } else if (/^\d{1,3}(?:\.\d{3})+$/.test(numStr)) {
+      numStr = numStr.replace(/\./g, "");
+    }
+    const parsed = parseFloat(numStr);
+    if (!Number.isFinite(parsed) || parsed <= 0) return 0;
+    if (assumeCents && !/[.,]/.test(str) && parsed >= 100) return Number((parsed / 100).toFixed(2));
+    return parsed;
+  };
+
+  try {
+    const win = typeof window !== "undefined" ? window : globalThis;
+    const initData = win?.rawData?.store?.initDataObj;
+    if (initData && typeof initData === "object") {
+      const goods = initData.goods || initData.goodsInfo || initData.goodsDetail || null;
+      if (goods && typeof goods === "object") {
+        if (goods.goodsName || goods.title) hydratedTitle = cleanText(goods.goodsName || goods.title);
+        if (goods.brandName) hydratedBrand = cleanText(goods.brandName);
+        if (!hydratedBrand && initData.mall?.mallName && !genericSellerRe.test(cleanText(initData.mall.mallName))) {
+          hydratedBrand = cleanText(initData.mall.mallName);
+        }
+        const pushHydratedImg = (u) => {
+          if (!u || typeof u !== "string" || videoUrlRe.test(u)) return;
+          hydratedImages.push(u);
+        };
+        if (Array.isArray(goods.gallery)) {
+          for (const item of goods.gallery) {
+            if (!item || typeof item !== "object") continue;
+            if (item.type === 2 || item.videoUrl || item.isVideo) continue;
+            pushHydratedImg(item.url || item.imageUrl || item.hdUrl || item.src);
+          }
+        }
+        if (Array.isArray(goods.viewImageData)) {
+          goods.viewImageData.forEach(item => pushHydratedImg(typeof item === "string" ? item : item?.url));
+        }
+        if (goods.hdThumbUrl) pushHydratedImg(goods.hdThumbUrl);
+        if (goods.thumbUrl) pushHydratedImg(goods.thumbUrl);
+        const skuList = Array.isArray(initData.sku) ? initData.sku : (Array.isArray(goods.sku) ? goods.sku : []);
+        for (const sku of skuList) {
+          if (sku?.thumbUrl) pushHydratedImg(sku.thumbUrl);
+        }
+        if (Array.isArray(goods.goodsProperty)) {
+          for (const prop of goods.goodsProperty) {
+            const k = cleanText(prop?.key || prop?.name || "");
+            const rawVals = Array.isArray(prop?.values)
+              ? prop.values.map(v => typeof v === "string" ? v : (v?.value || v?.name || "")).filter(Boolean).join(", ")
+              : cleanText(prop?.value || "");
+            if (!k || !rawVals) continue;
+            if (!hydratedBrand && /^(?:marca|brand)$/i.test(k)) {
+              hydratedBrand = cleanText(rawVals);
+            }
+            hydratedSpecs.push(`${k}: ${cleanText(rawVals)}`);
+          }
+        }
+        const rawCur = cleanText(goods.currency || initData.currency || initData.currencyCode || "");
+        const priceCandidates = [
+          [goods.minOnSalePriceStr || goods.displayPrice || goods.priceStr, false],
+          [goods.minOnSalePrice, true],
+          [goods.min_on_sale_price, true],
+          [goods.price, false],
+          [skuList[0]?.normalPriceStr || skuList[0]?.salePriceStr, false],
+          [skuList[0]?.normalPrice, true],
+          [skuList[0]?.groupPrice, true]
+        ];
+        for (const [val, assumeCents] of priceCandidates) {
+          const p = parseTemuPriceValue(val, assumeCents);
+          if (p > 0) {
+            hydratedPrice = p;
+            const valStr = String(val || "");
+            if (/C\$|NIO/i.test(valStr) || /^NIO$/i.test(rawCur)) {
+              hydratedCurrency = "NIO";
+              hydratedIsNio = true;
+            } else {
+              hydratedCurrency = "USD";
+            }
+            break;
+          }
+        }
+      }
+    }
+
+    const aliData = win?.runParams?.data;
+    if (aliData && typeof aliData === "object") {
+      if (!hydratedTitle && aliData.titleModule?.subject) {
+        hydratedTitle = cleanText(aliData.titleModule.subject);
+      }
+      if (Array.isArray(aliData.imageModule?.imagePathList)) {
+        aliData.imageModule.imagePathList.forEach(u => {
+          if (typeof u === "string" && !videoUrlRe.test(u)) hydratedImages.push(u);
+        });
+      }
+      if (Array.isArray(aliData.specsModule?.props)) {
+        for (const prop of aliData.specsModule.props) {
+          const k = cleanText(prop?.attrName || "");
+          const v = cleanText(prop?.attrValue || "");
+          if (!k || !v) continue;
+          if (!hydratedBrand && /^(?:marca|brand(?:\s+name)?)$/i.test(k)) {
+            hydratedBrand = v;
+          }
+          hydratedSpecs.push(`${k}: ${v}`);
+        }
+      }
+      if (hydratedPrice <= 0) {
+        const aliPriceStr = aliData.priceModule?.formatedActivityPrice || aliData.priceModule?.formatedPrice || "";
+        const p = parseTemuPriceValue(aliPriceStr, false);
+        if (p > 0) {
+          hydratedPrice = p;
+          if (/C\$|NIO/i.test(aliPriceStr)) {
+            hydratedCurrency = "NIO";
+            hydratedIsNio = true;
+          } else {
+            hydratedCurrency = "USD";
+          }
+        }
+      }
+    }
+  } catch (_) {}
+
   // 2. Título limpio
   const titleNode = document.querySelector('h1[data-pl="product-title"], h1[class*="title"], h1');
   const titleCandidates = [
+    hydratedTitle,
     document.querySelector('h1[data-pl="product-title"]')?.textContent,
     document.querySelector('h1[class*="title"]')?.textContent,
     document.querySelector("h1")?.textContent,
@@ -413,8 +563,11 @@ export function extractStoreProductFromPage() {
   const rawTitleFound = titleCandidates.map(cleanText).find(t => t.length >= 3) || "";
   const title = cleanTitleLocal(rawTitleFound) || rawTitleFound;
 
-  // 2b. Marca oficial real (sin confundir con vendedor genérico)
+  // 2b. Marca oficial real (sin confundir con vendedor genérico ni recomendados debajo)
   const brandCandidates = [];
+  if (hydratedBrand) {
+    brandCandidates.push(`Marca: ${hydratedBrand}`);
+  }
   if (ldProduct?.brand) {
     brandCandidates.push(typeof ldProduct.brand === "string" ? ldProduct.brand : ldProduct.brand?.name);
   }
@@ -423,6 +576,14 @@ export function extractStoreProductFromPage() {
     getMeta('meta[name="brand"]'),
     getMeta('meta[property="og:brand"]')
   );
+  const nonProductZoneSelector = 'footer, nav, header, aside, [class*="recommend"], [class*="interest"], [class*="explore"], [class*="cart"], [class*="drawer"], [class*="sidebar"], [class*="related"], [class*="similar"]';
+  const isOutsideHeroZone = (el) => {
+    if (!el) return true;
+    if (el.closest && el.closest(nonProductZoneSelector)) return true;
+    const rect = el.getBoundingClientRect ? el.getBoundingClientRect() : null;
+    if (rect && rect.top > 1050) return true;
+    return false;
+  };
   const brandSelectors = [
     '[data-testid*="brand"]',
     '[data-testid*="mall"]',
@@ -437,17 +598,16 @@ export function extractStoreProductFromPage() {
   for (const sel of brandSelectors) {
     const nodes = document.querySelectorAll(sel);
     for (const el of nodes) {
-      if (el.closest && el.closest("footer, nav")) continue;
+      if (isOutsideHeroZone(el)) continue;
       const txt = cleanText(el.textContent);
       if (txt && txt.length <= 80) brandCandidates.push(txt);
     }
   }
-  // Buscar texto tipo "Tienda oficial de LEFINEE" en nodos de tienda o en el cuerpo sin corte prematuro a 250 nodos
   const bodyWalk = document.querySelectorAll('[class*="mall"], [class*="official"], a, span, div, p');
   let checkedWalk = 0;
   for (const el of bodyWalk) {
     if (checkedWalk >= 4000) break;
-    if (el.closest && el.closest("footer, nav")) continue;
+    if (isOutsideHeroZone(el)) continue;
     if (el.children && el.children.length > 3) continue;
     const txt = cleanText(el.textContent);
     if (!txt || txt.length > 90) continue;
@@ -476,6 +636,7 @@ export function extractStoreProductFromPage() {
       );
       if (!txt || txt.length < 1 || txt.length > 50) continue;
       if (/^(?:seleccionar|choose|select|\+|-)$/i.test(txt)) continue;
+      if (carouselLabelRe.test(txt)) continue;
       const key = txt.toLowerCase();
       if (seenVariants.has(key)) continue;
       seenVariants.add(key);
@@ -536,7 +697,13 @@ export function extractStoreProductFromPage() {
     return false;
   };
 
-  if (ldProduct?.offers) {
+  if (hydratedPrice > 0) {
+    priceAmount = hydratedPrice;
+    priceCurrency = hydratedCurrency || "USD";
+    isNio = hydratedIsNio;
+  }
+
+  if (priceAmount <= 0 && ldProduct?.offers) {
     const offer = Array.isArray(ldProduct.offers) ? ldProduct.offers[0] : ldProduct.offers;
     const p = parsePriceNumber(offer?.price ?? offer?.lowPrice ?? "");
     if (p > 0) {
@@ -646,16 +813,54 @@ export function extractStoreProductFromPage() {
     '[data-testid*="cart"]'
   ].join(", ");
 
+  const isProductCarouselHint = (node) => {
+    let cur = node;
+    for (let d = 0; d < 3 && cur && cur !== document.body; d++, cur = cur.parentElement) {
+      const label = `${cur.getAttribute?.("aria-label") || ""} ${cur.getAttribute?.("alt") || ""}`;
+      if (/(?:imagen\s+del\s+producto|product\s+image|miniatura|gallery)/i.test(label)) return true;
+    }
+    return false;
+  };
+
+  const STRICT_EXCLUDED_ANCESTOR_SELECTOR = [
+    "footer",
+    "aside",
+    '[role="complementary"]',
+    '[class*="review"]',
+    '[class*="comment"]',
+    '[class*="rating"]',
+    '[class*="cart"]',
+    '[id*="cart"]',
+    '[class*="drawer"]',
+    '[class*="sidebar"]',
+    '[class*="mini-cart"]',
+    '[class*="recommend"]',
+    '[class*="related"]',
+    '[class*="similar"]',
+    '[class*="interest"]',
+    '[class*="explore"]',
+    '[class*="cross-sell"]',
+    '[class*="upsell"]',
+    '[data-testid*="recommend"]',
+    '[data-testid*="related"]',
+    '[data-testid*="interest"]',
+    '[data-testid*="review"]',
+    '[data-testid*="cart"]'
+  ].join(", ");
+
   const isExcludedImageNode = (img) => {
     if (!img) return true;
-    if (img.closest && img.closest(EXCLUDED_ANCESTOR_SELECTOR)) return true;
+    const protectCarousel = isProductCarouselHint(img);
+    if (img.closest && img.closest(protectCarousel ? STRICT_EXCLUDED_ANCESTOR_SELECTOR : EXCLUDED_ANCESTOR_SELECTOR)) return true;
 
     let cur = img.parentElement;
     let depth = 0;
     while (cur && cur !== document.body && depth < 8) {
       const attrs = `${cur.className || ""} ${cur.id || ""} ${cur.getAttribute?.("data-testid") || ""} ${cur.getAttribute?.("aria-label") || ""}`;
-      if (/(recommend|related|similar|interest|explore|more-to-love|review|comment|cart|drawer|sidebar|footer|header|nav)/i.test(attrs)) {
-        return true;
+      if (/(recommend|related|similar|interest|explore|more-to-love|review|comment|cart|drawer|sidebar|footer|header|\b(?:navbar|site-nav|top-nav|header-nav|footer-nav)\b)/i.test(attrs)) {
+        if (!(protectCarousel && /\b(?:navbar|site-nav|top-nav|header-nav|footer-nav)\b/i.test(attrs) && !/(recommend|related|similar|interest|explore|more-to-love|review|comment|cart|drawer|sidebar|footer)/i.test(attrs))) {
+          return true;
+        }
       }
       // Verificar encabezado de la sección contenedora (evitando el H1 propio del producto)
       const headings = cur.querySelectorAll ? cur.querySelectorAll(":scope > h2, :scope > h3, :scope > h4, :scope > [role='heading'], :scope > div > h2, :scope > div > h3") : [];
@@ -679,15 +884,36 @@ export function extractStoreProductFromPage() {
   const images = [];
   const pushImg = (rawUrl) => {
     const u = normalizeUrl(rawUrl);
-    if (!u || junkRe.test(u)) return;
+    if (!u || junkRe.test(u) || videoUrlRe.test(u)) return;
     if (seen.has(u)) return;
     seen.add(u);
     images.push(u);
   };
 
+  const extractImgUrl = (img) => {
+    const srcsetLast = (img.getAttribute("srcset") || "")
+      .split(",")
+      .map(s => s.trim().split(/\s+/)[0])
+      .filter(Boolean)
+      .pop();
+    return img.getAttribute("data-src") || img.getAttribute("data-original") || srcsetLast || img.currentSrc || img.src;
+  };
+
+  hydratedImages.forEach(pushImg);
+
   if (ldProduct?.image) {
     const ldImgs = Array.isArray(ldProduct.image) ? ldProduct.image : [ldProduct.image];
     ldImgs.forEach(item => pushImg(typeof item === "string" ? item : item?.url));
+  }
+
+  // Miniaturas explícitas por accesibilidad (sobreviven a clases CSS ofuscadas de Temu)
+  const explicitCarouselImgs = document.querySelectorAll(
+    '[aria-label*="Imagen del producto"] img, img[aria-label*="Imagen del producto"], img[alt*="Imagen del producto"], [aria-label*="Product image"] img, img[alt*="Product image"]'
+  );
+  for (const img of explicitCarouselImgs) {
+    if (isExcludedImageNode(img)) continue;
+    pushImg(extractImgUrl(img));
+    if (images.length >= 25) break;
   }
 
   const ogImg = getMeta('meta[property="og:image"]');
@@ -760,14 +986,23 @@ export function extractStoreProductFromPage() {
       return w >= 220 && h >= 220 && (!rect.top || rect.top < 1200) && (isTemu ? /kwcdn\.com/i.test(src) : (isAli ? /alicdn\.com/i.test(src) : true));
     });
 
-    const extractImgUrl = (img) => {
-      const srcsetLast = (img.getAttribute("srcset") || "")
-        .split(",")
-        .map(s => s.trim().split(/\s+/)[0])
-        .filter(Boolean)
-        .pop();
-      return img.getAttribute("data-src") || img.getAttribute("data-original") || srcsetLast || img.currentSrc || img.src;
-    };
+    const vw = (typeof window !== "undefined" && window.innerWidth) ? window.innerWidth : 1400;
+
+    // Fallback superior izquierdo (funciona incluso sin titleNode/h1 en páginas ofuscadas)
+    for (const img of allImgs) {
+      if (images.length >= 20) break;
+      if (isExcludedImageNode(img)) continue;
+      const rect = img.getBoundingClientRect ? img.getBoundingClientRect() : { width: 0, height: 0, top: 0, left: 0 };
+      const hasLayout = rect.width > 0 || rect.height > 0 || rect.top > 0 || rect.left > 0;
+      if (hasLayout && (rect.top < 50 || rect.top > 1050 || rect.left >= vw * 0.75 || rect.left > vw * 0.78)) continue;
+      const w = Math.max(img.naturalWidth || 0, rect.width || 0);
+      if (hasLayout && w < 36) continue;
+      const candidate = normalizeUrl(extractImgUrl(img));
+      if (!candidate || junkRe.test(candidate)) continue;
+      if (isTemu && !/kwcdn\.com/i.test(candidate)) continue;
+      if (isAli && !/alicdn\.com/i.test(candidate)) continue;
+      pushImg(candidate);
+    }
 
     if (mainHeroImg && titleNode) {
       let commonHero = mainHeroImg.parentElement;
@@ -823,11 +1058,14 @@ export function extractStoreProductFromPage() {
   const pushSpec = (line) => {
     const txt = cleanText(line).replace(/^[•\-\*▸✓✔]\s*/, "");
     if (txt.length < 4 || txt.length > 260) return;
+    if (specBoilerplateRe.test(txt)) return;
     const key = txt.toLowerCase();
     if (seenSpecs.has(key)) return;
     seenSpecs.add(key);
     specs.push(txt);
   };
+
+  hydratedSpecs.forEach(pushSpec);
 
   if (ldProduct?.description) {
     String(ldProduct.description).split(/[\r\n]+|\.\s+/).forEach(pushSpec);

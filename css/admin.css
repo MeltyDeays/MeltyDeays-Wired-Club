@@ -3236,4 +3236,11 @@
   background-color: #eff6ff;
 }
 
+#prod-desc,
+#approval-product-desc-input {
+  overflow-y: auto !important;
+  overscroll-behavior: contain;
+  max-height: 220px !important;
+}
+
 

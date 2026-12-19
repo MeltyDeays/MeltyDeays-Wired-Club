@@ -25,7 +25,7 @@ function test(name, fn) {
 }
 
 // 1. Vercel Caching Headers
-test('1.1: vercel.json configures immutable cache for /css/, /js/, /img/', () => {
+test('1.1: vercel.json configures must-revalidate for /css/, /js/ and immutable for /img/', () => {
   const vercel = JSON.parse(fs.readFileSync(path.join(ROOT_DIR, 'vercel.json'), 'utf8'));
   const cssHeader = vercel.headers.find(h => h.source === '/css/(.*)');
   const jsHeader = vercel.headers.find(h => h.source === '/js/(.*)');
@@ -33,7 +33,9 @@ test('1.1: vercel.json configures immutable cache for /css/, /js/, /img/', () =>
   assert(cssHeader, 'Missing /css/ header');
   assert(jsHeader, 'Missing /js/ header');
   assert(imgHeader, 'Missing /img/ header');
-  assert(cssHeader.headers.some(h => h.key === 'Cache-Control' && h.value.includes('immutable')));
+  assert(cssHeader.headers.some(h => h.key === 'Cache-Control' && h.value.includes('must-revalidate')));
+  assert(jsHeader.headers.some(h => h.key === 'Cache-Control' && h.value.includes('must-revalidate')));
+  assert(imgHeader.headers.some(h => h.key === 'Cache-Control' && h.value.includes('immutable')));
 });
 
 test('1.2: vercel.json configures must-revalidate for /, /index.html, /admin, /admin.html', () => {

@@ -2052,11 +2052,13 @@ document.getElementById("btn-scan-store-product")?.addEventListener("click", asy
 
     const results = await chrome.scripting.executeScript({
       target: { tabId: tab.id },
+      world: "MAIN",
       func: extractStoreProductFromPage
     });
     const rawProduct = results?.[0]?.result;
     if (!rawProduct || (!rawProduct.title && (!rawProduct.images || rawProduct.images.length === 0))) {
       setStoreScanProgress(null);
+      if (btn) btn.disabled = false;
       log("⚠️ No se detectó información de producto. Espera a que termine de cargar la página y reintenta.");
       return;
     }
@@ -2106,6 +2108,7 @@ document.getElementById("btn-add-to-combo-queue")?.addEventListener("click", asy
 
     const results = await chrome.scripting.executeScript({
       target: { tabId: tab.id },
+      world: "MAIN",
       func: extractStoreProductFromPage
     });
     const rawProduct = results?.[0]?.result;
