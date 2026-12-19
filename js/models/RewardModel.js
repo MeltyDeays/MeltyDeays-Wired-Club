@@ -235,7 +235,8 @@ export class RewardModel {
     const calcPresalePrice = Math.max(0, Number((this.priceUsd - this.presaleDiscountUsd).toFixed(2)));
     this.presalePriceUsd = Number(data.presalePriceUsd ?? data.presale_price_usd ?? calcPresalePrice);
 
-    if (isIncomingData && data.status !== "SOLD_OUT") {
+    const isDraftInput = Boolean(data.isDraft || data.is_draft || data.status === "PENDING_APPROVAL" || data.status === "PENDING_IMAGE");
+    if (isIncomingData && data.status !== "SOLD_OUT" && !isDraftInput) {
       this.status = "INCOMING";
     } else {
       this.status = data.status || (this.stock > 0 ? "ACTIVE" : "SOLD_OUT");
@@ -273,6 +274,10 @@ export class RewardModel {
     this.description = data.description || "";
     this.rawDescription = data.rawDescription || data.raw_description || data.description || "";
     this.category = data.category || "Gaming Hardware";
+    this.isDraft = Boolean(data.isDraft || data.is_draft || false);
+    this.draftSource = data.draftSource || data.draft_source || "";
+    this.sourceUrl = data.sourceUrl || data.source_url || "";
+    this.syncSource = data.syncSource || data.sync_source || "";
     this.updatedAt = data.updatedAt || data.updated_at || new Date().toISOString();
   }
 
@@ -354,6 +359,7 @@ export class RewardModel {
   }
 
   isAvailable() {
+    if (this.isDraft || this.status === "PENDING_APPROVAL" || this.status === "PENDING_IMAGE") return false;
     if (this.status === "INCOMING" || this.isIncoming()) return false;
     return this.stock > 0 && this.status !== "SOLD_OUT";
   }
@@ -367,7 +373,7 @@ export class RewardModel {
   // Si es preventa en camino, siempre es visible.
   // Si está en espera de aprobación o imagen real, no se muestra a clientes
   isVisibleToCustomer() {
-    if (this.status === "PENDING_APPROVAL" || this.status === "PENDING_IMAGE") {
+    if (this.isDraft || this.status === "PENDING_APPROVAL" || this.status === "PENDING_IMAGE") {
       return false;
     }
     if (this.isIncoming()) {
@@ -477,6 +483,11 @@ export class RewardModel {
       category: this.category,
       facebookListingId: this.facebookListingId,
       facebook_listing_id: this.facebookListingId,
+      isDraft: this.isDraft,
+      is_draft: this.isDraft,
+      draftSource: this.draftSource,
+      sourceUrl: this.sourceUrl,
+      syncSource: this.syncSource,
       updated_at: this.updatedAt,
       updatedAt: this.updatedAt
     };

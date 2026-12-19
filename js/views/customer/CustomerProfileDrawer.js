@@ -743,16 +743,18 @@ async function persistReadNotificationIds(user, newIds) {
 }
 
 function getCatalogProductsList() {
+  let rawList = [];
   if (vm && Array.isArray(vm.catalog) && vm.catalog.length > 0) {
-    return vm.catalog;
+    rawList = vm.catalog;
+  } else {
+    try {
+      const snap = FirestoreService.getSnapshot();
+      if (snap && snap.rewards) {
+        rawList = Object.values(snap.rewards);
+      }
+    } catch (e) {}
   }
-  try {
-    const snap = FirestoreService.getSnapshot();
-    if (snap && snap.rewards) {
-      return Object.values(snap.rewards);
-    }
-  } catch (e) {}
-  return [];
+  return rawList.filter(p => p && !p.isDraft && p.status !== "PENDING_APPROVAL" && p.status !== "PENDING_IMAGE");
 }
 
 function getComputedUserNotifications(user) {

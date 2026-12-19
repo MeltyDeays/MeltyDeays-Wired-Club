@@ -13,7 +13,24 @@ export default async function handler(req, res) {
     return res.status(405).json({ error: "Method not allowed" });
   }
 
-  const { action = "marketplace-listing", title = "", description = "", category = "", brand = "", priceUsd = 0, priceNio = 0, isCombo = false, comboItems = [] } = req.body || {};
+  let parsedBody = req.body;
+  if (typeof parsedBody === "string") {
+    try {
+      parsedBody = parsedBody.trim() ? JSON.parse(parsedBody) : {};
+    } catch {
+      return res.status(400).json({ error: "Invalid JSON request body" });
+    }
+  }
+  const safeBody = (parsedBody && typeof parsedBody === "object") ? parsedBody : {};
+  const action = String(safeBody.action || "marketplace-listing");
+  const title = String(safeBody.title || "");
+  const description = String(safeBody.description || "");
+  const category = String(safeBody.category || "");
+  const brand = String(safeBody.brand || "");
+  const priceUsd = Number(safeBody.priceUsd || 0) || 0;
+  const priceNio = Number(safeBody.priceNio || 0) || 0;
+  const isCombo = Boolean(safeBody.isCombo);
+  const comboItems = Array.isArray(safeBody.comboItems) ? safeBody.comboItems : [];
   const GROQ_KEYS = (process.env.GROQ_API_KEYS || process.env.GROQ_API_KEY || "")
     .split(",")
     .map(k => k.trim())
@@ -134,14 +151,14 @@ export default async function handler(req, res) {
     }
 
     const cleanSystemPrompt = `Eres el catalogador técnico oficial de "MeltyDeays · The Wired Club" (tienda especializada en periféricos, mandos y hardware gaming).
-Tu tarea es convertir títulos y publicaciones informales de Facebook Marketplace en descripciones técnicas formales, limpias y atractivas para el catálogo de la tienda web.
+Tu tarea es convertir títulos, borradores de tiendas online (Temu, AliExpress, Amazon) y publicaciones informales de Facebook Marketplace en descripciones técnicas formales, limpias y en español para el catálogo de la tienda web.
 
 ESTRUCTURA EXACTA OBLIGATORIA:
-1. Primera línea: Un resumen breve, profesional y atractivo del producto (ej: "Controlador bluetooth multiplataforma de grado competitivo con joysticks electromagnéticos anti-drift.").
+1. Primera línea: Un resumen breve, profesional y atractivo del producto en español (ej: "Controlador bluetooth multiplataforma de grado competitivo con joysticks electromagnéticos anti-drift.").
 2. Siguientes líneas: Viñetas técnicas con especificaciones deducidas y limpias, con el formato exacto "• Categoría: Detalle técnico".
 
 REGLAS ESTRICTAS DE LIMPIEZA:
-- ELIMINAR completamente: números de teléfono, enlaces de WhatsApp, lugares de entrega ("metrocentro", "galerías", etc.), "inbox", "precio negociable", frases de chat informal o emojis.
+- ELIMINAR completamente: números de teléfono, enlaces/URLs, WhatsApp, lugares de entrega ("metrocentro", "galerías", etc.), "inbox", "precio negociable", precios o monedas ($/C$/USD/NIO), texto promocional de tiendas ("Temu", "AliExpress", "envío gratis", "cupón", "oferta relámpago", "vendido por", reseñas), frases de chat informal o emojis.
 - Responde ÚNICAMENTE el texto formateado final, sin saludos ni introducciones.`;
 
     const aiRes = await callAiCascade({
@@ -149,7 +166,7 @@ REGLAS ESTRICTAS DE LIMPIEZA:
       maxTokens: 700,
       messages: [
         { role: "system", content: cleanSystemPrompt },
-        { role: "user", content: `Título: ${title}\nTexto o detalles de Facebook: ${description || title}` }
+        { role: "user", content: `Título: ${title}\nTexto o detalles de origen: ${description || title}` }
       ]
     });
     if (aiRes?.content && aiRes.content.length > 20) {

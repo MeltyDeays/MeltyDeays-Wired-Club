@@ -1,6 +1,38 @@
 /* Vercel Serverless Function: Búsqueda de Fotos de Estudio en la Web y Proxy Seguro */
 
 const PLACEHOLDER_IMG_REGEX = /(brak[-_]?zdj|no[-_]?image|placeholder|sin[-_]?foto|image[-_]?not[-_]?found|default[-_]?image|not[-_]?available|sin[-_]?imagen|missing[-_]?image|preview[-_]?unavailable|no[-_]?photo|brakfoto)/i;
+const MAX_PROXY_IMAGE_BYTES = 8 * 1024 * 1024;
+
+function isSafePublicHttpUrl(rawUrl) {
+  if (!rawUrl || typeof rawUrl !== "string") return false;
+  try {
+    const u = new URL(rawUrl.trim());
+    if (u.protocol !== "http:" && u.protocol !== "https:") return false;
+    const host = (u.hostname || "").toLowerCase().replace(/^\[|\]$/g, "");
+    if (!host) return false;
+    if (
+      host === "localhost" ||
+      host === "0.0.0.0" ||
+      host === "::1" ||
+      host.endsWith(".local") ||
+      host.endsWith(".internal")
+    ) {
+      return false;
+    }
+    const ipv4 = host.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
+    if (ipv4) {
+      const [a, b] = [Number(ipv4[1]), Number(ipv4[2])];
+      if (a === 10 || a === 127 || a === 0) return false;
+      if (a === 169 && b === 254) return false;
+      if (a === 172 && b >= 16 && b <= 31) return false;
+      if (a === 192 && b === 168) return false;
+    }
+    if (/^(fc|fd|fe80):/i.test(host)) return false;
+    return true;
+  } catch {
+    return false;
+  }
+}
 
 export default async function handler(req, res) {
   res.setHeader("Access-Control-Allow-Origin", "*");
@@ -11,9 +43,24 @@ export default async function handler(req, res) {
     return res.status(200).end();
   }
 
+  if (req.method !== "GET" && req.method !== "POST") {
+    return res.status(405).json({ error: "Method not allowed" });
+  }
+
   try {
     const isPost = req.method === "POST";
-    const body = isPost ? (req.body || {}) : {};
+    let body = {};
+    if (isPost) {
+      if (typeof req.body === "string") {
+        try {
+          body = req.body.trim() ? JSON.parse(req.body) : {};
+        } catch {
+          return res.status(400).json({ error: "JSON inválido en el cuerpo de la petición" });
+        }
+      } else if (req.body && typeof req.body === "object") {
+        body = req.body;
+      }
+    }
     const queryParams = req.query || {};
 
     const action = body.action || queryParams.action || "search";
@@ -21,34 +68,35 @@ export default async function handler(req, res) {
 
     // MODO 1: Proxy de Imagen a DataURL (Evita bloqueo CORS, Tainted Canvas y rescata placeholders muertos)
     if (action === "proxy-base64" || proxyUrl) {
-      const targetUrl = proxyUrl || body.url;
+      const targetUrl = String(proxyUrl || body.url || "").trim();
       const fallbackUrl = body.fallbackUrl || queryParams.fallbackUrl;
 
-      if (!targetUrl || !targetUrl.startsWith("http")) {
-        return res.status(400).json({ error: "URL inválida para proxy" });
+      if (!isSafePublicHttpUrl(targetUrl)) {
+        return res.status(400).json({ error: "URL inválida o no permitida para proxy" });
       }
 
       async function fetchBufferWithValidation(url) {
-        if (!url || typeof url !== "string" || !url.startsWith("http")) return null;
+        if (!isSafePublicHttpUrl(url)) return null;
+        const controller = typeof AbortController === "function" ? new AbortController() : null;
+        const timeout = controller ? setTimeout(() => controller.abort(), 7000) : null;
         try {
-          const controller = new AbortController();
-          const timeout = setTimeout(() => controller.abort(), 7000);
-          const res = await fetch(url, {
-            signal: controller.signal,
+          const imgRes = await fetch(url, {
+            ...(controller ? { signal: controller.signal } : {}),
             headers: {
               "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
               "Referer": "https://www.google.com/",
               "Accept": "image/avif,image/webp,image/apng,image/svg+xml,image/*,*/*;q=0.8"
             }
           });
-          clearTimeout(timeout);
-          if (!res.ok) return null;
+          if (!imgRes.ok) return null;
+          if (imgRes.url && !isSafePublicHttpUrl(imgRes.url)) return null;
 
-          const cType = res.headers.get("content-type") || "image/jpeg";
+          const cType = (imgRes.headers.get("content-type") || "image/jpeg").toLowerCase();
           if (cType.includes("text/html") || cType.includes("application/json")) return null;
+          if (!cType.startsWith("image/") && !cType.includes("application/octet-stream")) return null;
 
-          const buf = Buffer.from(await res.arrayBuffer());
-          if (buf.length < 200) return null;
+          const buf = Buffer.from(await imgRes.arrayBuffer());
+          if (buf.length < 200 || buf.length > MAX_PROXY_IMAGE_BYTES) return null;
 
           // Detectar placeholder de ecsmedia.pl (7273 bytes GIF 'brak zdjęcia') y similares
           if (buf.length === 7273 && cType.includes("gif")) return null;
@@ -57,6 +105,8 @@ export default async function handler(req, res) {
           return { buffer: buf, contentType: cType };
         } catch {
           return null;
+        } finally {
+          if (timeout) clearTimeout(timeout);
         }
       }
 
@@ -93,7 +143,7 @@ export default async function handler(req, res) {
     }
 
     // MODO 2: Búsqueda de Fotos de Estudio en la Web (Bing + DuckDuckGo)
-    const rawQuery = body.query || queryParams.q || "";
+    const rawQuery = String(body.query || queryParams.q || "");
     if (!rawQuery.trim()) {
       return res.status(400).json({ error: "Parámetro 'query' o 'q' requerido" });
     }
@@ -108,7 +158,8 @@ export default async function handler(req, res) {
       .replace(/\s+/g, " ")
       .trim();
 
-    const limit = Math.min(24, Math.max(6, parseInt(body.limit || queryParams.limit || 12, 10)));
+    const parsedLimit = parseInt(body.limit ?? queryParams.limit ?? 12, 10);
+    const limit = Math.min(24, Math.max(6, Number.isFinite(parsedLimit) ? parsedLimit : 12));
     const description = (body.description || queryParams.description || "").trim();
 
     // 1. Identificación de categoría y construcción de facetas visuales especializadas
@@ -142,9 +193,12 @@ export default async function handler(req, res) {
 
     // 2. Extractor Primario DuckDuckGo (Alta precisión e-commerce, evita contaminación de autos Mini Cooper)
     async function fetchDuckDuckGoFacet(queryStr, facetKey, facetLabel) {
+      const controller = typeof AbortController === "function" ? new AbortController() : null;
+      const timer = controller ? setTimeout(() => controller.abort(), 6500) : null;
       try {
         const ddgSearchUrl = `https://duckduckgo.com/?q=${encodeURIComponent(queryStr)}&t=h_&iar=images&iax=images&ia=images`;
         const tokenRes = await fetch(ddgSearchUrl, {
+          ...(controller ? { signal: controller.signal } : {}),
           headers: {
             "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
           }
@@ -156,6 +210,7 @@ export default async function handler(req, res) {
 
         const imagesUrl = `https://duckduckgo.com/i.js?l=us-en&o=json&q=${encodeURIComponent(queryStr)}&vqd=${vqd}&f=,,,type:photo,&p=1`;
         const imgRes = await fetch(imagesUrl, {
+          ...(controller ? { signal: controller.signal } : {}),
           headers: {
             "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
             "Referer": "https://duckduckgo.com/"
@@ -182,14 +237,19 @@ export default async function handler(req, res) {
           });
       } catch (err) {
         return [];
+      } finally {
+        if (timer) clearTimeout(timer);
       }
     }
 
     // 3. Extractor Secundario Bing con filtros de exclusión (descarta autos, wallpapers y turismo)
     async function fetchBingFacet(facetObj) {
+      const controller = typeof AbortController === "function" ? new AbortController() : null;
+      const timer = controller ? setTimeout(() => controller.abort(), 6500) : null;
       try {
         const bingUrl = `https://www.bing.com/images/search?q=${encodeURIComponent(facetObj.q)}&form=HDRSC2&first=1`;
         const bRes = await fetch(bingUrl, {
+          ...(controller ? { signal: controller.signal } : {}),
           headers: {
             "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
             "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
@@ -229,6 +289,8 @@ export default async function handler(req, res) {
         return items;
       } catch (err) {
         return [];
+      } finally {
+        if (timer) clearTimeout(timer);
       }
     }
 

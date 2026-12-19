@@ -187,3 +187,128 @@ export function roundToCleanNio(num) {
   return Math.round(n);
 }
 
+function upgradePastedImageUrl(url) {
+  let clean = String(url || "").trim().replace(/[),.;]+$/, "");
+  if (!/^https?:\/\//i.test(clean)) return "";
+  if (clean.includes("aliexpress") || clean.includes("alicdn.com")) {
+    clean = clean.replace(/_\d+x\d+[^?#]*(\.avif|\.webp|\.jpg|\.png)?/gi, "");
+    clean = clean.replace(/\.jpg_\.(avif|webp)$/i, ".jpg").replace(/\.png_\.(avif|webp)$/i, ".png");
+  }
+  if (clean.includes("kwcdn.com")) {
+    clean = clean.replace(/\?imageView2.*$/i, "");
+  }
+  if (clean.includes("media-amazon.com") || clean.includes("images-amazon.com")) {
+    clean = clean.replace(/\._[A-Z0-9_,]+_\./i, "._AC_SL1500_.");
+  }
+  return clean;
+}
+
+/**
+ * Parsea texto/enlace/precios/viñetas/URLs pegados manualmente en móvil o tablet (sin extensión)
+ * para prellenar un borrador en el panel Admin.
+ */
+export function parseQuickDraftPaste(rawText = "") {
+  const text = String(rawText || "").trim();
+  if (!text) {
+    return {
+      title: "",
+      priceUsd: 0,
+      priceNio: 0,
+      sourceUrl: "",
+      draftSource: "manual_admin",
+      images: [],
+      description: "",
+      maxDiscountPct: 0,
+      pointsCost: 0,
+      isDraft: true,
+      status: "PENDING_APPROVAL"
+    };
+  }
+
+  const urlRegex = /https?:\/\/[^\s<>"']+/gi;
+  const allUrls = (text.match(urlRegex) || []).map(u => u.replace(/[),.;]+$/, ""));
+  const imgHintRe = /\.(?:jpe?g|png|webp|avif)(?:$|\?)|alicdn\.com\/kf\/|kwcdn\.com\/product|media-amazon\.com\/images|images-amazon\.com\/images|fbcdn\.net|scontent\.|cdn\.shopify\.com|imageView2/i;
+  const junkRe = /(avatar|favicon|logo|badge|flag|sprite|1x1|spacer|pixel|\.svg(?:$|\?)|\.gif(?:$|\?))/i;
+
+  const images = [];
+  const seenImgs = new Set();
+  let sourceUrl = "";
+
+  for (const rawUrl of allUrls) {
+    if (imgHintRe.test(rawUrl) && !junkRe.test(rawUrl)) {
+      const upgraded = upgradePastedImageUrl(rawUrl);
+      if (upgraded && !seenImgs.has(upgraded)) {
+        seenImgs.add(upgraded);
+        images.push(upgraded);
+      }
+    } else if (!sourceUrl) {
+      sourceUrl = rawUrl.slice(0, 1000);
+    }
+  }
+
+  let draftSource = "manual_admin";
+  if (sourceUrl) {
+    const low = sourceUrl.toLowerCase();
+    if (low.includes("aliexpress.")) draftSource = "aliexpress";
+    else if (low.includes("temu.")) draftSource = "temu";
+    else draftSource = "web_store";
+  }
+
+  const textNoUrls = text.replace(urlRegex, " ");
+  const priceMatch = textNoUrls.match(/(?:C\$\s*\d+(?:[.,]\d+)*|(?:US\$|\$)\s*\d+(?:[.,]\d+)*|\d+(?:[.,]\d+)?\s*(?:USD|NIO)\b)/i);
+
+  const lines = textNoUrls
+    .split(/\r?\n/)
+    .map(l => l.replace(/\s+/g, " ").trim())
+    .filter(l => l.length >= 2);
+
+  const isPriceOnlyLine = (l) => /^(?:precio\s*:?\s*)?(?:C\$|US\$|\$)?\s*\d+(?:[.,]\d+)*\s*(?:USD|NIO)?$/i.test(l);
+  const nonPriceLines = lines.filter(l => !isPriceOnlyLine(l));
+
+  const rawTitle = (nonPriceLines[0] || "")
+    .replace(/^[•\-\*▸✓✔]\s*/, "")
+    .replace(/\s*[-|–—]\s*(AliExpress|Temu|Amazon(\.[a-z.]+)?|eBay).*$/i, "")
+    .trim()
+    .slice(0, 200);
+
+  let priceUsd = 0;
+  let priceNio = 0;
+  if (priceMatch) {
+    const token = priceMatch[0];
+    const explicitCurr = /C\$|NIO/i.test(token) ? "NIO" : (/\$|USD/i.test(token) ? "USD" : "");
+    const norm = normalizePriceByThreshold(token, explicitCurr, rawTitle);
+    priceUsd = norm.priceUsd || 0;
+    priceNio = norm.priceNio || 0;
+  }
+
+  const specs = [];
+  const seenSpecs = new Set();
+  for (const line of nonPriceLines.slice(1)) {
+    const cleaned = line.replace(/^[•\-\*▸✓✔]\s*/, "").trim();
+    if (cleaned.length < 4 || cleaned.length > 260) continue;
+    const key = cleaned.toLowerCase();
+    if (seenSpecs.has(key)) continue;
+    seenSpecs.add(key);
+    specs.push(cleaned);
+    if (specs.length >= 25) break;
+  }
+
+  const description = specs.length > 0
+    ? [rawTitle, ...specs.map(s => `• ${s}`)].filter(Boolean).join("\n").slice(0, 3500)
+    : rawTitle;
+
+  return {
+    title: rawTitle,
+    priceUsd,
+    priceNio,
+    sourceUrl,
+    draftSource,
+    images: images.slice(0, 20),
+    description,
+    maxDiscountPct: 0,
+    pointsCost: 0,
+    isDraft: true,
+    status: "PENDING_APPROVAL"
+  };
+}
+

@@ -2379,11 +2379,14 @@ vercel-live-feedback,
 
   /* MODAL AGREGAR PRODUCTO (CALCULADORA DE FLETE, MODALIDAD Y CATÁLOGO) */
   #modal-new-product .modal-content {
-    padding: 1rem 0.75rem !important;
-    max-width: 96vw !important;
-    width: calc(100vw - 20px) !important;
+    padding: 1rem 0.75rem calc(1.25rem + env(safe-area-inset-bottom, 0px)) !important;
+    max-width: 100% !important;
+    width: calc(100% - 16px) !important;
     box-sizing: border-box !important;
     overflow-x: hidden !important;
+    overflow-y: auto !important;
+    -webkit-overflow-scrolling: touch !important;
+    overscroll-behavior-y: contain !important;
   }
   #modal-new-product h3#modal-product-title {
     font-size: 1.05rem !important;
@@ -2636,17 +2639,20 @@ vercel-live-feedback,
     overflow-y: auto !important;
   }
   #modal-new-product .modal-actions-responsive {
-    display: grid !important;
-    grid-template-columns: 1fr 1.6fr !important;
+    display: flex !important;
+    flex-wrap: wrap !important;
     gap: 0.55rem !important;
     width: 100% !important;
     margin-top: 1rem !important;
   }
   #modal-new-product .modal-actions-responsive button {
     min-height: 40px !important;
-    height: 40px !important;
+    height: auto !important;
     font-size: 0.78rem !important;
-    width: 100% !important;
+    flex: 1 1 125px !important;
+  }
+  #modal-new-product .modal-actions-responsive .btn-primary {
+    flex: 1.5 1 190px !important;
   }
 
   .form-grid > *,
@@ -3743,6 +3749,71 @@ vercel-live-feedback,
 
   .profile-summary-stats-grid {
     grid-template-columns: 1fr !important;
+  }
+}
+
+/* ========================================================= */
+/* SAFARI iOS / iPadOS + MULTI-DISPOSITIVO (375px - 1024px)  */
+/* ========================================================= */
+@media (max-width: 1024px) {
+  html,
+  body,
+  #admin-main-panel,
+  .main-container,
+  .admin-section {
+    max-width: 100% !important;
+    overflow-x: hidden !important;
+    overflow-x: clip !important;
+  }
+
+  button,
+  a,
+  select,
+  input,
+  textarea,
+  summary,
+  [role="button"] {
+    touch-action: manipulation;
+  }
+
+  /* Evitar auto-zoom forzado de Safari iOS al enfocar campos (< 16px) */
+  #admin-main-panel input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="file"]):not([type="hidden"]),
+  #admin-main-panel select,
+  #admin-main-panel textarea,
+  .modal-overlay input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="file"]):not([type="hidden"]),
+  .modal-overlay select,
+  .modal-overlay textarea,
+  .catalog-filters-bar input:not([type="checkbox"]):not([type="radio"]):not([type="hidden"]),
+  .catalog-filters-bar select {
+    font-size: 16px !important;
+  }
+
+  .modal-overlay {
+    min-height: 100vh !important;
+    min-height: 100dvh !important;
+    padding: max(0.6rem, env(safe-area-inset-top, 0px)) max(0.5rem, env(safe-area-inset-right, 0px)) max(0.85rem, env(safe-area-inset-bottom, 0px)) max(0.5rem, env(safe-area-inset-left, 0px)) !important;
+    -webkit-overflow-scrolling: touch !important;
+    overscroll-behavior: contain !important;
+  }
+
+  .modal-content {
+    max-height: calc(100dvh - 1.5rem - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px)) !important;
+    overflow-y: auto !important;
+    -webkit-overflow-scrolling: touch !important;
+    overscroll-behavior-y: contain !important;
+  }
+
+  #modal-new-product .modal-content {
+    max-width: min(640px, calc(100% - 16px)) !important;
+  }
+
+  #sec-catalog .admin-section-header button,
+  .admin-filter-group .btn-secondary,
+  .catalog-mobile-options-btn,
+  .btn-modal-action,
+  #btn-apply-quick-paste,
+  #modal-new-product .modal-actions-responsive button {
+    min-height: 44px !important;
   }
 }
 

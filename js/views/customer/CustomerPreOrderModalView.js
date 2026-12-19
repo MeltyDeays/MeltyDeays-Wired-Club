@@ -293,7 +293,7 @@ export function openPreOrderModal(rewardId) {
     item = window._lastRenderedCatalog.find(r => r.id === rewardId);
   }
 
-  if (!item) {
+  if (!item || item.isDraft || item.status === "PENDING_APPROVAL" || item.status === "PENDING_IMAGE") {
     if (typeof deps.showToast === "function") {
       deps.showToast("⚠️ No se encontró la información del producto solicitado.", "warning");
     }

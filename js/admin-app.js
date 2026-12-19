@@ -165,11 +165,15 @@ import {
   triggerFacebookCloudSync,
   addProductImageUrl,
   removeProductImageAt,
+  toggleProductImageKeep,
+  removeExcludedProductImages,
+  moveProductImage,
   setProductMainImage,
   clearProductImageUpload,
   previewProductImageFromUrl,
   openNewProductModal,
   openEditProductModal,
+  applyQuickPasteDraft,
   saveProductAdmin,
   addComboItemTab,
   removeComboItemTab,
@@ -514,6 +518,32 @@ function renderAdmin(model) {
   renderUsersTable(model.users);
   renderVouchersTable(model.vouchers);
   renderSandboxDbView();
+  maybeOpenDraftFromUrl(model.catalog);
+}
+
+let draftUrlHandled = false;
+function maybeOpenDraftFromUrl(catalog) {
+  if (draftUrlHandled || typeof window === "undefined") return;
+  const params = new URLSearchParams(window.location.search || "");
+  const draftId = (params.get("draft") || "").trim();
+  const filterParam = (params.get("filter") || "").trim().toUpperCase();
+  if (!draftId && filterParam !== "PENDING") return;
+
+  if (!draftId) {
+    draftUrlHandled = true;
+    if (typeof switchAdminTab === "function") switchAdminTab("catalog");
+    filterCatalogByType("PENDING");
+    return;
+  }
+
+  const found = (catalog || []).find(p => p && (p.id === draftId || p.reward_id === draftId));
+  if (!found) return;
+  draftUrlHandled = true;
+  if (typeof switchAdminTab === "function") switchAdminTab("catalog");
+  filterCatalogByType("PENDING");
+  if (typeof openEditProductModal === "function") {
+    openEditProductModal(found.id);
+  }
 }
 
 let catalogFilterQuery = "";
@@ -590,7 +620,7 @@ function renderCatalogTable(catalog) {
   if (!tbody) return;
 
   const allItems = catalog || [];
-  const pendingCount = allItems.filter(p => p.status === "PENDING_APPROVAL" || p.status === "PENDING_IMAGE").length;
+  const pendingCount = allItems.filter(p => p.isDraft || p.status === "PENDING_APPROVAL" || p.status === "PENDING_IMAGE").length;
   const pendingBadge = document.getElementById("catalog-pending-badge");
   if (pendingBadge) {
     if (pendingCount > 0) {
@@ -604,7 +634,7 @@ function renderCatalogTable(catalog) {
   let filtered = [...allItems];
 
   const isIncomingItem = p => !isPendingItem(p) && (typeof p.isIncoming === "function" ? p.isIncoming() : (p.status === "INCOMING" && !(typeof p.isIncomingExpired === "function" && p.isIncomingExpired())));
-  const isPendingItem = p => p.status === "PENDING_APPROVAL" || p.status === "PENDING_IMAGE";
+  const isPendingItem = p => Boolean(p.isDraft || p.status === "PENDING_APPROVAL" || p.status === "PENDING_IMAGE");
 
   if (catalogTypeFilter === "PENDING") {
     filtered = filtered.filter(p => isPendingItem(p));
@@ -668,21 +698,26 @@ function renderCatalogTable(catalog) {
         FirestoreService.saveReward(p.toJSON ? p.toJSON() : p).catch(console.warn);
       }
     }
-    const isPending = p.status === "PENDING_APPROVAL" || p.status === "PENDING_IMAGE";
+    const isPendingStatus = p.status === "PENDING_APPROVAL" || p.status === "PENDING_IMAGE";
+    const isDraftItem = Boolean(p.isDraft || (isPendingStatus && (p.draftSource || p.syncSource === "extension_store_draft" || p.syncSource === "admin_quick_paste")));
+    const isPending = isDraftItem || isPendingStatus;
+    const draftSourceLabel = p.draftSource === "aliexpress" ? "ALIEXPRESS" : (p.draftSource === "temu" ? "TEMU" : "TIENDA");
     const isIncoming = !isPending && (typeof p.isIncoming === "function" ? p.isIncoming() : (p.status === "INCOMING" && !(typeof p.isIncomingExpired === "function" && p.isIncomingExpired())));
     const isCombo = !isPending && !isIncoming && (p.rewardType === "COMBO" || (typeof p.isCombo === "function" && p.isCombo()));
     const isPartial = !isPending && !isIncoming && !isCombo && (p.rewardType === "PARTIAL_DISCOUNT" || (typeof p.isPartialDiscount === "function" && p.isPartialDiscount()) || Number(p.priceUsd) > 0);
     const hasRealImage = Boolean((p.imageUrl && !p.imageUrl.includes("unsplash.com")) || (Array.isArray(p.images) && p.images.some(img => img && !img.includes("unsplash.com"))));
     const isBrand = Boolean(typeof window.isBrandVerifiable === "function" ? window.isBrandVerifiable(p.title, p.description) : p.brandVerified);
     const isBrandWithImage = isBrand && hasRealImage;
-    const needsMold = isPending && (!isBrandWithImage || !hasRealImage) && !p.hasSelectedMold;
+    const needsMold = isPending && !isDraftItem && (!isBrandWithImage || !hasRealImage) && !p.hasSelectedMold;
 
     const typeBadge = isPending
-      ? (needsMold
-          ? `<span class="badge-navi" style="background:#fffbeb; color:#b45309; border:1px solid #f59e0b; font-size:0.68rem; font-weight:800;">⚠️ REQUIERE MOLDE WEB (LENS)</span>`
-          : (isBrandWithImage
-              ? `<span class="badge-navi" style="background:#ecfdf5; color:#047857; border:1px solid #10b981; font-size:0.68rem; font-weight:800;">🛡️ MARCA VERIFICADA</span>`
-              : `<span class="badge-navi" style="background:#fffbeb; color:#b45309; border:1px solid #fcd34d; font-size:0.68rem;">⏳ ESPERANDO APROBACIÓN</span>`))
+      ? (isDraftItem
+          ? `<span class="badge-navi" style="background:#fffbeb; color:#92400e; border:1.5px solid #f59e0b; font-size:0.68rem; font-weight:800;">📝 BORRADOR (${draftSourceLabel})</span>`
+          : (needsMold
+              ? `<span class="badge-navi" style="background:#fffbeb; color:#b45309; border:1px solid #f59e0b; font-size:0.68rem; font-weight:800;">⚠️ REQUIERE MOLDE WEB (LENS)</span>`
+              : (isBrandWithImage
+                  ? `<span class="badge-navi" style="background:#ecfdf5; color:#047857; border:1px solid #10b981; font-size:0.68rem; font-weight:800;">🛡️ MARCA VERIFICADA</span>`
+                  : `<span class="badge-navi" style="background:#fffbeb; color:#b45309; border:1px solid #fcd34d; font-size:0.68rem;">⏳ ESPERANDO APROBACIÓN</span>`)))
       : (isIncoming
         ? `<span class="badge-navi" style="background:#faf5ff; color:#7e22ce; border:1px solid #c084fc; font-size:0.68rem;">灰羽 EN CAMINO</span>`
         : (isCombo
@@ -732,7 +767,7 @@ function renderCatalogTable(catalog) {
     const escapedTitle = (p.title || "").replace(/'/g, "\\'");
     const pThumbHtml = pCover
       ? `
-        <div style="position: relative; width: 44px; height: 44px; flex-shrink: 0; cursor: pointer; border-radius: 4px; overflow: hidden; border: 1px solid var(--gray-300); background: #0f172a;" onclick="openImageLightbox('${p.id}', ${bestCoverIndex}, '${escapedTitle}')" title="Clic para ver foto completa">
+        <div style="position: relative; width: 44px; height: 44px; flex-shrink: 0; cursor: pointer; border-radius: 4px; overflow: hidden; border: 1px solid var(--gray-300); background: #0f172a;" onclick="openAdminProductLightbox('${p.id}', ${bestCoverIndex})" title="Clic para ver foto completa">
           <img src="${pCover}" alt="${p.title}" style="width: 100%; height: 100%; object-fit: cover;" onerror="window.handleAdminCatalogImgError && window.handleAdminCatalogImgError(this, '${p.id}')">
           ${pImages.length > 1 ? `<span style="position: absolute; bottom: 0; right: 0; background: rgba(15,23,42,0.92); color: #38bdf8; font-family: var(--font-mono); font-size: 0.55rem; font-weight: 800; padding: 1px 3px; border-radius: 2px 0 0 0; border-top: 1px solid #0284c7; border-left: 1px solid #0284c7;">[0${pImages.length}]</span>` : ''}
         </div>
@@ -765,11 +800,12 @@ function renderCatalogTable(catalog) {
             <div style="flex: 1; min-width: 0;">
               <div style="display:flex; align-items:center; gap:6px; margin-bottom:2px; flex-wrap:wrap;">
                 ${typeBadge}
-                <strong style="color:var(--dark); cursor:${isPending ? 'pointer' : 'default'}; word-break: break-word;" ${isPending ? `onclick="openApprovalModal('${p.id}')" title="Clic para agregar imágenes reales y gestionar"` : ''}>${p.title}</strong>
+                <strong style="color:var(--dark); cursor:${isPending ? 'pointer' : 'default'}; word-break: break-word;" ${isPending ? `onclick="${isDraftItem ? `openEditProductModal('${p.id}')` : `openApprovalModal('${p.id}')`}" title="${isDraftItem ? 'Clic para revisar borrador, elegir fotos y publicar' : 'Clic para agregar imágenes reales y gestionar'}"` : ''}>${p.title}</strong>
               </div>
               <div style="display:flex; align-items:center; gap:6px; flex-wrap:wrap; margin-bottom:2px;">
                 <span style="font-size:0.72rem; color:var(--gray-500); font-family:var(--font-mono);">${p.id}</span>
                 ${fbTwinBadge}
+                ${p.sourceUrl ? `<a href="${String(p.sourceUrl).replace(/"/g, '&quot;')}" target="_blank" rel="noopener noreferrer" style="font-size:0.65rem; font-family:var(--font-mono); color:#0369a1; font-weight:700; text-decoration:none;">↗ Tienda</a>` : ''}
               </div>
               ${priceInfo}
             </div>
@@ -780,16 +816,27 @@ function renderCatalogTable(catalog) {
               <span class="catalog-mobile-points">${costDisplay}</span>
               <span class="catalog-mobile-stock">${stockDisplay}</span>
             </div>
-            <button type="button" class="catalog-mobile-options-btn" onclick="openProductActionsModal('${p.id}')" title="Abrir menú de acciones para ${escapedTitle}">
-              <span>⚡</span> <span>Opciones</span>
-            </button>
+            <div style="display:flex; align-items:center; gap:6px; flex-shrink:0;">
+              ${isDraftItem ? `
+                <button type="button" class="catalog-mobile-options-btn" style="background:#fffbeb !important; color:#92400e !important; border-color:#f59e0b !important;" onclick="openEditProductModal('${p.id}')" title="Revisar borrador ${escapedTitle}">
+                  <span>📝</span> <span>Revisar</span>
+                </button>
+              ` : ''}
+              <button type="button" class="catalog-mobile-options-btn" onclick="openProductActionsModal('${p.id}')" title="Abrir menú de acciones para ${escapedTitle}">
+                <span>⚡</span> <span>Opciones</span>
+              </button>
+            </div>
           </div>
         </td>
         <td>${costDisplay}</td>
         <td>${stockDisplay}</td>
         <td style="max-width: 380px;">${descDisplay}</td>
         <td style="text-align: right; white-space: nowrap;">
-            ${isPending ? (needsMold ? `
+            ${isPending ? (isDraftItem ? `
+              <button type="button" class="catalog-action-btn" style="background:#fffbeb; color:#92400e; border-color:#f59e0b; font-weight:800;" onclick="openEditProductModal('${p.id}')" title="Revisar título, fotos, stock y modalidad antes de publicar">
+                <span class="btn-icon">📝</span> <span>Revisar Borrador</span>
+              </button>
+            ` : (needsMold ? `
               <button type="button" class="catalog-action-btn" style="background:#fffbeb; color:#b45309; border-color:#f59e0b; font-weight:800;" onclick="openApprovalModal('${p.id}')" title="Elegir cuál de las 6 opciones coincide con el diseño físico (Google Lens)">
                 <span class="btn-icon">🔍</span> <span>Elegir Molde Web</span>
               </button>
@@ -797,7 +844,7 @@ function renderCatalogTable(catalog) {
               <button type="button" class="catalog-action-btn" style="background:#ecfdf5; color:#047857; border-color:#10b981; font-weight:800;" onclick="openApprovalModal('${p.id}')" title="Revisar producto y otorgar Luz Verde">
                 <span class="btn-icon">🟢</span> <span>Dar Luz Verde</span>
               </button>
-            `) : (isIncoming ? `
+            `)) : (isIncoming ? `
               <button type="button" class="catalog-action-btn" style="background:#faf5ff; color:#7e22ce; border-color:#c084fc; font-weight:800;" onclick="handleAdminReleaseIncoming('${p.id}')" title="Desembarcar producto y pasarlo a disponible de inmediato">
                 <span class="btn-icon">⚡</span> <span>Desembarcar</span>
               </button>
@@ -845,7 +892,9 @@ export function openProductActionsModal(productId) {
   const actionsListEl = document.getElementById("catalog-modal-actions-list");
   if (!modal || !summaryEl || !actionsListEl) return;
 
-  const isPending = p.status === "PENDING_APPROVAL" || p.status === "PENDING_IMAGE";
+  const isPendingStatus = p.status === "PENDING_APPROVAL" || p.status === "PENDING_IMAGE";
+  const isDraftItem = Boolean(p.isDraft || (isPendingStatus && (p.draftSource || p.syncSource === "extension_store_draft" || p.syncSource === "admin_quick_paste")));
+  const isPending = isDraftItem || isPendingStatus;
   const isIncoming = !isPending && (typeof p.isIncoming === "function" ? p.isIncoming() : (p.status === "INCOMING" && !(typeof p.isIncomingExpired === "function" && p.isIncomingExpired())));
   const isPartial = !isPending && !isIncoming && (p.rewardType === "PARTIAL_DISCOUNT" || (typeof p.isPartialDiscount === "function" && p.isPartialDiscount()) || Number(p.priceUsd) > 0);
   const isSoldOut = !isIncoming && ((p.stock || 0) <= 0 || (typeof p.isSoldOut === "function" && p.isSoldOut()) || p.status === "SOLD_OUT");
@@ -893,13 +942,23 @@ export function openProductActionsModal(productId) {
   `;
 
   // 2. Gestión de estado (Luz Verde, Desembarcar, Vendido, Reponer, -1)
-  if (isPending) {
+  if (isPending && !isDraftItem) {
     actionsHtml += `
       <button type="button" class="btn-modal-action" onclick="closeProductActionsModal(); openApprovalModal('${p.id}');" style="background:#ecfdf5; color:#047857; border:1px solid #a7f3d0;">
         <span style="font-size:1.1rem;">🟢</span>
         <div style="text-align:left;">
           <div style="font-weight:800; font-size:0.85rem;">Revisión / Luz Verde</div>
           <div style="font-size:0.7rem; color:#059669;">Elegir molde web y aprobar publicación</div>
+        </div>
+      </button>
+    `;
+  } else if (isDraftItem) {
+    actionsHtml += `
+      <button type="button" class="btn-modal-action" onclick="closeProductActionsModal(); openEditProductModal('${p.id}');" style="background:#fffbeb; color:#92400e; border:1px solid #f59e0b;">
+        <span style="font-size:1.1rem;">📝</span>
+        <div style="text-align:left;">
+          <div style="font-weight:800; font-size:0.85rem;">Revisar Borrador</div>
+          <div style="font-size:0.7rem; color:#b45309;">Elegir fotos, orden, modalidad y publicar</div>
         </div>
       </button>
     `;
@@ -999,7 +1058,7 @@ export function openProductActionsModal(productId) {
   syncModalScrollLock();
 }
 
-export function openAdminProductLightbox(productId) {
+export function openAdminProductLightbox(productId, startIndex = 0) {
   closeProductActionsModal();
   const catalogList = (typeof vm !== "undefined" && vm?.catalog) || window.adminViewModel?.catalog || window.adminViewModel?.products || [];
   const p = catalogList.find(item => item && (item.id === productId || item.reward_id === productId));
@@ -1007,7 +1066,8 @@ export function openAdminProductLightbox(productId) {
     const rawImages = typeof p.getImages === "function" ? p.getImages() : (Array.isArray(p.images) && p.images.length ? p.images : (p.imageUrl ? [p.imageUrl] : []));
     const validImages = rawImages.filter(img => img && (img.startsWith("data:image") || img.startsWith("blob:") || !isExpiredFbUrl(img)));
     if (validImages.length > 0 && typeof openImageLightbox === "function") {
-      openImageLightbox(validImages, 0, p.title || "Artículo The Wired Club");
+      const safeIdx = Math.min(Math.max(0, Number(startIndex) || 0), validImages.length - 1);
+      openImageLightbox(validImages, safeIdx, p.title || "Artículo The Wired Club");
       return;
     }
     if (typeof showToast === "function") {
@@ -1602,6 +1662,7 @@ document.addEventListener("DOMContentLoaded", () => {
   // Catálogo de Premios y Productos
   window.openNewProductModal = openNewProductModal;
   window.openEditProductModal = openEditProductModal;
+  window.applyQuickPasteDraft = applyQuickPasteDraft;
   window.saveProductAdmin = saveProductAdmin;
   window.removeProductAdmin = removeProductAdmin;
   window.handleAdminMarkSold = handleAdminMarkSold;
@@ -1614,6 +1675,9 @@ document.addEventListener("DOMContentLoaded", () => {
   window.triggerFacebookCloudSync = triggerFacebookCloudSync;
   window.addProductImageUrl = addProductImageUrl;
   window.removeProductImageAt = removeProductImageAt;
+  window.toggleProductImageKeep = toggleProductImageKeep;
+  window.removeExcludedProductImages = removeExcludedProductImages;
+  window.moveProductImage = moveProductImage;
   window.setProductMainImage = setProductMainImage;
   window.clearProductImageUpload = clearProductImageUpload;
   window.previewProductImageFromUrl = previewProductImageFromUrl;

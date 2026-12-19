@@ -18,9 +18,9 @@ const __dirname = path.dirname(__filename);
 const PROJECT_ROOT = path.resolve(__dirname, '..');
 
 export async function runDesktopAndScannerTestSuite(ctx) {
-  const responsiveCss = fs.readFileSync(path.join(PROJECT_ROOT, 'css/responsive.css'), 'utf8');
-  const claimViewJs = fs.readFileSync(path.join(PROJECT_ROOT, 'js/views/customer/CustomerClaimView.js'), 'utf8');
-  const posViewJs = fs.readFileSync(path.join(PROJECT_ROOT, 'js/views/AdminPosView.js'), 'utf8');
+  const responsiveCss = fs.readFileSync(path.join(PROJECT_ROOT, 'css/responsive.css'), 'utf8').replace(/\r\n/g, '\n');
+  const claimViewJs = fs.readFileSync(path.join(PROJECT_ROOT, 'js/views/customer/CustomerClaimView.js'), 'utf8').replace(/\r\n/g, '\n');
+  const posViewJs = fs.readFileSync(path.join(PROJECT_ROOT, 'js/views/AdminPosView.js'), 'utf8').replace(/\r\n/g, '\n');
 
   await ctx.test('1. css/responsive.css tiene balance de llaves perfecto (sin fuga a desktop)', () => {
     let depth = 0;

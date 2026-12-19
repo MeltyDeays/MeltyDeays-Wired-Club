@@ -164,6 +164,7 @@ export function findProductInCatalog(targetId, customCatalog = null) {
   for (const pool of searchPools) {
     const found = pool.find(r => {
       if (!r) return false;
+      if (r.isDraft || r.status === "PENDING_APPROVAL" || r.status === "PENDING_IMAGE") return false;
       const rId = String(r.id || r.reward_id || "").trim();
       const rFb = String(r.facebookListingId || r.facebook_listing_id || r.listingId || "").trim();
       const rawDocId = String(r.raw?.id || "").trim();
@@ -1749,7 +1750,7 @@ export function renderCatalog(catalog, user) {
   const sanitizedList = Array.from(dedupMap.values());
 
   const baseCatalog = sanitizedList.filter(item => {
-    if (item.status === "PENDING_APPROVAL" || item.status === "PENDING_IMAGE") {
+    if (item.isDraft || item.status === "PENDING_APPROVAL" || item.status === "PENDING_IMAGE") {
       return false;
     }
     if (typeof item.isVisibleToCustomer === "function") {
@@ -2531,7 +2532,7 @@ export function confirmRedeem(rewardId) {
   }
 
   const reward = vm.catalog.find(r => r.id === rewardId);
-  if (!reward) return;
+  if (!reward || reward.isDraft || reward.status === "PENDING_APPROVAL" || reward.status === "PENDING_IMAGE") return;
 
   const isCombo = (typeof reward.isCombo === "function" ? reward.isCombo() : (reward.rewardType === "COMBO"));
   const isIncoming = (typeof reward.isIncoming === "function" ? reward.isIncoming() : (reward.status === "INCOMING" || Boolean(reward.isIncoming || reward.is_incoming))) && !(typeof reward.isIncomingExpired === "function" && reward.isIncomingExpired());

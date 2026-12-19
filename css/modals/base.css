@@ -5,13 +5,15 @@
   left: 0;
   right: 0;
   bottom: 0;
+  min-height: 100vh;
+  min-height: 100dvh;
   background: rgba(15, 23, 42, 0.8);
   backdrop-filter: blur(4px);
   display: flex;
   align-items: flex-start;
   justify-content: center;
   z-index: 10000 !important;
-  padding: 1rem 0.5rem;
+  padding: max(1rem, env(safe-area-inset-top, 0px)) max(0.5rem, env(safe-area-inset-right, 0px)) max(1rem, env(safe-area-inset-bottom, 0px)) max(0.5rem, env(safe-area-inset-left, 0px));
   overflow-y: auto;
   -webkit-overflow-scrolling: touch;
   overscroll-behavior: contain !important;
@@ -32,6 +34,7 @@
   background-image: radial-gradient(var(--dot-color) 0.85px, transparent 0.85px);
   background-size: 8px 8px;
   margin: 1rem auto;
+  -webkit-overflow-scrolling: touch;
   overscroll-behavior: contain !important;
   overscroll-behavior-y: contain !important;
 }

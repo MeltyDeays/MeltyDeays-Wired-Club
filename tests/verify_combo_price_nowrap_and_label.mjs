@@ -17,9 +17,9 @@ const __dirname = path.dirname(__filename);
 const PROJECT_ROOT = path.resolve(__dirname, '..');
 
 export async function runComboPriceTestSuite(ctx) {
-  const catalogViewJs = fs.readFileSync(path.join(PROJECT_ROOT, 'js/views/customer/CustomerCatalogView.js'), 'utf8');
-  const responsiveCss = fs.readFileSync(path.join(PROJECT_ROOT, 'css/responsive.css'), 'utf8');
-  const clientCss = fs.readFileSync(path.join(PROJECT_ROOT, 'css/client.css'), 'utf8');
+  const catalogViewJs = fs.readFileSync(path.join(PROJECT_ROOT, 'js/views/customer/CustomerCatalogView.js'), 'utf8').replace(/\r\n/g, '\n');
+  const responsiveCss = fs.readFileSync(path.join(PROJECT_ROOT, 'css/responsive.css'), 'utf8').replace(/\r\n/g, '\n');
+  const clientCss = fs.readFileSync(path.join(PROJECT_ROOT, 'css/client.css'), 'utf8').replace(/\r\n/g, '\n');
 
   await ctx.test('1. CustomerCatalogView.js no contiene "Antes por separado"', () => {
     assert.strictEqual(

@@ -103,7 +103,7 @@ export async function runSeoAuditTestSuite(ctx) {
   });
 
   await ctx.test('10. Ratios de contraste WCAG AA y CLS preservados', () => {
-    const clientCss = fs.readFileSync(path.join(PROJECT_ROOT, 'css', 'client.css'), 'utf8');
+    const clientCss = fs.readFileSync(path.join(PROJECT_ROOT, 'css', 'client.css'), 'utf8').replace(/\r\n/g, '\n');
     assert.strictEqual(clientCss.includes('#tab-content-catalog {\n  min-height: 80vh;\n}'), true, 'Debe reservar min-height en catalog para prevenir CLS');
     assert.strictEqual(clientCss.includes('.portal-breadcrumb a {\n  color: #0369a1;'), true, 'Breadcrumb link debe tener contraste WCAG AA (#0369a1)');
     assert.strictEqual(clientCss.includes('.pricing-row.discount-row .green {\n  color: #047857;'), true, 'Descuento verde debe tener ratio WCAG AA (#047857)');

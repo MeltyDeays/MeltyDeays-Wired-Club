@@ -68,7 +68,9 @@ ${featureBullets}
  * @param {string} rawDescription Descripción original de Facebook
  * @returns {Promise<string>}
  */
-export async function cleanCatalogDescription(title, rawDescription = "") {
+export async function cleanCatalogDescriptionWithMeta(title, rawDescription = "") {
+  const controller = typeof AbortController === "function" ? new AbortController() : null;
+  const timer = controller ? setTimeout(() => controller.abort(), 12000) : null;
   try {
     const response = await fetch("/api/groq-copy", {
       method: "POST",
@@ -77,23 +79,39 @@ export async function cleanCatalogDescription(title, rawDescription = "") {
         action: "clean-catalog-description",
         title,
         description: rawDescription
-      })
+      }),
+      ...(controller ? { signal: controller.signal } : {})
     });
 
     if (response.ok) {
       const data = await response.json();
       if (data && data.catalogDescription) {
-        return data.catalogDescription;
+        return {
+          catalogDescription: data.catalogDescription,
+          aiProvider: data.aiProvider || null,
+          aiModel: data.aiModel || null
+        };
       }
     }
   } catch (err) {
     console.warn("Llamada a /api/groq-copy (clean) no disponible:", err.message);
+  } finally {
+    if (timer) clearTimeout(timer);
   }
 
-  return `${title} verificado para miembros The Wired Club.
+  return {
+    catalogDescription: `${title} verificado para miembros The Wired Club.
 • Estado: Artículo original verificado físicamente en tienda
 • Garantía: Cobertura oficial MeltyDeays por 30 días
-• Entrega: Entrega física y prueba técnica en mostrador`;
+• Entrega: Entrega física y prueba técnica en mostrador`,
+    aiProvider: null,
+    aiModel: null
+  };
+}
+
+export async function cleanCatalogDescription(title, rawDescription = "") {
+  const res = await cleanCatalogDescriptionWithMeta(title, rawDescription);
+  return res.catalogDescription;
 }
 
 /**

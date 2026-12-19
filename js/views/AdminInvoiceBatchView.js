@@ -3,7 +3,8 @@
  */
 import { InvoiceTemplateService } from "../services/InvoiceTemplateService.js";
 import { FirestoreService } from "../services/FirestoreService.js";
-import { setProductPublicationMode, recalculateProductDiscount } from "./AdminCatalogCalculatorView.js";
+import { setProductPublicationMode, recalculateProductDiscount, setProductDiscountPreset } from "./AdminCatalogCalculatorView.js";
+import { parseQuickDraftPaste, roundToCleanNio } from "../utils/PriceNormalizer.js";
 import {
   setIncomingDiscountType,
   recalculateIncomingPresale,
@@ -12,7 +13,7 @@ import {
 import { RewardModel } from "../models/RewardModel.js";
 import { isProduction, getEnvironmentInfo, getCollectionName } from "../config/env.js";
 import { processImageWithAiWhiteBg, composeSquareWhiteFromSource, preloadBgWorker } from "../utils/ImageProcessor.js";
-import { cleanCatalogDescription, generateComboCombinedDescription } from "../services/GroqAiService.js";
+import { cleanCatalogDescription, cleanCatalogDescriptionWithMeta, generateComboCombinedDescription } from "../services/GroqAiService.js";
 import {
   FB_IMG_JET_FAN,
   FB_IMG_JET_FAN_BODY,
@@ -671,7 +672,97 @@ export function updateComboLiveSummary() {
   if (cashEl) cashEl.textContent = `$${cashToPayUsd.toFixed(2)} USD`;
 }
 
-export function openNewProductModal() {
+export async function applyQuickPasteDraft() {
+  const inputEl = document.getElementById("prod-quick-paste-input");
+  const rawText = (inputEl?.value || "").trim();
+  if (!rawText) {
+    showToast("⚠️ Pega primero el enlace, texto, precio o URLs del producto.", "error");
+    if (inputEl && typeof inputEl.focus === "function") inputEl.focus({ preventScroll: true });
+    return null;
+  }
+
+  const parsed = parseQuickDraftPaste(rawText);
+  if (parsed.title) {
+    const titleInput = document.getElementById("prod-title");
+    if (titleInput) titleInput.value = parsed.title;
+  }
+
+  setProductPublicationMode("PARTIAL_DISCOUNT");
+  const priceUsdInput = document.getElementById("calc-sale-prod-price-usd");
+  const priceNioInput = document.getElementById("calc-sale-prod-price-nio");
+  if (priceUsdInput) priceUsdInput.value = (parsed.priceUsd || 0).toFixed(2);
+  if (priceNioInput) priceNioInput.value = parsed.priceNio || roundToCleanNio((parsed.priceUsd || 0) * 37.0);
+  setProductDiscountPreset(0);
+
+  const descInput = document.getElementById("prod-desc");
+  if (parsed.description && descInput) {
+    descInput.value = parsed.description;
+    autoExpandAdminTextarea(descInput);
+  }
+  const initialDesc = descInput ? descInput.value : "";
+
+  if (Array.isArray(parsed.images) && parsed.images.length > 0) {
+    for (const url of parsed.images) {
+      if (!currentProductImages.includes(url)) {
+        currentProductImages.push(url);
+      }
+      excludedProductImages.delete(url);
+    }
+    renderProductImagesPreview();
+  }
+
+  currentEditingDraftMeta = {
+    isDraft: true,
+    draftSource: parsed.draftSource || "manual_admin",
+    sourceUrl: parsed.sourceUrl || "",
+    syncSource: "admin_quick_paste"
+  };
+
+  const btnDraft = document.getElementById("btn-save-product-draft");
+  if (btnDraft) btnDraft.style.display = "inline-flex";
+
+  const rawTextForAi = rawText.replace(/https?:\/\/[^\s<>"']+/gi, " ").replace(/\s+/g, " ").trim();
+  const applyBtn = document.getElementById("btn-apply-quick-paste");
+  const origApplyLabel = applyBtn ? applyBtn.textContent : "";
+  let aiStructured = false;
+
+  if (rawTextForAi.length >= 12 || parsed.title) {
+    if (applyBtn) {
+      applyBtn.disabled = true;
+      applyBtn.textContent = "⏳ Estructurando con IA...";
+    }
+    try {
+      const aiRes = await cleanCatalogDescriptionWithMeta(
+        parsed.title || "Producto de tienda",
+        rawTextForAi || parsed.description || parsed.title
+      );
+      if (aiRes?.aiProvider && aiRes.catalogDescription && aiRes.catalogDescription.trim().length > 20) {
+        const cleanedDesc = aiRes.catalogDescription.trim().slice(0, 3500);
+        if (descInput && descInput.value === initialDesc) {
+          descInput.value = cleanedDesc;
+          autoExpandAdminTextarea(descInput);
+        }
+        parsed.description = cleanedDesc;
+        aiStructured = true;
+      }
+    } finally {
+      if (applyBtn) {
+        applyBtn.disabled = false;
+        applyBtn.textContent = origApplyLabel || "⚡ Extraer y Rellenar Borrador";
+      }
+    }
+  }
+
+  showToast(
+    aiStructured
+      ? `✓ Ficha estructurada con IA (${parsed.images.length} foto(s)). Revisa y pulsa Guardar Borrador o Publicar.`
+      : `✓ Ficha extraída (${parsed.images.length} foto(s)). Revisa y pulsa Guardar Borrador o Publicar.`,
+    "success"
+  );
+  return parsed;
+}
+
+export function openNewProductModal(options = {}) {
   preloadBgWorker();
   const modal = document.getElementById("modal-new-product");
   if (!modal) return;
@@ -681,6 +772,15 @@ export function openNewProductModal() {
   if (titleEl) titleEl.textContent = "📦 + AGREGAR PRODUCTO AL CATÁLOGO";
   const btnSubmit = document.getElementById("btn-save-product-submit");
   if (btnSubmit) btnSubmit.textContent = "⚡ GUARDAR EN CATÁLOGO";
+  const btnDraft = document.getElementById("btn-save-product-draft");
+  if (btnDraft) btnDraft.style.display = "inline-flex";
+  currentEditingDraftMeta = null;
+  excludedProductImages.clear();
+
+  const quickPasteDetails = document.getElementById("prod-quick-paste-details");
+  const quickPasteInput = document.getElementById("prod-quick-paste-input");
+  if (quickPasteInput) quickPasteInput.value = "";
+  if (quickPasteDetails) quickPasteDetails.open = Boolean(options && options.focusQuickPaste);
 
   const titleInput = document.getElementById("prod-title");
   if (titleInput) titleInput.value = "";
@@ -748,8 +848,9 @@ export function openNewProductModal() {
   }
   setProductPublicationMode("FREE_REWARD");
   setTimeout(() => {
-    if (titleInput && typeof titleInput.focus === "function") {
-      titleInput.focus({ preventScroll: true });
+    const focusEl = (options && options.focusQuickPaste) ? quickPasteInput : titleInput;
+    if (focusEl && typeof focusEl.focus === "function") {
+      focusEl.focus({ preventScroll: true });
     }
   }, 100);
 }
@@ -765,12 +866,32 @@ export function openEditProductModal(productId) {
     return;
   }
 
+  const isPendingStatus = product.status === "PENDING_APPROVAL" || product.status === "PENDING_IMAGE";
+  const isDraft = Boolean(
+    product.isDraft ||
+    (isPendingStatus && (product.draftSource || product.syncSource === "extension_store_draft" || product.syncSource === "admin_quick_paste"))
+  );
+  currentEditingDraftMeta = isDraft
+    ? { isDraft: true, draftSource: product.draftSource || "web_store", sourceUrl: product.sourceUrl || "", syncSource: product.syncSource || "extension_store_draft" }
+    : null;
+  excludedProductImages.clear();
+
+  const quickPasteDetails = document.getElementById("prod-quick-paste-details");
+  const quickPasteInput = document.getElementById("prod-quick-paste-input");
+  if (quickPasteInput) quickPasteInput.value = "";
+  if (quickPasteDetails) quickPasteDetails.open = false;
+
   const editIdEl = document.getElementById("prod-edit-id");
   if (editIdEl) editIdEl.value = product.id;
   const titleEl = document.getElementById("modal-product-title");
-  if (titleEl) titleEl.textContent = "📦 ✏️ EDITAR PRODUCTO DEL CATÁLOGO";
+  if (titleEl) {
+    const srcLabel = product.draftSource === "aliexpress" ? "ALIEXPRESS" : (product.draftSource === "temu" ? "TEMU" : "TIENDA");
+    titleEl.textContent = isDraft ? `📝 REVISAR BORRADOR (${srcLabel})` : "📦 ✏️ EDITAR PRODUCTO DEL CATÁLOGO";
+  }
   const btnSubmit = document.getElementById("btn-save-product-submit");
-  if (btnSubmit) btnSubmit.textContent = "💾 ACTUALIZAR PRODUCTO";
+  if (btnSubmit) btnSubmit.textContent = isDraft ? "🚀 PUBLICAR EN CATÁLOGO" : "💾 ACTUALIZAR PRODUCTO";
+  const btnDraft = document.getElementById("btn-save-product-draft");
+  if (btnDraft) btnDraft.style.display = isDraft ? "inline-flex" : "none";
 
   const isIncoming = (typeof product.isIncoming === "function" ? product.isIncoming() : (product.status === "INCOMING" || Boolean(product.isIncomingFlag))) && !(typeof product.isIncomingExpired === "function" && product.isIncomingExpired());
   const isCombo = product.rewardType === "COMBO" || (typeof product.isCombo === "function" && product.isCombo());
@@ -805,14 +926,15 @@ export function openEditProductModal(productId) {
     if (priceInput) priceInput.value = (product.priceUsd || 0).toFixed(2);
     const priceNioInput = document.getElementById("calc-sale-prod-price-nio");
     if (priceNioInput) priceNioInput.value = product.priceNio || Math.round((product.priceUsd || 0) * 37.0);
+    const preservedDiscPct = product.maxDiscountPct != null ? Number(product.maxDiscountPct) : 0;
     const discInput = document.getElementById("calc-sale-prod-discount-pct");
-    if (discInput) discInput.value = product.maxDiscountPct || 5;
+    if (discInput) discInput.value = preservedDiscPct;
     const prodPriceHidden = document.getElementById("prod-price-usd");
     if (prodPriceHidden) prodPriceHidden.value = product.priceUsd || 0;
     const prodPriceNioHidden = document.getElementById("prod-price-nio");
     if (prodPriceNioHidden) prodPriceNioHidden.value = product.priceNio || Math.round((product.priceUsd || 0) * 37.0);
     const prodMaxPctHidden = document.getElementById("prod-max-discount-pct");
-    if (prodMaxPctHidden) prodMaxPctHidden.value = product.maxDiscountPct || 5;
+    if (prodMaxPctHidden) prodMaxPctHidden.value = preservedDiscPct;
     const prodMaxUsdHidden = document.getElementById("prod-max-discount-usd");
     if (prodMaxUsdHidden) prodMaxUsdHidden.value = product.maxDiscountUsd || 0;
     const prodCashHidden = document.getElementById("prod-cash-to-pay-usd");
@@ -1008,6 +1130,8 @@ export async function executePurgeAllDb() {
 }
 
 let currentProductImages = [];
+const excludedProductImages = new Set();
+let currentEditingDraftMeta = null;
 let isProcessingProductImages = false;
 
 export async function handleProductImageFile(input) {
@@ -1147,15 +1271,46 @@ export function addProductImageUrl() {
 
 export function removeProductImageAt(index) {
   if (index >= 0 && index < currentProductImages.length) {
-    currentProductImages.splice(index, 1);
+    const [removed] = currentProductImages.splice(index, 1);
+    excludedProductImages.delete(removed);
     renderProductImagesPreview();
     showToast("Imagen eliminada de la lista.", "info");
   }
 }
 
+export function toggleProductImageKeep(index) {
+  if (index < 0 || index >= currentProductImages.length) return;
+  const imgSrc = currentProductImages[index];
+  if (excludedProductImages.has(imgSrc)) {
+    excludedProductImages.delete(imgSrc);
+  } else {
+    excludedProductImages.add(imgSrc);
+  }
+  renderProductImagesPreview();
+}
+
+export function removeExcludedProductImages() {
+  if (excludedProductImages.size === 0) return;
+  const before = currentProductImages.length;
+  currentProductImages = currentProductImages.filter(src => !excludedProductImages.has(src));
+  excludedProductImages.clear();
+  renderProductImagesPreview();
+  const removedCount = before - currentProductImages.length;
+  showToast(`✓ Se quitaron ${removedCount} foto(s) no marcadas.`, "info");
+}
+
+export function moveProductImage(index, delta) {
+  const target = index + Number(delta || 0);
+  if (index < 0 || index >= currentProductImages.length || target < 0 || target >= currentProductImages.length || target === index) return;
+  const [item] = currentProductImages.splice(index, 1);
+  currentProductImages.splice(target, 0, item);
+  renderProductImagesPreview();
+}
+
 export function setProductMainImage(index) {
   if (index > 0 && index < currentProductImages.length) {
     const [item] = currentProductImages.splice(index, 1);
+    excludedProductImages.delete(item);
     currentProductImages.unshift(item);
     renderProductImagesPreview();
     showToast("✓ Imagen designada como portada principal.", "success");
@@ -1167,21 +1322,30 @@ export function renderProductImagesPreview() {
   const counter = document.getElementById("prod-images-count-badge") || document.getElementById("prod-img-counter");
   const helper = document.getElementById("prod-images-helper");
   const btnClear = document.getElementById("btn-clear-all-images");
+  const btnRemoveExcluded = document.getElementById("btn-remove-excluded-images");
   const previewBox = document.getElementById("prod-img-preview-box");
   const hiddenImgInput = document.getElementById("prod-img-hidden") || document.getElementById("prod-img-preview-value");
 
+  const activeImages = currentProductImages.filter(src => !excludedProductImages.has(src));
+  const excludedCount = currentProductImages.length - activeImages.length;
+
   if (hiddenImgInput) {
-    hiddenImgInput.value = currentProductImages[0] || "";
+    hiddenImgInput.value = activeImages[0] || "";
   }
 
   if (counter) {
-    counter.textContent = currentProductImages.length === 1 
-      ? "1 FOTO" 
-      : `${currentProductImages.length} FOTOS`;
+    counter.textContent = excludedCount > 0
+      ? `${activeImages.length}/${currentProductImages.length} ACTIVAS`
+      : (currentProductImages.length === 1 ? "1 FOTO" : `${currentProductImages.length} FOTOS`);
   }
 
   if (btnClear) {
     btnClear.style.display = currentProductImages.length > 0 ? "inline-block" : "none";
+  }
+
+  if (btnRemoveExcluded) {
+    btnRemoveExcluded.style.display = excludedCount > 0 ? "inline-block" : "none";
+    btnRemoveExcluded.textContent = `🧹 Quitar No Marcadas (${excludedCount})`;
   }
 
   if (helper) {
@@ -1202,18 +1366,27 @@ export function renderProductImagesPreview() {
 
   grid.innerHTML = currentProductImages.map((imgSrc, idx) => {
     const isMain = idx === 0;
-    const isBase64 = imgSrc.startsWith("data:image");
-    const sourceLabel = isBase64 ? "Base64" : "URL";
+    const isExcluded = excludedProductImages.has(imgSrc);
+    const safeLightboxJson = JSON.stringify(currentProductImages).replace(/"/g, "&quot;");
+    const escapedSrc = String(imgSrc || "").replace(/"/g, "&quot;");
     return `
-      <div class="admin-img-card ${isMain ? 'is-main' : ''}">
-        ${isMain ? '<span class="admin-img-badge-main">⭐ PORTADA</span>' : `<span class="admin-img-badge-order">#${idx + 1}</span>`}
+      <div class="admin-img-card ${isMain && !isExcluded ? 'is-main' : ''} ${isExcluded ? 'is-excluded' : ''}">
+        ${isMain && !isExcluded ? '<span class="admin-img-badge-main">⭐ PORTADA</span>' : `<span class="admin-img-badge-order">#${idx + 1}</span>`}
+        <label class="admin-img-keep-toggle" title="Marcar para conservar esta imagen al guardar">
+          <input type="checkbox" ${isExcluded ? "" : "checked"} onchange="toggleProductImageKeep(${idx})">
+          <span>${isExcluded ? "Off" : "Usar"}</span>
+        </label>
         <button type="button" class="admin-btn-del-img" onclick="removeProductImageAt(${idx})" title="Eliminar imagen">✕</button>
-        <img src="${imgSrc}" alt="Foto ${idx + 1}" onclick="if (typeof openImageLightbox === 'function') openImageLightbox(${JSON.stringify(currentProductImages).replace(/"/g, '&quot;')}, ${idx}, 'Vista Previa Admin')" onerror="this.onerror=null; this.src=''; this.parentElement.style.opacity=0.6;">
+        <img src="${escapedSrc}" referrerpolicy="no-referrer" alt="Foto ${idx + 1}" onclick="if (typeof openImageLightbox === 'function') openImageLightbox(${safeLightboxJson}, ${idx}, 'Vista Previa Admin')" onerror="this.onerror=null; this.src=''; this.parentElement.style.opacity=0.6;">
         <div class="admin-img-actions" style="flex-direction: column; gap: 3px; padding: 4px;">
-          ${isMain 
-            ? '<span class="admin-main-active-label">⭐ PORTADA ACTIVA</span>' 
-            : `<button type="button" class="admin-btn-set-main" onclick="setProductMainImage(${idx})" title="Convertir esta foto en la imagen de portada principal">⭐ Portada</button>`
-          }
+          <div class="admin-img-order-row">
+            <button type="button" class="admin-btn-order-img" onclick="moveProductImage(${idx}, -1)" ${idx === 0 ? "disabled" : ""} title="Mover a la izquierda">←</button>
+            ${isMain
+              ? '<span class="admin-main-active-label" style="flex:1; text-align:center;">⭐ PORTADA</span>'
+              : `<button type="button" class="admin-btn-set-main" style="flex:1;" onclick="setProductMainImage(${idx})" title="Convertir esta foto en la imagen de portada principal">⭐ Portada</button>`
+            }
+            <button type="button" class="admin-btn-order-img" onclick="moveProductImage(${idx}, 1)" ${idx === currentProductImages.length - 1 ? "disabled" : ""} title="Mover a la derecha">→</button>
+          </div>
           <button type="button" class="admin-btn-ai-clean" onclick="cleanProductImageWithAi(${idx})" title="Remover fondo con IA y centrar en fondo blanco puro 1:1">✨ Fondo Blanco 1:1</button>
         </div>
       </div>
@@ -1223,6 +1396,7 @@ export function renderProductImagesPreview() {
 
 export function clearProductImageUpload() {
   currentProductImages = [];
+  excludedProductImages.clear();
   const fileInput = document.getElementById("prod-file-input");
   if (fileInput) fileInput.value = "";
   const urlInput = document.getElementById("prod-img") || document.getElementById("prod-img-url-input");
@@ -1243,7 +1417,8 @@ export function previewProductImageFromUrl(url) {
   renderProductImagesPreview();
 }
 
-export async function saveProductAdmin() {
+export async function saveProductAdmin(options = {}) {
+  const keepAsDraft = Boolean(options && options.keepAsDraft);
   const title = (document.getElementById("prod-title").value || "").trim();
   const rawCost = document.getElementById("prod-cost")?.value;
   let pointsCost = parseInt(rawCost, 10);
@@ -1256,18 +1431,20 @@ export async function saveProductAdmin() {
     if (!currentProductImages.includes(pendingUrl)) {
       currentProductImages.push(pendingUrl);
     }
+    excludedProductImages.delete(pendingUrl);
   }
 
-  const images = [...currentProductImages];
-  if (images.length > 1) {
+  // Conservar únicamente imágenes marcadas y respetar el orden exacto elegido por el admin
+  const images = currentProductImages.filter(img => img && !excludedProductImages.has(img));
+  const firstIsFbCdn = images.length > 1 && (images[0].includes("fbcdn.net") || images[0].includes("scontent."));
+  if (firstIsFbCdn) {
     const safeIdx = images.findIndex(img => img && (img.startsWith("data:image") || img.startsWith("blob:") || (!img.includes("fbcdn.net") && !img.includes("scontent."))));
     if (safeIdx > 0) {
       const [safeItem] = images.splice(safeIdx, 1);
       images.unshift(safeItem);
     }
   }
-  const safeImg = images.find(img => img && (img.startsWith("data:image") || img.startsWith("blob:") || (!img.includes("fbcdn.net") && !img.includes("scontent."))));
-  const imageUrl = safeImg || images[0] || (pendingUrl && !pendingUrl.includes(" ") ? pendingUrl : "");
+  const imageUrl = images[0] || (pendingUrl && !pendingUrl.includes(" ") ? pendingUrl : "");
 
   const activeProductMode = document.getElementById("prod-reward-type")?.value || "FREE_REWARD";
   const editId = (document.getElementById("prod-edit-id")?.value || "").trim();
@@ -1340,6 +1517,11 @@ export async function saveProductAdmin() {
       const rewardPayload = {
         title: comboTitle,
         rewardType: "COMBO",
+        status: keepAsDraft ? "PENDING_APPROVAL" : (stock > 0 ? "ACTIVE" : "SOLD_OUT"),
+        isDraft: keepAsDraft,
+        draftSource: currentEditingDraftMeta?.draftSource || "",
+        sourceUrl: currentEditingDraftMeta?.sourceUrl || "",
+        syncSource: currentEditingDraftMeta?.syncSource || "",
         priceUsd: promoPriceUsd,
         maxDiscountPct,
         maxDiscountUsd,
@@ -1357,6 +1539,7 @@ export async function saveProductAdmin() {
 
       const reward = new RewardModel(rewardPayload);
       await FirestoreService.saveReward(reward.toJSON());
+      currentEditingDraftMeta = null;
       if (vm && typeof vm.refreshData === "function") {
         await vm.refreshData();
         if (typeof vm.notify === "function") vm.notify();
@@ -1381,7 +1564,9 @@ export async function saveProductAdmin() {
       if (pkgTitleInput) pkgTitleInput.value = "";
       clearProductImageUpload();
       deactivateComboBuilder();
-      showToast(editId ? "✓ Combo flexible actualizado con éxito en el catálogo." : "✓ Combo flexible registrado con éxito en el catálogo.", "success");
+      const btnDraft = document.getElementById("btn-save-product-draft");
+      if (btnDraft) btnDraft.style.display = "none";
+      showToast(keepAsDraft ? "✓ Borrador guardado." : (editId ? "✓ Combo flexible actualizado con éxito en el catálogo." : "✓ Combo flexible registrado con éxito en el catálogo."), "success");
     } catch (err) {
       showToast("❌ " + err.message, "error");
     }
@@ -1413,7 +1598,11 @@ export async function saveProductAdmin() {
       const reward = new RewardModel({
         id: editId || ("REW-" + Math.random().toString(36).substring(2, 8).toUpperCase()),
         title,
-        status: "INCOMING",
+        status: keepAsDraft ? "PENDING_APPROVAL" : "INCOMING",
+        isDraft: keepAsDraft,
+        draftSource: currentEditingDraftMeta?.draftSource || "",
+        sourceUrl: currentEditingDraftMeta?.sourceUrl || "",
+        syncSource: currentEditingDraftMeta?.syncSource || "",
         isIncoming: true,
         rewardType: "INCOMING",
         priceUsd: calc.regularPrice,
@@ -1431,6 +1620,7 @@ export async function saveProductAdmin() {
       });
 
       await FirestoreService.saveReward(reward.toJSON());
+      currentEditingDraftMeta = null;
       if (vm && typeof vm.refreshData === "function") {
         await vm.refreshData();
         if (typeof vm.notify === "function") vm.notify();
@@ -1460,7 +1650,9 @@ export async function saveProductAdmin() {
       const pill = document.getElementById("prod-commercial-summary-pill");
       if (pill) pill.style.display = "none";
       clearProductImageUpload();
-      showToast(editId ? "✓ Producto en preventa actualizado con éxito." : "✓ Producto en preventa registrado con éxito en el catálogo.", "success");
+      const btnDraft = document.getElementById("btn-save-product-draft");
+      if (btnDraft) btnDraft.style.display = "none";
+      showToast(keepAsDraft ? "✓ Borrador guardado." : (editId ? "✓ Producto en preventa actualizado con éxito." : "✓ Producto en preventa registrado con éxito en el catálogo."), "success");
     } catch (err) {
       showToast("❌ " + err.message, "error");
     }
@@ -1487,13 +1679,17 @@ export async function saveProductAdmin() {
     if (costInput) costInput.value = pointsCost;
   }
 
-  if (rewardType === "FREE_REWARD" && (isNaN(pointsCost) || pointsCost <= 0)) {
+  if (!keepAsDraft && rewardType === "FREE_REWARD" && (isNaN(pointsCost) || pointsCost <= 0)) {
     showToast("⚠️ Ingresa un costo válido en Wired Points.", "error");
     return;
   }
-  if (rewardType === "PARTIAL_DISCOUNT" && isNaN(pointsCost)) {
-    showToast("⚠️ Costo en Wired Points inválido.", "error");
-    return;
+  if (isNaN(pointsCost) || pointsCost < 0) {
+    if (keepAsDraft) {
+      pointsCost = 0;
+    } else {
+      showToast("⚠️ Costo en Wired Points inválido.", "error");
+      return;
+    }
   }
 
   try {
@@ -1507,6 +1703,11 @@ export async function saveProductAdmin() {
       cashToPayUsd,
       pointsCost,
       stock,
+      status: keepAsDraft ? "PENDING_APPROVAL" : (stock > 0 ? "ACTIVE" : "SOLD_OUT"),
+      isDraft: keepAsDraft,
+      draftSource: currentEditingDraftMeta?.draftSource || "",
+      sourceUrl: currentEditingDraftMeta?.sourceUrl || "",
+      syncSource: currentEditingDraftMeta?.syncSource || "",
       imageUrl,
       images,
       description
@@ -1516,6 +1717,7 @@ export async function saveProductAdmin() {
     }
 
     await vm.addReward(rewardPayload);
+    currentEditingDraftMeta = null;
     closeModal("modal-new-product");
     const editInput = document.getElementById("prod-edit-id");
     if (editInput) editInput.value = "";
@@ -1536,7 +1738,9 @@ export async function saveProductAdmin() {
     const pill = document.getElementById("prod-commercial-summary-pill");
     if (pill) pill.style.display = "none";
     clearProductImageUpload();
-    showToast(editId ? "✓ Producto actualizado con éxito en el catálogo." : "✓ Producto registrado con éxito en el catálogo.", "success");
+    const btnDraft = document.getElementById("btn-save-product-draft");
+    if (btnDraft) btnDraft.style.display = "none";
+    showToast(keepAsDraft ? "✓ Borrador guardado." : (editId ? "✓ Producto actualizado con éxito en el catálogo." : "✓ Producto registrado con éxito en el catálogo."), "success");
   } catch (err) {
     showToast("❌ " + err.message, "error");
   }
@@ -4128,6 +4332,7 @@ export async function approveAndPublishProduct(productId) {
     p.title = newTitle;
     p.description = newDesc;
     p.status = "ACTIVE";
+    p.isDraft = false;
     const finalApprovalImgs = [...pendingApprovalImages];
     if (finalApprovalImgs.length > 1) {
       const safeIdx = finalApprovalImgs.findIndex(img => img && (img.startsWith("data:image") || img.startsWith("blob:") || (!img.includes("fbcdn.net") && !img.includes("scontent."))));
@@ -4204,6 +4409,7 @@ export async function approveAllBrandVerifiedProducts() {
   try {
     for (const p of verifiedPending) {
       p.status = "ACTIVE";
+      p.isDraft = false;
       p.maxDiscountPct = 0;
       p.pointsCost = 0;
       p.maxDiscountUsd = 0;

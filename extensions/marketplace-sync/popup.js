@@ -1,4 +1,5 @@
 /* Controlador de popup de la extensión Haibane Sync */
+import { extractStoreProductFromPage, detectStoreSource, getStoreLabel } from "./store-scraper.js";
 
 const logEl = document.getElementById("log");
 
@@ -117,7 +118,7 @@ function updatePowerUI(enabled) {
     banner.style.display = extensionEnabled ? "none" : "block";
   }
 
-  document.querySelectorAll(".cockpit-bar, .haibane-tabs-bar, .tab-panel").forEach((el) => {
+  document.querySelectorAll(".cockpit-bar, .mode-switcher-bar, #mode-panel-facebook, #mode-panel-store, .haibane-tabs-bar, .tab-panel").forEach((el) => {
     el?.classList?.toggle?.("controls-disabled", !extensionEnabled);
   });
 
@@ -698,7 +699,9 @@ document.getElementById("btn-audit")?.addEventListener("click", async () => {
 document.getElementById("btn-cloud-sync")?.addEventListener("click", async () => {
   log("☁️ Conectando con los servidores en la nube de Vercel...");
   try {
-    const res = await fetch("https://meltydeays-wired-club.vercel.app/api/sync-facebook", { method: "POST" });
+    const stored = await chrome.storage?.local?.get?.(["targetCollection"]);
+    const targetCol = stored?.targetCollection === "dev_rewards_catalog" ? "dev_rewards_catalog" : "rewards_catalog";
+    const res = await fetch(`https://meltydeays-wired-club.vercel.app/api/sync-facebook?collection=${encodeURIComponent(targetCol)}`, { method: "POST" });
     const data = await res.json();
     if (data.success && data.report) {
       const up = data.report.updatedProducts?.length || 0;
@@ -878,16 +881,17 @@ function renderGroupsChecklist(groups, selected = [], mode = currentGroupMode) {
 
     const row = document.createElement("div");
     row.style.cssText = "display: flex; align-items: center; justify-content: space-between; gap: 4px; font-size: 10.5px; color: #f1f5f9; padding: 3px 0; border-bottom: 1px solid rgba(51, 65, 85, 0.4);";
+    const safeGrp = escapeHtml(grp);
     row.innerHTML = `
       <label style="display: flex; align-items: center; gap: 6px; cursor: pointer; flex: 1; overflow: hidden;">
-        <input type="checkbox" class="chk-fb-group-item" value="${grp}" ${isChecked ? "checked" : ""}>
-        <span style="white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 145px;" title="${grp}">🏷️ ${grp}</span>
+        <input type="checkbox" class="chk-fb-group-item" value="${safeGrp}" ${isChecked ? "checked" : ""}>
+        <span style="white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 145px;" title="${safeGrp}">🏷️ ${safeGrp}</span>
       </label>
       <div style="display: flex; align-items: center; gap: 4px;">
         <span style="font-size: 9px; padding: 1px 4px; border-radius: 3px; font-weight: 700; background: ${ai.badgeColor}22; color: ${ai.badgeColor}; border: 1px solid ${ai.badgeColor}44;" title="Relevancia IA: ${ai.score}%">
           ${ai.badge}
         </span>
-        <button type="button" class="btn-remove-group" data-group="${grp}" style="background: none; border: none; color: #64748b; cursor: pointer; padding: 0 4px; font-size: 11px; line-height: 1;" title="Quitar de la lista">✕</button>
+        <button type="button" class="btn-remove-group" data-group="${safeGrp}" style="background: none; border: none; color: #64748b; cursor: pointer; padding: 0 4px; font-size: 11px; line-height: 1;" title="Quitar de la lista">✕</button>
       </div>
     `;
     container.appendChild(row);
@@ -1803,6 +1807,216 @@ function setupHaibaneTabs() {
 }
 
 setupHaibaneTabs();
+
+// ==========================================
+// APARTADO FACEBOOK VS TIENDA (ESCÁNER DE BORRADORES)
+// ==========================================
+let lastSavedStoreDraft = null;
+
+function setStoreScanProgress(pct, labelText) {
+  const box = document.getElementById("store-scan-progress-box");
+  const fill = document.getElementById("store-scan-progress-fill");
+  const lbl = document.getElementById("store-scan-progress-label");
+  if (!box) return;
+  if (pct === null) {
+    box.style.display = "none";
+    return;
+  }
+  box.style.display = "flex";
+  if (lbl) lbl.textContent = labelText || "Procesando...";
+  if (fill) fill.style.width = `${Math.max(5, Math.min(100, pct))}%`;
+}
+
+function renderStoreDraftPreview(draft) {
+  const box = document.getElementById("store-draft-preview");
+  if (!box || !draft) return;
+  lastSavedStoreDraft = draft;
+  const thumb = document.getElementById("store-draft-thumb");
+  const titleEl = document.getElementById("store-draft-title");
+  const subEl = document.getElementById("store-draft-sub");
+  if (thumb) {
+    if (draft.thumb) {
+      thumb.src = draft.thumb;
+      thumb.style.display = "block";
+    } else {
+      thumb.style.display = "none";
+    }
+  }
+  if (titleEl) titleEl.textContent = draft.title || draft.id;
+  if (subEl) {
+    const priceTxt = draft.priceUsd > 0 ? `$${Number(draft.priceUsd).toFixed(2)}` : "Sin precio";
+    subEl.textContent = `✓ Borrador [${draft.env || "PROD"}] · ${draft.imageCount || 0} fotos · ${priceTxt}`;
+  }
+  box.style.display = "flex";
+}
+
+function openAdminPanelAtDraft(draftId = "") {
+  const query = draftId ? `?draft=${encodeURIComponent(draftId)}` : "?filter=PENDING";
+  const prodUrl = `https://meltydeays-wired-club.vercel.app/admin.html${query}`;
+  chrome.tabs.query({}, (tabs) => {
+    const existingAdmin = (tabs || []).find(t =>
+      t.url && /\/admin(\.html)?(\?|#|$)/i.test(t.url) &&
+      (t.url.includes("meltydeays-wired-club.vercel.app") || t.url.includes("localhost") || t.url.includes("127.0.0.1"))
+    );
+    if (existingAdmin?.id) {
+      const origin = new URL(existingAdmin.url).origin;
+      const targetUrl = `${origin}/admin.html${query}`;
+      chrome.tabs.update(existingAdmin.id, { url: targetUrl, active: true });
+      return;
+    }
+    chrome.tabs.create({ url: prodUrl, active: true });
+  });
+}
+
+function renderRecentStoreDrafts(list) {
+  const container = document.getElementById("store-recent-drafts-list");
+  const countEl = document.getElementById("store-recent-count");
+  const items = Array.isArray(list) ? list : [];
+  if (countEl) countEl.textContent = String(items.length);
+  if (!container) return;
+  if (items.length === 0) {
+    container.innerHTML = `<div class="empty-state">Aún no has escaneado productos desde tiendas.</div>`;
+    return;
+  }
+  container.innerHTML = items.map(item => `
+    <div class="store-recent-item">
+      ${item.thumb ? `<img src="${escapeHtml(item.thumb)}" alt="" referrerpolicy="no-referrer">` : `<div style="width:30px;height:30px;border-radius:4px;background:#1e293b;display:flex;align-items:center;justify-content:center;font-size:12px;">📦</div>`}
+      <div class="store-recent-info">
+        <div class="store-recent-name">${escapeHtml(item.title || item.id)}</div>
+        <div class="store-recent-meta">${escapeHtml(item.sourceLabel || "Tienda")} · ${item.imageCount || 0} fotos · ${item.priceUsd > 0 ? `$${Number(item.priceUsd).toFixed(2)}` : "Sin precio"} · ${escapeHtml(item.env || "PROD")}</div>
+      </div>
+      <button type="button" class="btn btn-secondary btn-open-recent-draft" data-draft-id="${escapeHtml(item.id)}" style="padding:2px 6px;font-size:8px;flex-shrink:0;">Abrir</button>
+    </div>
+  `).join("");
+  container.querySelectorAll(".btn-open-recent-draft").forEach(btn => {
+    btn.addEventListener("click", () => openAdminPanelAtDraft(btn.dataset.draftId || ""));
+  });
+}
+
+async function refreshStoreTabDetector() {
+  const nameEl = document.getElementById("store-detected-name");
+  const urlEl = document.getElementById("store-detected-url");
+  const badgeEl = document.getElementById("store-source-badge");
+  try {
+    const tabs = await chrome.tabs.query({ active: true, currentWindow: true });
+    const tab = tabs?.[0];
+    const url = tab?.url || "";
+    if (!url || !/^https?:\/\//i.test(url)) {
+      if (nameEl) nameEl.textContent = "Página no web";
+      if (urlEl) urlEl.textContent = "Abre AliExpress, Temu o una tienda";
+      if (badgeEl) badgeEl.textContent = "BORRADOR";
+      return;
+    }
+    const source = detectStoreSource(url);
+    const label = getStoreLabel(source);
+    if (nameEl) nameEl.textContent = `${source === "web_store" ? "🌐" : "🛍️"} ${label}`;
+    if (urlEl) urlEl.textContent = url.replace(/^https?:\/\//i, "");
+    if (badgeEl) badgeEl.textContent = label.toUpperCase();
+  } catch (_) {}
+}
+
+function setupMainModeSwitcher() {
+  const btns = document.querySelectorAll(".mode-switch-btn");
+  const fbPanel = document.getElementById("mode-panel-facebook");
+  const storePanel = document.getElementById("mode-panel-store");
+
+  function switchMode(mode) {
+    const next = mode === "store" ? "store" : "facebook";
+    btns.forEach(b => b.classList.toggle("active", b.dataset.mode === next));
+    if (fbPanel) fbPanel.style.display = next === "facebook" ? "block" : "none";
+    if (storePanel) storePanel.style.display = next === "store" ? "flex" : "none";
+    try {
+      localStorage.setItem("haibane_active_mode", next);
+    } catch (_) {}
+    if (next === "store") {
+      refreshStoreTabDetector();
+      chrome.storage?.local?.get?.(["recentStoreDrafts"], (d) => {
+        renderRecentStoreDrafts(d?.recentStoreDrafts || []);
+        if (Array.isArray(d?.recentStoreDrafts) && d.recentStoreDrafts[0]) {
+          renderStoreDraftPreview(d.recentStoreDrafts[0]);
+        }
+      });
+    }
+  }
+
+  btns.forEach(b => {
+    b.addEventListener("click", () => {
+      if (b.dataset.mode) switchMode(b.dataset.mode);
+    });
+  });
+
+  try {
+    const saved = localStorage.getItem("haibane_active_mode");
+    switchMode(saved === "store" ? "store" : "facebook");
+  } catch (_) {
+    switchMode("facebook");
+  }
+}
+
+setupMainModeSwitcher();
+
+document.getElementById("btn-open-admin-drafts")?.addEventListener("click", () => {
+  openAdminPanelAtDraft("");
+});
+
+document.getElementById("btn-open-last-draft")?.addEventListener("click", () => {
+  openAdminPanelAtDraft(lastSavedStoreDraft?.id || "");
+});
+
+document.getElementById("btn-scan-store-product")?.addEventListener("click", async () => {
+  if (!requireExtensionPower()) return;
+  const btn = document.getElementById("btn-scan-store-product");
+  try {
+    const tabs = await chrome.tabs.query({ active: true, currentWindow: true });
+    const tab = tabs?.[0];
+    if (!tab?.id || !tab.url || !/^https?:\/\//i.test(tab.url)) {
+      log("⚠️ Abre primero la publicación de AliExpress, Temu o tienda en la pestaña activa.");
+      return;
+    }
+    if (/facebook\.com\/marketplace/i.test(tab.url)) {
+      log("ℹ️ Estás en Facebook Marketplace. Usa el apartado Facebook o abre una tienda externa.");
+      return;
+    }
+
+    if (btn) btn.disabled = true;
+    setStoreScanProgress(22, "Leyendo título, fotos y características...");
+    log("🛒 Escaneando publicación en la pestaña activa...");
+
+    const results = await chrome.scripting.executeScript({
+      target: { tabId: tab.id },
+      func: extractStoreProductFromPage
+    });
+    const rawProduct = results?.[0]?.result;
+    if (!rawProduct || (!rawProduct.title && (!rawProduct.images || rawProduct.images.length === 0))) {
+      setStoreScanProgress(null);
+      log("⚠️ No se detectó información de producto. Espera a que termine de cargar la página y reintenta.");
+      return;
+    }
+
+    setStoreScanProgress(65, `Extracción lista (${rawProduct.images?.length || 0} fotos). Guardando borrador en la web...`);
+    chrome.runtime.sendMessage({
+      action: "SAVE_STORE_DRAFT_TO_FIRESTORE",
+      rawProduct,
+      sourceUrl: tab.url
+    }, (res) => {
+      if (btn) btn.disabled = false;
+      if (chrome.runtime.lastError || !res?.success) {
+        setStoreScanProgress(null);
+        log(`❌ Error guardando borrador: ${chrome.runtime.lastError?.message || res?.error || "Fallo desconocido"}`);
+        return;
+      }
+      setStoreScanProgress(100, "Borrador enviado al panel web.");
+      renderStoreDraftPreview(res.draft);
+      renderRecentStoreDrafts(res.recentDrafts || []);
+      log(`✅ Borrador ${res.draft.id} guardado en [${res.draft.env}] (${res.draft.imageCount} fotos). Abre el panel admin para revisar y publicar.`);
+      setTimeout(() => setStoreScanProgress(null), 2200);
+    });
+  } catch (err) {
+    if (btn) btn.disabled = false;
+    setStoreScanProgress(null);
+    log(`❌ No se pudo escanear la pestaña: ${err.message}`);
+  }
+});
 
 // ==========================================
 // AUTO-RENOVACIÓN RÁPIDA DE VISIBILIDAD (BUMP 1-CLIC)

@@ -30,6 +30,50 @@ function getRandomGroqKey() {
 
 const PLACEHOLDER_IMG_REGEX = /(brak[-_]?zdj|no[-_]?image|placeholder|sin[-_]?foto|image[-_]?not[-_]?found|default[-_]?image|not[-_]?available|sin[-_]?imagen|missing[-_]?image|preview[-_]?unavailable|no[-_]?photo|brakfoto)/i;
 
+function isSafePublicHttpUrl(rawUrl) {
+  if (!rawUrl || typeof rawUrl !== "string") return false;
+  try {
+    const u = new URL(rawUrl.trim());
+    if (u.protocol !== "http:" && u.protocol !== "https:") return false;
+    const host = (u.hostname || "").toLowerCase().replace(/^\[|\]$/g, "");
+    if (!host) return false;
+    if (
+      host === "localhost" ||
+      host === "0.0.0.0" ||
+      host === "::1" ||
+      host.endsWith(".local") ||
+      host.endsWith(".internal")
+    ) {
+      return false;
+    }
+    const ipv4 = host.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
+    if (ipv4) {
+      const [a, b] = [Number(ipv4[1]), Number(ipv4[2])];
+      if (a === 10 || a === 127 || a === 0) return false;
+      if (a === 169 && b === 254) return false;
+      if (a === 172 && b >= 16 && b <= 31) return false;
+      if (a === 192 && b === 168) return false;
+    }
+    if (/^(fc|fd|fe80):/i.test(host)) return false;
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+async function fetchWithTimeout(url, options = {}, timeoutMs = 8000) {
+  const controller = typeof AbortController === "function" ? new AbortController() : null;
+  const timer = controller ? setTimeout(() => controller.abort(), timeoutMs) : null;
+  try {
+    return await fetch(url, {
+      ...options,
+      ...(controller ? { signal: controller.signal } : {})
+    });
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
 const KNOWN_BRANDS_REGEX = /\b(acer|predator|helios|gamesir|anker|powercore|tp-?link|asus|lenovo|dell|hp|apple|sony|nintendo|xbox|logitech|razer|samsung|xiaomi)\b/i;
 
 function isBrandVerifiable(title = "", description = "") {
@@ -49,20 +93,20 @@ void parseMarketplacePrice;
  * Remoción de fondo en la nube con IA (RMBG-1.4 de Hugging Face)
  */
 async function removeBackgroundViaHf(imageUrl) {
-  if (!HF_TOKEN || !imageUrl || !imageUrl.startsWith("http")) return imageUrl;
+  if (!HF_TOKEN || !isSafePublicHttpUrl(imageUrl)) return imageUrl;
   try {
-    const imgRes = await fetch(imageUrl);
+    const imgRes = await fetchWithTimeout(imageUrl, {}, 7000);
     if (!imgRes.ok) return imageUrl;
     const arrayBuffer = await imgRes.arrayBuffer();
 
-    const response = await fetch("https://router.huggingface.co/hf-inference/models/briaai/RMBG-1.4", {
+    const response = await fetchWithTimeout("https://router.huggingface.co/hf-inference/models/briaai/RMBG-1.4", {
       method: "POST",
       headers: {
         "Authorization": `Bearer ${HF_TOKEN}`,
         "Content-Type": "application/octet-stream"
       },
       body: arrayBuffer
-    });
+    }, 9000);
 
     if (response.ok) {
       const buffer = await response.arrayBuffer();
@@ -92,18 +136,18 @@ async function searchFirstStudioImageForBrand(query) {
     // 1. DuckDuckGo prioritario (Excelente precisión e-commerce y fotos oficiales limpias)
     try {
       const searchUrl = `https://duckduckgo.com/?q=${encodeURIComponent(clean + " product studio")}&t=h_&iar=images&iax=images&ia=images`;
-      const tokenRes = await fetch(searchUrl, {
+      const tokenRes = await fetchWithTimeout(searchUrl, {
         headers: { "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36" }
-      });
+      }, 6500);
       if (tokenRes.ok) {
         const html = await tokenRes.text();
         const vqdMatch = html.match(/vqd=([0-9-]+)/) || html.match(/vqd=["']([0-9-]+)["']/) || html.match(/vqd=([^&"']+)/);
         if (vqdMatch) {
           const vqd = vqdMatch[1];
           const imagesUrl = `https://duckduckgo.com/i.js?l=us-en&o=json&q=${encodeURIComponent(clean + " product studio")}&vqd=${vqd}&f=,,,type:photo,&p=1`;
-          const imgRes = await fetch(imagesUrl, {
+          const imgRes = await fetchWithTimeout(imagesUrl, {
             headers: { "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36", "Referer": "https://duckduckgo.com/" }
-          });
+          }, 6500);
           if (imgRes.ok) {
             const data = await imgRes.json();
             const valid = (data.results || []).find(r => 
@@ -120,12 +164,12 @@ async function searchFirstStudioImageForBrand(query) {
     // 2. Bing Images secundario (Filtrado estricto contra placeholders y sin foto)
     try {
       const bingUrl = `https://www.bing.com/images/search?q=${encodeURIComponent(clean + " product studio")}&form=HDRSC2&first=1`;
-      const bRes = await fetch(bingUrl, {
+      const bRes = await fetchWithTimeout(bingUrl, {
         headers: {
           "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
           "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8"
         }
-      });
+      }, 6500);
       if (bRes.ok) {
         const html = await bRes.text();
         const regex = /murl&quot;:&quot;(https?:[^&]+)&quot;/g;
@@ -170,9 +214,9 @@ function parseFirestoreValue(valObj) {
 
 // Obtener productos actuales de Firestore
 async function fetchCurrentWebProducts(collectionName = "rewards_catalog") {
-  const url = withFirestoreApiKey(`${BASE_FIRESTORE_URL}/${collectionName}?pageSize=100`);
+  const url = withFirestoreApiKey(`${BASE_FIRESTORE_URL}/${collectionName}?pageSize=300`);
   try {
-    const res = await fetch(url);
+    const res = await fetchWithTimeout(url, {}, 8000);
     if (!res.ok) return [];
     const data = await res.json();
     return (data.documents || []).map(doc => {
@@ -193,7 +237,7 @@ async function fetchCurrentWebProducts(collectionName = "rewards_catalog") {
 // Extraer publicaciones del perfil público de Marketplace
 async function scrapeFacebookProfileListings() {
   try {
-    const res = await fetch(FB_PROFILE_URL, {
+    const res = await fetchWithTimeout(FB_PROFILE_URL, {
       headers: {
         "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36",
         "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8",
@@ -201,7 +245,7 @@ async function scrapeFacebookProfileListings() {
         "Sec-Fetch-Site": "none",
         "Sec-Fetch-Mode": "navigate"
       }
-    });
+    }, 8000);
 
     if (!res.ok) {
       console.warn(`Respuesta Facebook profile HTTP ${res.status}`);
@@ -324,7 +368,7 @@ Responde ÚNICAMENTE en JSON con la estructura:
   const groqKey = getRandomGroqKey();
   if (groqKey) {
     try {
-      const res = await fetch("https://api.groq.com/openai/v1/chat/completions", {
+      const res = await fetchWithTimeout("https://api.groq.com/openai/v1/chat/completions", {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
@@ -336,7 +380,7 @@ Responde ÚNICAMENTE en JSON con la estructura:
         response_format: { type: "json_object" },
         messages: [{ role: "user", content: prompt }]
       })
-    });
+    }, 8000);
 
     if (res.ok) {
       const data = await res.json();
@@ -386,7 +430,7 @@ REGLAS ESTRICTAS DE LIMPIEZA:
 
       const userPrompt = `Título: ${title}\nTexto o detalles de Facebook: ${rawDescription || title}`;
 
-      const res = await fetch("https://api.groq.com/openai/v1/chat/completions", {
+      const res = await fetchWithTimeout("https://api.groq.com/openai/v1/chat/completions", {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
@@ -400,7 +444,7 @@ REGLAS ESTRICTAS DE LIMPIEZA:
             { role: "user", content: userPrompt }
           ]
         })
-      });
+      }, 8000);
 
       if (res.ok) {
         const data = await res.json();
@@ -510,11 +554,11 @@ async function createNewProductInFirestore(fbListing, collectionName = "rewards_
   };
 
   const url = withFirestoreApiKey(`${BASE_FIRESTORE_URL}/${collectionName}?documentId=${docId}`);
-  const res = await fetch(url, {
+  const res = await fetchWithTimeout(url, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ fields })
-  });
+  }, 8000);
 
   if (!res.ok) {
     const errText = await res.text();
@@ -579,11 +623,11 @@ async function updateProductInFirestore(productId, newPriceUsd, fbListingId, col
   const mask = maskPaths.join("&");
   const url = withFirestoreApiKey(`${BASE_FIRESTORE_URL}/${collectionName}/${productId}?${mask}`);
 
-  const res = await fetch(url, {
+  const res = await fetchWithTimeout(url, {
     method: "PATCH",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ fields })
-  });
+  }, 8000);
 
   return res.ok;
 }
@@ -612,11 +656,11 @@ async function markProductSoldInFirestore(productId, collectionName = "rewards_c
     lastSyncedAt: { timestampValue: now }
   };
 
-  const res = await fetch(url, {
+  const res = await fetchWithTimeout(url, {
     method: "PATCH",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ fields })
-  });
+  }, 8000);
 
   return res.ok;
 }
@@ -629,6 +673,10 @@ export default async function handler(req, res) {
 
   if (req.method === "OPTIONS") {
     return res.status(200).end();
+  }
+
+  if (req.method !== "GET" && req.method !== "POST") {
+    return res.status(405).json({ success: false, error: "Method not allowed" });
   }
 
   // Protección opcional por secreto para Cron (GET) y orígenes externos (POST),
@@ -655,18 +703,27 @@ export default async function handler(req, res) {
   console.log(`[Vercel Sync] Iniciando ciclo de sincronización para perfil ${FB_PROFILE_ID}...`);
 
   try {
-    const rawCollection = String(req.query?.collection || "rewards_catalog").trim();
+    req.query = req.query || {};
+    const collection = req.query.collection || "rewards_catalog";
+    const cleanCollection = String(collection).trim();
     const ALLOWED_COLLECTIONS = new Set(["rewards_catalog", "dev_rewards_catalog"]);
-    if (!ALLOWED_COLLECTIONS.has(rawCollection)) {
+    if (!ALLOWED_COLLECTIONS.has(cleanCollection)) {
       return res.status(400).json({ success: false, error: "Colección no permitida" });
     }
-    const collection = rawCollection;
-    const webProducts = await fetchCurrentWebProducts(collection);
+    let parsedBody = req.body;
+    if (typeof parsedBody === "string") {
+      try {
+        parsedBody = parsedBody.trim() ? JSON.parse(parsedBody) : {};
+      } catch {
+        return res.status(400).json({ success: false, error: "JSON inválido en el cuerpo de la petición" });
+      }
+    }
+    const webProducts = await fetchCurrentWebProducts(cleanCollection);
     
     // Si la petición trae listings en el body (push directo de webhook o extensión), usarlos; sino scrape
     let fbListings = [];
-    if (req.body && Array.isArray(req.body.listings)) {
-      fbListings = req.body.listings;
+    if (parsedBody && Array.isArray(parsedBody.listings)) {
+      fbListings = parsedBody.listings;
     } else {
       fbListings = await scrapeFacebookProfileListings();
     }
@@ -701,7 +758,7 @@ export default async function handler(req, res) {
         if (webProd) {
           // Si fue marcado como vendido/agotado en Facebook desde el celular
           if (fbItem.isSold && webProd.status !== "SOLD_OUT") {
-            await markProductSoldInFirestore(webProd.id, collection);
+            await markProductSoldInFirestore(webProd.id, cleanCollection);
             report.markedSoldProducts.push({
               productId: webProd.id,
               title: webProd.title,
@@ -715,7 +772,7 @@ export default async function handler(req, res) {
             const hasNewRealImage = Boolean(webProd.brandVerified) && fbItem.imageUrl && fbItem.imageUrl !== webProd.imageUrl && !fbItem.imageUrl.includes("unsplash.com") && !webProdHasValidImage;
             const needsIdLink = !webProd.facebookListingId || String(webProd.facebookListingId) !== String(fbItem.listingId);
             if (priceChanged || hasNewRealImage || needsIdLink) {
-              await updateProductInFirestore(webProd.id, fbItem.priceUsd || webProd.priceUsd, fbItem.listingId, collection, hasNewRealImage ? fbItem.imageUrl : null, webProd);
+              await updateProductInFirestore(webProd.id, fbItem.priceUsd || webProd.priceUsd, fbItem.listingId, cleanCollection, hasNewRealImage ? fbItem.imageUrl : null, webProd);
               report.updatedProducts.push({
                 productId: webProd.id,
                 title: webProd.title,
@@ -729,7 +786,7 @@ export default async function handler(req, res) {
         }
       } else if ((decision.isNewProduct || decision.isNew) && fbItem.priceUsd > 0 && !fbItem.isSold) {
         // Producto nuevo subido desde el celular a Facebook: crearlo en la web
-        const created = await createNewProductInFirestore(fbItem, collection);
+        const created = await createNewProductInFirestore(fbItem, cleanCollection);
         report.newProductsCreated.push(created);
       }
     }

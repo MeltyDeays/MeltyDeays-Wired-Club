@@ -1438,7 +1438,8 @@ export async function runComboProductsTestSuite() {
       };
       try {
         const bgSrc = readFileSync(path.join(PROJECT_ROOT, 'extensions/marketplace-sync/background.js'), 'utf8')
-          .replace(/^import\s+[\s\S]*?from\s+['"]\.\/firebase-api\.js['"];/m, 'const getWebProducts = async ()=>[], getProductById = async ()=>null, linkProductToFacebook = async ()=>true, updateProductPriceFromFacebook = async ()=>true, markProductSoldFromFacebook = async ()=>true, reactivateProductInFirestore = async ()=>true, upgradeImageUrlToMasterHd = u=>u;');
+          .replace(/^import\s+[\s\S]*?from\s+['"]\.\/firebase-api\.js['"];/m, 'const getWebProducts = async ()=>[], getProductById = async ()=>null, linkProductToFacebook = async ()=>true, updateProductPriceFromFacebook = async ()=>true, markProductSoldFromFacebook = async ()=>true, reactivateProductInFirestore = async ()=>true, saveStoreDraft = async d=>d, upgradeImageUrlToMasterHd = u=>u;')
+          .replace(/^import\s+[\s\S]*?from\s+['"]\.\/store-scraper\.js['"];/m, 'const normalizeStoreDraftPayload = d=>d, getStoreLabel = s=>s;');
         new Function(bgSrc)();
 
         globalThis.fetch = async () => ({

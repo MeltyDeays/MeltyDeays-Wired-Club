@@ -550,7 +550,8 @@ function applyCalculatedIncomingToProduct() {
 }
 
 function setProductDiscountPreset(pct) {
-  activeProductDiscountPct = Number(pct) || 5;
+  const parsed = Number(pct);
+  activeProductDiscountPct = Number.isFinite(parsed) ? Math.min(100, Math.max(0, parsed)) : 5;
   const input = document.getElementById("calc-sale-prod-discount-pct");
   if (input) input.value = activeProductDiscountPct;
 
@@ -560,7 +561,7 @@ function setProductDiscountPreset(pct) {
 }
 
 function updateDiscountPresetsUI(pct) {
-  [5, 10, 15, 20, 25, 30].forEach(p => {
+  [0, 5, 10, 15, 20, 25, 30].forEach(p => {
     const btn = document.getElementById(`btn-disc-preset-${p}`);
     if (btn) {
       if (Math.abs(p - pct) < 0.05) {
@@ -735,6 +736,7 @@ function recalculateProductDiscount() {
     summaryPill.innerHTML = `🏷️ <strong>VENTA TOPADA:</strong> <span id="pill-summary-price">$${salePrice.toFixed(2)} USD / C$ ${salePriceNio.toLocaleString()} NIO</span> · Dcto <span id="pill-summary-pct">${discountPct}%</span> (-<span id="pill-summary-disc">$${maxDiscountUsd.toFixed(2)} USD / C$ ${maxDiscountNio.toLocaleString()} NIO</span> con <span id="pill-summary-wp">${requiredPoints.toLocaleString()} WP</span>) · <strong>Cobrar: <span id="pill-summary-cash" style="color: #dc2626;">$${cashDue.toFixed(2)} USD / C$ ${cashDueNio.toLocaleString()} NIO</span></strong>`;
   }
 
+  updateDiscountPresetsUI(discountPct);
   return { salePrice, salePriceNio, discountPct, maxDiscountUsd, maxDiscountNio, cashDue, cashDueNio, requiredPoints };
 }
 

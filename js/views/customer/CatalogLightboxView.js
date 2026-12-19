@@ -99,6 +99,9 @@ export function openImageLightbox(rewardIdOrImages, index = 0, customTitle = "")
     images = rewardIdOrImages.filter(Boolean);
   } else if (rewardIdOrImages && typeof rewardIdOrImages === "object") {
     const item = rewardIdOrImages;
+    if (item.isDraft || item.status === "PENDING_APPROVAL" || item.status === "PENDING_IMAGE") {
+      return;
+    }
     title = item.title || title;
     images = typeof item.getImages === "function"
       ? item.getImages()
@@ -122,6 +125,9 @@ export function openImageLightbox(rewardIdOrImages, index = 0, customTitle = "")
     }
 
     if (item) {
+      if (item.isDraft || item.status === "PENDING_APPROVAL" || item.status === "PENDING_IMAGE") {
+        return;
+      }
       title = item.title || title;
       images = typeof item.getImages === "function"
         ? item.getImages()

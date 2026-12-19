@@ -1,5 +1,6 @@
 /* Service Worker en segundo plano (Manifest V3) */
-import { getWebProducts, getProductById, linkProductToFacebook, updateProductPriceFromFacebook, markProductSoldFromFacebook, reactivateProductInFirestore, upgradeImageUrlToMasterHd } from "./firebase-api.js";
+import { getWebProducts, getProductById, linkProductToFacebook, updateProductPriceFromFacebook, markProductSoldFromFacebook, reactivateProductInFirestore, saveStoreDraft, upgradeImageUrlToMasterHd } from "./firebase-api.js";
+import { normalizeStoreDraftPayload, getStoreLabel } from "./store-scraper.js";
 
 const SYNC_ALARM_NAME = "HAIBANE_MARKETPLACE_SYNC_ALARM";
 const EXTENSION_ENABLED_KEY = "haibaneEnabled";
@@ -1615,15 +1616,92 @@ Responde ÚNICAMENTE un objeto JSON válido con las claves: "marketTitle", "comb
   }
 
   if (request.action === "EXPORT_LISTINGS_TO_WEB") {
-    const { listings } = request;
-    fetch("https://meltydeays-wired-club.vercel.app/api/sync-facebook", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ listings })
-    })
-      .then(res => res.json())
-      .then(data => sendResponse({ success: data.success, data }))
-      .catch(error => sendResponse({ success: false, error: error.message }));
+    const { listings, collection } = request;
+    chrome.storage?.local?.get(["targetCollection"], (stored) => {
+      const rawCol = collection || stored?.targetCollection || "rewards_catalog";
+      const targetCol = rawCol === "dev_rewards_catalog" ? "dev_rewards_catalog" : "rewards_catalog";
+      fetch(`https://meltydeays-wired-club.vercel.app/api/sync-facebook?collection=${encodeURIComponent(targetCol)}`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ listings })
+      })
+        .then(res => res.json())
+        .then(data => sendResponse({ success: data.success, data }))
+        .catch(error => sendResponse({ success: false, error: error.message }));
+    });
+    return true;
+  }
+
+  if (request.action === "SAVE_STORE_DRAFT_TO_FIRESTORE") {
+    (async () => {
+      try {
+        if (!(await isExtensionEnabled())) {
+          sendResponse({ success: false, error: "Extensión apagada. Enciéndela para guardar borradores." });
+          return;
+        }
+        const stored = await chrome.storage?.local?.get(["targetCollection", "haibaneSyncEnv", "aiCopyEndpoint", "recentStoreDrafts"]);
+        const rawCol = request.collection || stored?.targetCollection || "rewards_catalog";
+        const col = rawCol === "dev_rewards_catalog" ? "dev_rewards_catalog" : "rewards_catalog";
+        const env = stored?.haibaneSyncEnv || (col.startsWith("dev_") ? "DEV" : "PROD");
+        const draft = normalizeStoreDraftPayload(request.rawProduct || {}, request.sourceUrl || "");
+
+        // Limpieza IA opcional de descripción; si falla o expira, conserva viñetas extraídas
+        const aiEndpoint = (stored?.aiCopyEndpoint && /^https?:\/\//i.test(stored.aiCopyEndpoint))
+          ? stored.aiCopyEndpoint
+          : "https://meltydeays-wired-club.vercel.app/api/groq-copy";
+        if (draft.rawDescription && draft.rawDescription.length >= 15) {
+          const controller = new AbortController();
+          const timer = setTimeout(() => controller.abort(), 12000);
+          try {
+            const aiRes = await fetch(aiEndpoint, {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({
+                action: "clean-catalog-description",
+                title: draft.title,
+                description: draft.rawDescription
+              }),
+              signal: controller.signal
+            });
+            if (aiRes.ok) {
+              const aiData = await aiRes.json();
+              const cleaned = aiData?.catalogDescription || aiData?.cleanedDescription || "";
+              // Solo sobrescribir specs reales extraídas si respondió un modelo IA real (no el fallback genérico)
+              if (aiData?.aiProvider && cleaned && cleaned.trim().length >= 20) {
+                draft.description = cleaned.trim().slice(0, 3500);
+              }
+            }
+          } catch (_) {
+            // Respaldo silencioso con texto extraído del DOM
+          } finally {
+            clearTimeout(timer);
+          }
+        }
+
+        const saved = await saveStoreDraft(draft, col);
+        const summary = {
+          id: saved.id,
+          title: saved.title,
+          source: saved.draftSource,
+          sourceLabel: getStoreLabel(saved.draftSource),
+          sourceUrl: saved.sourceUrl,
+          priceUsd: saved.priceUsd,
+          priceNio: saved.priceNio,
+          imageCount: saved.images.length,
+          thumb: saved.imageUrl || "",
+          env,
+          collection: col,
+          createdAt: saved.createdAt
+        };
+        const prev = Array.isArray(stored?.recentStoreDrafts) ? stored.recentStoreDrafts : [];
+        const updatedRecent = [summary, ...prev.filter(item => item && item.id !== saved.id)].slice(0, 5);
+        await chrome.storage?.local?.set?.({ recentStoreDrafts: updatedRecent });
+
+        sendResponse({ success: true, draft: summary, recentDrafts: updatedRecent });
+      } catch (err) {
+        sendResponse({ success: false, error: err.message });
+      }
+    })();
     return true;
   }
 

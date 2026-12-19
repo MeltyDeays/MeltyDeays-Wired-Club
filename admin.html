@@ -2,7 +2,7 @@
 <html lang="es">
 <head>
   <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
   <title>Admin Terminal · MeltyDeays NOC</title>
   <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate">
   <meta http-equiv="Pragma" content="no-cache">
@@ -612,6 +612,9 @@
           <button type="button" class="btn-primary" id="btn-approve-all-verified" onclick="approveAllBrandVerifiedProducts()" style="font-weight: 800; font-size: 0.78rem; padding: 0.4rem 0.75rem; background: #059669; border-color: #059669; color: #fff;" title="Otorga Luz Verde inmediata en lote a todos los productos con marca verificable y foto oficial lista">
             🟢 Luz Verde a Verificados
           </button>
+          <button type="button" class="btn-secondary" id="btn-quick-paste-draft" onclick="openNewProductModal({ focusQuickPaste: true })" style="font-weight: 800; border-color: #f59e0b; color: #92400e; background: #fffbeb; font-size: 0.78rem; padding: 0.4rem 0.75rem;" title="Pegar enlace, título, precio y fotos desde Safari/AliExpress/Temu para guardar como borrador">
+            📥 Pegar Borrador
+          </button>
           <button class="btn-primary" onclick="openNewProductModal()">+ Agregar Producto</button>
         </div>
       </div>
@@ -631,7 +634,7 @@
             <button type="button" class="btn-secondary" id="catalog-filter-FREE" style="padding: 3px 8px; font-size: 0.72rem;" onclick="filterCatalogByType('FREE')">🎁 100% Puntos</button>
             <button type="button" class="btn-secondary" id="catalog-filter-PARTIAL" style="padding: 3px 8px; font-size: 0.72rem;" onclick="filterCatalogByType('PARTIAL')">🏷️ Venta Topada</button>
             <button type="button" class="btn-secondary" id="catalog-filter-INCOMING" style="padding: 3px 8px; font-size: 0.72rem;" onclick="filterCatalogByType('INCOMING')">灰羽 En Camino</button>
-            <button type="button" class="btn-secondary" id="catalog-filter-PENDING" style="padding: 3px 8px; font-size: 0.72rem; border-color: #f59e0b; color: #b45309; background: #fffbeb;" onclick="filterCatalogByType('PENDING')">📥 En Espera / Aprobación <span id="catalog-pending-badge" style="display:none; background:#ef4444; color:#fff; border-radius:10px; padding:0 5px; font-size:0.65rem; margin-left:3px;">0</span></button>
+            <button type="button" class="btn-secondary" id="catalog-filter-PENDING" style="padding: 3px 8px; font-size: 0.72rem; border-color: #f59e0b; color: #b45309; background: #fffbeb;" onclick="filterCatalogByType('PENDING')">📥 Borradores / Espera <span id="catalog-pending-badge" style="display:none; background:#ef4444; color:#fff; border-radius:10px; padding:0 5px; font-size:0.65rem; margin-left:3px;">0</span></button>
           </div>
           <div class="admin-sort-group" style="display: flex; gap: 0.35rem; align-items: center;">
             <span style="font-family: var(--font-mono); font-size: 0.72rem; font-weight: 700; color: var(--gray-500);">ORDENAR:</span>
@@ -1724,7 +1727,7 @@
 
   <!-- MODAL: AGREGAR PRODUCTO AL CATÁLOGO CON CALCULADORA DE FLETE & RENTABILIDAD (COPLAND OS 21.0) -->
   <div id="modal-new-product" class="modal-overlay" style="display: none;">
-    <div class="modal-content lain-card" style="max-width: 640px; text-align: left; padding: 1.6rem; position: relative; overflow: hidden; max-height: 92vh; overflow-y: auto;">
+    <div class="modal-content lain-card" style="max-width: 640px; text-align: left; padding: 1.6rem; position: relative; max-height: 92vh; max-height: 92dvh; overflow-x: hidden; overflow-y: auto; -webkit-overflow-scrolling: touch;">
       <div class="dispatch-crt-scanline"></div>
       <div class="tech-corner top-left">+</div>
       <div class="tech-corner top-right">+</div>
@@ -2083,6 +2086,7 @@
             <!-- PRESETS RÁPIDOS DE TOPE DE DESCUENTO -->
             <div class="prod-discount-presets-row" style="display: flex; gap: 0.25rem; justify-content: flex-end; align-items: center; margin-bottom: 0.45rem; flex-wrap: wrap;">
               <span style="font-family: var(--font-mono); font-size: 0.62rem; color: #78350f; font-weight: 800;">TOPES:</span>
+              <button type="button" class="btn-secondary" id="btn-disc-preset-0" style="padding: 1px 6px; font-size: 0.65rem; font-weight: 800; height: 24px;" onclick="setProductDiscountPreset(0)" title="Venta directa a precio plano sin descuento en Wired Points">0% Plano</button>
               <button type="button" class="btn-secondary active" id="btn-disc-preset-5" style="padding: 1px 6px; font-size: 0.65rem; font-weight: 800; height: 24px;" onclick="setProductDiscountPreset(5)">5%</button>
               <button type="button" class="btn-secondary" id="btn-disc-preset-10" style="padding: 1px 6px; font-size: 0.65rem; font-weight: 800; height: 24px;" onclick="setProductDiscountPreset(10)">10%</button>
               <button type="button" class="btn-secondary" id="btn-disc-preset-15" style="padding: 1px 6px; font-size: 0.65rem; font-weight: 800; height: 24px;" onclick="setProductDiscountPreset(15)">15%</button>
@@ -2212,6 +2216,25 @@
         </div>
       </div>
 
+      <!-- PEGADO RÁPIDO DE BORRADOR EN TELÉFONO / TABLET SIN EXTENSIÓN -->
+      <details id="prod-quick-paste-details" class="prod-quick-paste-box" style="background: #fffbeb; border: 1.5px solid #f59e0b; border-radius: 6px; padding: 0.5rem 0.65rem; margin-bottom: 0.6rem; box-sizing: border-box;">
+        <summary style="cursor: pointer; font-family: var(--font-mono); font-size: 0.72rem; font-weight: 900; color: #92400e; display: flex; align-items: center; justify-content: space-between; gap: 6px; min-height: 28px; list-style: none;">
+          <span>📋 PEGAR FICHA / ENLACE RÁPIDO (SIN EXTENSIÓN)</span>
+          <span style="font-size: 0.64rem; color: #b45309; flex-shrink: 0;">Safari · AliExpress · Temu ▾</span>
+        </summary>
+        <div style="margin-top: 0.5rem; display: flex; flex-direction: column; gap: 0.45rem;">
+          <textarea id="prod-quick-paste-input" class="form-input" rows="3" placeholder="Pega aquí el título, enlace de tienda, precio ($ o C$), viñetas o URLs de fotos..." style="width: 100%; box-sizing: border-box; min-height: 72px; font-size: 0.8rem; font-family: var(--font-mono); padding: 7px 9px; resize: vertical;"></textarea>
+          <div style="display: flex; gap: 0.4rem; flex-wrap: wrap;">
+            <button type="button" id="btn-apply-quick-paste" class="btn-secondary" onclick="applyQuickPasteDraft()" style="flex: 1 1 180px; min-height: 40px; font-weight: 900; background: #fef3c7; color: #92400e; border-color: #d97706;">
+              ⚡ Extraer y Rellenar Borrador
+            </button>
+            <button type="button" class="btn-secondary" onclick="const el=document.getElementById('prod-quick-paste-input'); if(el) el.value='';" style="min-height: 40px; padding: 0 0.75rem; font-weight: 700;">
+              Limpiar
+            </button>
+          </div>
+        </div>
+      </details>
+
       <!-- SECCIÓN B: DATOS DEL ARTÍCULO FÍSICO -->
       <input type="hidden" id="prod-reward-type" value="FREE_REWARD">
       <input type="hidden" id="prod-price-usd" value="0">
@@ -2264,6 +2287,9 @@
             <button type="button" id="btn-upload-product-images" class="btn-secondary" style="font-size: 0.73rem; padding: 0.3rem 0.6rem; font-weight: 800; background: #ecfdf5; color: #065f46; border-color: #059669; height: 32px; flex: 1 1 auto; min-width: 0; justify-content: center;" onclick="document.getElementById('prod-file-input').click()">
               📁 + Subir Fotos
             </button>
+            <button type="button" id="btn-remove-excluded-images" class="btn-secondary" style="font-size: 0.72rem; padding: 0.3rem 0.55rem; color: #b45309; border-color: #f59e0b; background: #fffbeb; height: 32px; flex: 0 0 auto; display: none;" onclick="removeExcludedProductImages()">
+              🧹 Quitar No Marcadas
+            </button>
             <button type="button" class="btn-secondary" style="font-size: 0.72rem; padding: 0.3rem 0.55rem; color: #dc2626; height: 32px; flex: 0 0 auto; display: none;" onclick="clearProductImageUpload()" id="btn-clear-all-images">
               🗑️ Quitar Todas
             </button>
@@ -2279,7 +2305,7 @@
           <!-- Contenedor Visual de la Galería Multi-Imagen (oculto estrictamente cuando no tiene fotos) -->
           <div id="prod-images-container" class="admin-multi-img-grid" style="display: none; width: 100%; box-sizing: border-box;"></div>
           <div id="prod-images-helper" style="font-size: 0.68rem; color: #4338ca; background: #eef2ff; border: 1px solid #c7d2fe; border-radius: 4px; padding: 4px 8px; margin-top: 4px; font-family: var(--font-mono); display: none; width: 100%; box-sizing: border-box;">
-            💡 <strong>La imagen con etiqueta ⭐ PORTADA es la principal en catálogo.</strong> Haz clic en "⭐ Hacer Portada" para cambiarla.
+            💡 <strong>⭐ PORTADA es la foto principal.</strong> Desmarca <strong>Usar</strong> para excluir, usa <strong>← / →</strong> para ordenar o <strong>✕</strong> para eliminar.
           </div>
         </div>
 
@@ -2295,9 +2321,10 @@
         </div>
       </div>
 
-      <div class="modal-actions-responsive" style="margin-top: 1rem; display: grid; grid-template-columns: 1fr 1.4fr; gap: 0.55rem; width: 100%; box-sizing: border-box;">
-        <button class="btn-secondary" onclick="closeModal('modal-new-product')" style="font-weight: 800; height: 40px; white-space: nowrap;">CANCELAR</button>
-        <button class="btn-primary" id="btn-save-product-submit" onclick="saveProductAdmin()" style="font-size: 0.82rem; font-weight: 900; height: 40px; white-space: nowrap;">
+      <div class="modal-actions-responsive" style="margin-top: 1rem; display: flex; gap: 0.55rem; width: 100%; box-sizing: border-box; flex-wrap: wrap;">
+        <button class="btn-secondary" onclick="closeModal('modal-new-product')" style="font-weight: 800; height: 40px; white-space: nowrap; flex: 1 1 95px;">CANCELAR</button>
+        <button type="button" class="btn-secondary" id="btn-save-product-draft" onclick="saveProductAdmin({ keepAsDraft: true })" style="display: none; font-weight: 800; height: 40px; white-space: nowrap; flex: 1 1 130px; background: #fffbeb; color: #b45309; border-color: #f59e0b;">💾 GUARDAR BORRADOR</button>
+        <button class="btn-primary" id="btn-save-product-submit" onclick="saveProductAdmin()" style="font-size: 0.82rem; font-weight: 900; height: 40px; white-space: nowrap; flex: 1.5 1 160px;">
           ⚡ GUARDAR EN CATÁLOGO
         </button>
       </div>

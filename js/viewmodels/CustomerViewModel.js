@@ -520,6 +520,9 @@ export class CustomerViewModel {
       if (raw) reward = new RewardModel(raw);
     }
     if (!reward) throw new Error("Recompensa no encontrada.");
+    if (reward.isDraft || reward.status === "PENDING_APPROVAL" || reward.status === "PENDING_IMAGE") {
+      throw new Error("Este producto aún está en borrador y no está disponible para compra.");
+    }
     if (!reward.isAvailable()) throw new Error("Producto temporalmente agotado.");
 
     // Detectar si es Combo Flexible

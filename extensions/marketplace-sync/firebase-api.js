@@ -6,6 +6,15 @@ export const FIREBASE_CONFIG = {
 };
 
 const BASE_URL = `https://firestore.googleapis.com/v1/projects/${FIREBASE_CONFIG.projectId}/databases/(default)/documents`;
+const ALLOWED_COLLECTIONS = new Set(["rewards_catalog", "dev_rewards_catalog"]);
+
+function assertAllowedCollection(col) {
+  const resolved = col || "rewards_catalog";
+  if (!ALLOWED_COLLECTIONS.has(resolved)) {
+    throw new Error(`Colección no permitida: ${resolved}`);
+  }
+  return resolved;
+}
 
 /**
  * Convierte un valor de Firestore REST a un valor primitivo JS.
@@ -72,7 +81,7 @@ export function upgradeImageUrlToMasterHd(url) {
  * Entorno Pruebas/Sandbox: 'dev_rewards_catalog'
  */
 export async function getWebProducts(targetCollection = "rewards_catalog") {
-  const col = targetCollection || "rewards_catalog";
+  const col = assertAllowedCollection(targetCollection);
   let documents = [];
   let pageToken = "";
   try {
@@ -139,7 +148,7 @@ export async function getWebProducts(targetCollection = "rewards_catalog") {
  * Obtiene un producto individual por ID buscando en la colección activa.
  */
 export async function getProductById(productId, targetCollection = "rewards_catalog") {
-  const col = targetCollection || "rewards_catalog";
+  const col = assertAllowedCollection(targetCollection);
   const url = `${BASE_URL}/${col}/${productId}?key=${FIREBASE_CONFIG.apiKey}`;
   try {
     const res = await fetch(url);
@@ -193,7 +202,7 @@ export async function getProductById(productId, targetCollection = "rewards_cata
  */
 export async function linkProductToFacebook(productId, fbListingId, fbUrl = null, collection = "rewards_catalog") {
   const options = arguments[4] || {};
-  const targetCol = collection || "rewards_catalog";
+  const targetCol = assertAllowedCollection(collection);
   const updateRelistDate = Boolean(options && options.updateRelistDate);
   const maskParams = [
     "updateMask.fieldPaths=facebookListingId",
@@ -221,31 +230,11 @@ export async function linkProductToFacebook(productId, fbListingId, fbUrl = null
   }
 
   try {
-    let res = await fetch(url, {
+    const res = await fetch(url, {
       method: "PATCH",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ fields })
     });
-
-    // Fallback transparente a colección alternativa si el documento no existe en targetCol (HTTP 404)
-    if (res.status === 404) {
-      const fallbackCol = targetCol === "rewards_catalog" ? "dev_rewards_catalog" : "rewards_catalog";
-      const fallbackUrl = `${BASE_URL}/${fallbackCol}/${productId}?${maskParams.join("&")}&key=${FIREBASE_CONFIG.apiKey}`;
-      const fallbackRes = await fetch(fallbackUrl, {
-        method: "PATCH",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ fields })
-      });
-      if (fallbackRes.ok) {
-        const updated = await fallbackRes.json();
-        console.log(`✓ Enlace Gemelo exitoso en fallback [${fallbackCol}]: Producto ${productId} vinculado a FB #${fbListingId}`);
-        return updated;
-      }
-      if (fallbackRes.status !== 404) {
-        const fallbackErr = await fallbackRes.text();
-        throw new Error(`HTTP ${fallbackRes.status} en fallback [${fallbackCol}]: ${fallbackErr}`);
-      }
-    }
 
     if (!res.ok) {
       const errText = await res.text();
@@ -277,7 +266,7 @@ export async function updateProductPriceFromFacebook(productId, newPriceUsd, new
     fbListingId = newPriceNio;
     newPriceNio = null;
   }
-  const targetCol = collection || "rewards_catalog";
+  const targetCol = assertAllowedCollection(collection);
   const numUsd = Number(Number(newPriceUsd).toFixed(2));
   const numNio = (newPriceNio !== null && newPriceNio !== undefined && Number(newPriceNio) > 0)
     ? Math.round(Number(newPriceNio))
@@ -291,8 +280,7 @@ export async function updateProductPriceFromFacebook(productId, newPriceUsd, new
   // Preservar estado COMBO: nunca degradar un combo a PARTIAL_DISCOUNT al sincronizar precio
   let resolvedRewardType = rewardType === "COMBO" ? "COMBO" : null;
   if (!resolvedRewardType) {
-    const existing = await getProductById(productId, targetCol).catch(() => null)
-      || await getProductById(productId, targetCol === "rewards_catalog" ? "dev_rewards_catalog" : "rewards_catalog").catch(() => null);
+    const existing = await getProductById(productId, targetCol).catch(() => null);
     const hasComboItems = existing && existing.comboData && Array.isArray(existing.comboData.items) && existing.comboData.items.length >= 2;
     if (existing && (existing.rewardType === "COMBO" || existing.reward_type === "COMBO" || (hasComboItems && !existing.dissolvedFromCombo))) {
       resolvedRewardType = "COMBO";
@@ -352,31 +340,11 @@ export async function updateProductPriceFromFacebook(productId, newPriceUsd, new
   }
 
   try {
-    let res = await fetch(url, {
+    const res = await fetch(url, {
       method: "PATCH",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ fields })
     });
-
-    // Fallback transparente a colección alternativa si el documento no existe en targetCol (HTTP 404)
-    if (res.status === 404) {
-      const fallbackCol = targetCol === "rewards_catalog" ? "dev_rewards_catalog" : "rewards_catalog";
-      const fallbackUrl = `${BASE_URL}/${fallbackCol}/${productId}?${maskParams.join("&")}&key=${FIREBASE_CONFIG.apiKey}`;
-      const fallbackRes = await fetch(fallbackUrl, {
-        method: "PATCH",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ fields })
-      });
-      if (fallbackRes.ok) {
-        const updated = await fallbackRes.json();
-        console.log(`✓ Firestore actualizado desde Facebook en fallback [${fallbackCol}]: Producto ${productId} -> $${numUsd} USD / C$ ${numNio} NIO`);
-        return updated;
-      }
-      if (fallbackRes.status !== 404) {
-        const fallbackErr = await fallbackRes.text();
-        throw new Error(`HTTP ${fallbackRes.status} en fallback [${fallbackCol}]: ${fallbackErr}`);
-      }
-    }
 
     if (!res.ok) {
       const errText = await res.text();
@@ -395,7 +363,7 @@ export async function updateProductPriceFromFacebook(productId, newPriceUsd, new
  * Marca un producto como SOLD_OUT en Firestore (activa caducidad visual a 12h)
  */
 export async function markProductSoldFromFacebook(productId, collection = "rewards_catalog") {
-  const targetCol = collection || "rewards_catalog";
+  const targetCol = assertAllowedCollection(collection);
   const maskParams = [
     "updateMask.fieldPaths=status",
     "updateMask.fieldPaths=stock",
@@ -418,30 +386,11 @@ export async function markProductSoldFromFacebook(productId, collection = "rewar
   };
 
   try {
-    let res = await fetch(url, {
+    const res = await fetch(url, {
       method: "PATCH",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ fields })
     });
-
-    // Fallback transparente a colección alternativa si el documento no existe en targetCol (HTTP 404)
-    if (res.status === 404) {
-      const fallbackCol = targetCol === "rewards_catalog" ? "dev_rewards_catalog" : "rewards_catalog";
-      const fallbackUrl = `${BASE_URL}/${fallbackCol}/${productId}?${maskParams.join("&")}&key=${FIREBASE_CONFIG.apiKey}`;
-      const fallbackRes = await fetch(fallbackUrl, {
-        method: "PATCH",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ fields })
-      });
-      if (fallbackRes.ok) {
-        console.log(`✓ Producto ${productId} marcado como SOLD_OUT en colección alternativa [${fallbackCol}] (regla 12h iniciada).`);
-        return true;
-      }
-      if (fallbackRes.status !== 404) {
-        const fallbackErr = await fallbackRes.text();
-        throw new Error(`HTTP ${fallbackRes.status} en fallback [${fallbackCol}]: ${fallbackErr}`);
-      }
-    }
 
     if (!res.ok) {
       const errText = await res.text();
@@ -459,7 +408,7 @@ export async function markProductSoldFromFacebook(productId, collection = "rewar
  * Reactiva un producto como ACTIVE en Firestore si está disponible en Facebook
  */
 export async function reactivateProductInFirestore(productId, collection = "rewards_catalog") {
-  const targetCol = collection || "rewards_catalog";
+  const targetCol = assertAllowedCollection(collection);
   const maskParams = [
     "updateMask.fieldPaths=status",
     "updateMask.fieldPaths=stock",
@@ -493,5 +442,76 @@ export async function reactivateProductInFirestore(productId, collection = "rewa
     console.error("Fallo reactivando producto como activo:", err);
     throw err;
   }
+}
+
+/**
+ * Crea o actualiza un borrador importado desde tienda web (AliExpress/Temu/etc.)
+ * Usa status PENDING_APPROVAL para mantenerse oculto de clientes incluso en clientes cacheados.
+ */
+export async function saveStoreDraft(draftData, targetCollection = "rewards_catalog") {
+  const col = assertAllowedCollection(targetCollection);
+  const docId = String(draftData?.id || ("DRAFT-" + Math.random().toString(36).substring(2, 8).toUpperCase()));
+  const priceUsd = Math.max(0, Math.min(1000000, Number(Number(draftData?.priceUsd || 0).toFixed(2))));
+  const priceNio = Math.max(0, Math.round(Number(draftData?.priceNio || (priceUsd * 37.0))));
+  const images = Array.isArray(draftData?.images)
+    ? draftData.images.filter(u => typeof u === "string" && /^https?:\/\//i.test(u)).slice(0, 20)
+    : [];
+  const now = new Date().toISOString();
+  const title = String(draftData?.title || "Borrador de tienda").slice(0, 200);
+  const desc = String(draftData?.description || "").slice(0, 4000);
+  const rawDesc = String(draftData?.rawDescription || desc).slice(0, 4000);
+
+  const fields = {
+    id: { stringValue: docId },
+    reward_id: { stringValue: docId },
+    title: { stringValue: title },
+    description: { stringValue: desc },
+    rawDescription: { stringValue: rawDesc },
+    raw_description: { stringValue: rawDesc },
+    status: { stringValue: "PENDING_APPROVAL" },
+    isDraft: { booleanValue: true },
+    draftSource: { stringValue: String(draftData?.draftSource || "web_store").slice(0, 64) },
+    sourceUrl: { stringValue: String(draftData?.sourceUrl || "").slice(0, 1000) },
+    rewardType: { stringValue: "PARTIAL_DISCOUNT" },
+    reward_type: { stringValue: "PARTIAL_DISCOUNT" },
+    priceUsd: { doubleValue: priceUsd },
+    price_usd: { doubleValue: priceUsd },
+    priceNio: { integerValue: String(priceNio) },
+    price_nio: { integerValue: String(priceNio) },
+    maxDiscountPct: { integerValue: "0" },
+    max_discount_pct: { integerValue: "0" },
+    maxDiscountUsd: { doubleValue: 0 },
+    max_discount_usd: { doubleValue: 0 },
+    cashToPayUsd: { doubleValue: priceUsd },
+    cash_to_pay_usd: { doubleValue: priceUsd },
+    pointsCost: { integerValue: "0" },
+    points_cost: { integerValue: "0" },
+    stock: { integerValue: String(Math.max(0, Math.round(Number(draftData?.stock ?? 1)))) },
+    initialStock: { integerValue: String(Math.max(1, Math.round(Number(draftData?.initialStock ?? 1)))) },
+    isUnique: { booleanValue: true },
+    imageUrl: { stringValue: images[0] || "" },
+    image_url: { stringValue: images[0] || "" },
+    images: {
+      arrayValue: {
+        values: images.map(u => ({ stringValue: u }))
+      }
+    },
+    syncSource: { stringValue: "extension_store_draft" },
+    createdAt: { timestampValue: draftData?.createdAt || now },
+    updatedAt: { timestampValue: now },
+    updated_at: { timestampValue: now }
+  };
+
+  const url = `${BASE_URL}/${col}/${encodeURIComponent(docId)}?key=${FIREBASE_CONFIG.apiKey}`;
+  const res = await fetch(url, {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ fields })
+  });
+  if (!res.ok) {
+    const errText = await res.text();
+    throw new Error(`HTTP ${res.status} en [${col}]: ${errText}`);
+  }
+  return { id: docId, collection: col, ...draftData, images, imageUrl: images[0] || "", priceUsd, priceNio };
 }
 

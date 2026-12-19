@@ -208,8 +208,13 @@ export class AdminViewModel {
   async addReward(productData) {
     const title = (productData.title || "").trim();
     if (!title) throw new Error("El título del producto es obligatorio.");
+    const isPartial = productData.rewardType === "PARTIAL_DISCOUNT";
     const cost = Number(productData.pointsCost);
-    if (isNaN(cost) || cost <= 0) throw new Error("El costo en puntos debe ser mayor a 0.");
+    const maxPct = isPartial ? (Number(productData.maxDiscountPct) || 0) : 0;
+    const isFlatPrice = isPartial && maxPct <= 0;
+    if (isNaN(cost) || cost < 0 || (!isFlatPrice && !productData.isDraft && cost === 0)) {
+      throw new Error(isFlatPrice ? "El costo en puntos no puede ser negativo." : "El costo en puntos debe ser mayor a 0.");
+    }
     const stock = Number(productData.stock);
     if (isNaN(stock) || stock < 0) throw new Error("El stock no puede ser negativo.");
 
@@ -220,18 +225,22 @@ export class AdminViewModel {
       imgs = [String(productData.imageUrl).trim()];
     }
 
-    const isPartial = productData.rewardType === "PARTIAL_DISCOUNT";
     const reward = new RewardModel({
       id: productData.id || ("REW-" + Math.random().toString(36).substring(2, 8).toUpperCase()),
       title,
       rewardType: isPartial ? "PARTIAL_DISCOUNT" : "FREE_REWARD",
       priceUsd: isPartial ? (Number(productData.priceUsd) || 0) : 0,
       priceNio: Number(productData.priceNio) || Math.round((Number(productData.priceUsd) || 0) * 37.0),
-      maxDiscountPct: isPartial ? (Number(productData.maxDiscountPct) || 0) : 0,
+      maxDiscountPct: maxPct,
       maxDiscountUsd: isPartial ? (Number(productData.maxDiscountUsd) || 0) : 0,
       cashToPayUsd: isPartial ? (Number(productData.cashToPayUsd) || 0) : 0,
-      pointsCost: cost,
+      pointsCost: isFlatPrice ? 0 : cost,
       stock,
+      status: productData.status || (productData.isDraft ? "PENDING_APPROVAL" : (stock > 0 ? "ACTIVE" : "SOLD_OUT")),
+      isDraft: Boolean(productData.isDraft),
+      draftSource: productData.draftSource || "",
+      sourceUrl: productData.sourceUrl || "",
+      syncSource: productData.syncSource || "",
       imageUrl: imgs[0] || (productData.imageUrl || "").trim(),
       images: imgs,
       description: (productData.description || "").trim(),
