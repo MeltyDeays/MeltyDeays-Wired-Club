@@ -25,6 +25,8 @@ yarn.lock
 
 # Local Agent Workspace & Tools
 .agents/
+.antigravityignore
+.codegraph/
 scratch/
 graphify-out/
 ai-review-report.md
