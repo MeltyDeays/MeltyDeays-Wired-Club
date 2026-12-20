@@ -1643,13 +1643,27 @@ Responde ÚNICAMENTE un objeto JSON válido con las claves: "marketTitle", "comb
         const rawCol = request.collection || stored?.targetCollection || "rewards_catalog";
         const col = rawCol === "dev_rewards_catalog" ? "dev_rewards_catalog" : "rewards_catalog";
         const env = stored?.haibaneSyncEnv || (col.startsWith("dev_") ? "DEV" : "PROD");
-        const draft = normalizeStoreDraftPayload(request.rawProduct || {}, request.sourceUrl || "");
+        const productName = String(request.productName || request.rawProduct?.optionalProductName || request.rawProduct?.productName || "").trim();
+        const extrasList = Array.isArray(request.extras_lista)
+          ? request.extras_lista.map(x => String(x || "").trim().replace(/\.+$/g, "").trim()).filter(Boolean)
+          : (Array.isArray(request.rawProduct?.extrasList) ? request.rawProduct.extrasList : []);
+        const draft = normalizeStoreDraftPayload({
+          ...(request.rawProduct || {}),
+          ...(productName ? { optionalProductName: productName } : {}),
+          ...(extrasList.length > 0 ? { extrasList } : {})
+        }, request.sourceUrl || "");
+        if (extrasList.length > 0) draft.extrasList = extrasList;
+        if (productName) draft.optionalProductName = productName;
+
+        const scrapedTitle = cleanStoreTitle(request.rawProduct?.title || request.titulo || "", draft.draftSource);
+        const effectiveTitle = productName || draft.title;
+        const rawDescInput = String(request.descripcion_cruda || draft.rawDescription || scrapedTitle || effectiveTitle).trim();
 
         // Limpieza IA opcional de descripción; si falla o expira, conserva viñetas extraídas
         const aiEndpoint = (stored?.aiCopyEndpoint && /^https?:\/\//i.test(stored.aiCopyEndpoint))
           ? stored.aiCopyEndpoint
           : "https://meltydeays-wired-club.vercel.app/api/groq-copy";
-        if ((draft.rawDescription && draft.rawDescription.length >= 10) || (draft.title && draft.title.length >= 6)) {
+        if ((rawDescInput && rawDescInput.length >= 10) || (effectiveTitle && effectiveTitle.length >= 6)) {
           const controller = new AbortController();
           const timer = setTimeout(() => controller.abort(), 55000);
           try {
@@ -1658,23 +1672,40 @@ Responde ÚNICAMENTE un objeto JSON válido con las claves: "marketTitle", "comb
               headers: { "Content-Type": "application/json" },
               body: JSON.stringify({
                 action: "clean-catalog-description",
-                title: draft.title,
+                title: effectiveTitle,
+                titulo: effectiveTitle,
                 brand: draft.detectedBrand || draft.brand || "",
                 variant: draft.variant || "",
-                description: draft.rawDescription || draft.title
+                description: rawDescInput,
+                descripcion_cruda: rawDescInput,
+                extras_lista: extrasList,
+                ...(productName ? { productName } : {}),
+                ...(scrapedTitle && productName && scrapedTitle !== productName ? { scrapedTitle } : {})
               }),
               signal: controller.signal
             });
             if (aiRes.ok) {
               const aiData = await aiRes.json();
-              const cleaned = aiData?.catalogDescription || aiData?.cleanedDescription || "";
+              const cleaned = aiData?.descripcion || aiData?.catalogDescription || aiData?.cleanedDescription || "";
+              const cleanTitleOut = aiData?.titulo_limpio || aiData?.suggestedTitle || "";
+              const rawTagsOut = Array.isArray(aiData?.etiquetas)
+                ? aiData.etiquetas
+                : (Array.isArray(aiData?.seoTags) ? aiData.seoTags : (Array.isArray(aiData?.tags) ? aiData.tags : []));
+              const normalizedTags = rawTagsOut
+                .map(t => normalizeSeoTag(t))
+                .filter(Boolean)
+                .slice(0, 10);
+              if (normalizedTags.length > 0) {
+                draft.seoTags = normalizedTags;
+                draft.tags = normalizedTags;
+              }
               // Solo sobrescribir specs/título si respondió un modelo IA real (no el fallback genérico)
               if (aiData?.aiProvider) {
                 if (cleaned && cleaned.trim().length >= 20) {
                   draft.description = cleaned.trim().slice(0, 4000);
                 }
-                if (typeof aiData.suggestedTitle === "string" && aiData.suggestedTitle.trim().length >= 4) {
-                  const nextTitle = cleanStoreTitle(aiData.suggestedTitle.trim(), draft.draftSource);
+                if (typeof cleanTitleOut === "string" && cleanTitleOut.trim().length >= 4) {
+                  const nextTitle = cleanStoreTitle(cleanTitleOut.trim(), draft.draftSource);
                   if (nextTitle.length >= 4) draft.title = nextTitle;
                 }
                 if (typeof aiData.detectedBrand === "string" && aiData.detectedBrand.trim().length >= 2) {

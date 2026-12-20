@@ -23,8 +23,18 @@ export default async function handler(req, res) {
   }
   const safeBody = (parsedBody && typeof parsedBody === "object") ? parsedBody : {};
   const action = String(safeBody.action || "marketplace-listing");
-  const title = String(safeBody.title || "");
-  const description = String(safeBody.description || "");
+  const rawInputTitle = safeBody.titulo !== undefined ? safeBody.titulo : safeBody.title;
+  const rawInputDesc = safeBody.descripcion_cruda !== undefined ? safeBody.descripcion_cruda : safeBody.description;
+  const optionalProductName = String(safeBody.productName || safeBody.optionalProductName || "").replace(/\s+/g, " ").trim().slice(0, 200);
+  const scrapedTitleInput = String(safeBody.scrapedTitle || "").replace(/\s+/g, " ").trim().slice(0, 200);
+  const rawExtrasInput = safeBody.extras_lista !== undefined ? safeBody.extras_lista : safeBody.extrasList;
+  const extrasList = Array.isArray(rawExtrasInput)
+    ? rawExtrasInput.map(x => String(x || "").trim().replace(/\.+$/g, "").trim()).filter(Boolean).slice(0, 25)
+    : (typeof rawExtrasInput === "string" && rawExtrasInput.trim()
+      ? rawExtrasInput.split(",").map(x => x.trim().replace(/\.+$/g, "").trim()).filter(Boolean).slice(0, 25)
+      : []);
+  const title = optionalProductName || String(rawInputTitle || "");
+  const description = String(rawInputDesc || "");
   const category = String(safeBody.category || "");
   const brand = String(safeBody.brand || "").trim();
   const variant = String(safeBody.variant || "").trim();
@@ -393,15 +403,18 @@ export default async function handler(req, res) {
     return null;
   }
 
-  // MODO 1: Limpieza y estructuración técnica para Catálogo Web (Facebook / Tiendas -> Web)
+  // MODO 1: Limpieza y estructuración técnica para Catálogo Web (System Prompt Universal Adaptativo JSON)
   if (action === "clean-catalog-description") {
-    const cleanInputTitle = title
+    const cleanTitleText = (rawStr) => String(rawStr || "")
       .replace(/([a-záéíóúñ0-9])(Almac[eé]n\s+local|Sin\s+cargos|Entrega\s+m[aá]s|Env[ií]o\s+gratis|Local\s+warehouse|Fastest\s+delivery|Free\s+shipping)/gi, "$1 $2")
       .replace(/sin\s+cargos?\s+por\s+importaci[oó]n|no\s+import\s+charges?|almac[eé]n\s+local|local\s+warehouse|entrega\s+m[aá]s\s+r[aá]pida\s*:?\s*\d*\s*d[ií]as?\s*h[aá]biles?|fastest\s+delivery\s*:?\s*\d*\s*business\s*days?|env[ií]o\s+(?:gratis|r[aá]pido)|free\s+shipping|oferta\s+rel[aá]mpago|m[aá]s\s+vendido|tienda\s+oficial\s+de\s+[^\s|•,]+/gi, " ")
       .replace(/\s*[-|–—]\s*(AliExpress|Temu|Amazon(\.[a-z.]+)?|eBay|SHEIN).*$/i, "")
       .replace(/\s{2,}/g, " ")
       .replace(/^[\s\-–—:|•,.;/]+|[\s\-–—:|•,.;/]+$/g, "")
-      .trim() || title.trim();
+      .trim();
+
+    const cleanInputTitle = cleanTitleText(title) || title.trim();
+    const cleanScrapedTitle = cleanTitleText(scrapedTitleInput || (optionalProductName ? rawInputTitle : ""));
 
     const extractBrandDeterministic = () => {
       const genericBrandRe = /^(?:temu|aliexpress|amazon|ebay|shein|wish|shop\d+|store\d+|seller\d*|gen[eé]ric[oa]?|generic|sin\s+marca|unbranded|oem|odm|no\s+brand|ningun[oa]?|velsa)$/i;
@@ -416,7 +429,7 @@ export default async function handler(req, res) {
       const explicitCand = sanitizeCand(brand);
       if (explicitCand) return explicitCand;
 
-      const officialMatch = `${title}\n${description}`.match(/(?:tienda\s+oficial\s+de|official\s+store\s+(?:of|by)|visita\s+la\s+tienda\s+de)\s+([A-Za-z0-9À-ÿ&+\-._]{2,30})/i);
+      const officialMatch = `${title}\n${cleanScrapedTitle}\n${description}`.match(/(?:tienda\s+oficial\s+de|official\s+store\s+(?:of|by)|visita\s+la\s+tienda\s+de)\s+([A-Za-z0-9À-ÿ&+\-._]{2,30})/i);
       if (officialMatch) {
         const cleanOfficial = sanitizeCand(officialMatch[1]);
         if (cleanOfficial) return cleanOfficial;
@@ -456,12 +469,123 @@ export default async function handler(req, res) {
 
     const fallbackBrand = extractBrandDeterministic();
     const fallbackSuggestedTitle = (() => {
+      if (optionalProductName) {
+        return cleanInputTitle.slice(0, 110);
+      }
       let base = cleanInputTitle.slice(0, 90).trim();
       if (fallbackBrand && !new RegExp(`\\b${fallbackBrand.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\b`, "i").test(base)) {
         base = `${base} ${fallbackBrand}`.trim();
       }
       return base.slice(0, 110);
     })();
+
+    const cleanTagString = (rawTag) => String(rawTag || "")
+      .toLowerCase()
+      .normalize("NFD")
+      .replace(/[\u0300-\u036f]/g, "")
+      .replace(/[^a-z0-9\s]/g, " ")
+      .replace(/\s+/g, " ")
+      .trim()
+      .slice(0, 32);
+
+    const normalizeAdaptiveTags = (rawTags, ctx = {}) => {
+      const out = [];
+      const seen = new Set();
+      const pushTag = (cand) => {
+        const clean = cleanTagString(cand);
+        if (!clean || clean.length < 2) return;
+        const words = clean.split(/\s+/).filter(Boolean);
+        if (words.length === 0 || words.length > 4) return;
+        if (seen.has(clean)) return;
+        seen.add(clean);
+        out.push(clean);
+      };
+
+      for (const t of Array.isArray(rawTags) ? rawTags : []) {
+        pushTag(t);
+        if (out.length >= 10) break;
+      }
+
+      if (out.length < 6) {
+        const stop = new Set(["para", "con", "por", "las", "los", "una", "uno", "del", "que", "nuevo", "nueva", "original", "oferta", "regalo", "alta", "calidad", "the", "and", "for", "with"]);
+        const baseWords = cleanTagString(`${ctx.title || ""} ${ctx.category || ""}`)
+          .split(/\s+/)
+          .filter(w => w.length >= 3 && !stop.has(w));
+        if (ctx.brand) pushTag(ctx.brand);
+        if (baseWords.length >= 2) pushTag(`${baseWords[0]} ${baseWords[1]}`);
+        if (baseWords.length >= 3) pushTag(`${baseWords[0]} ${baseWords[2]}`);
+        for (const ext of Array.isArray(ctx.extrasList) ? ctx.extrasList : []) {
+          pushTag(ext);
+          if (out.length >= 10) break;
+        }
+        const heuristicTags = buildFallbackSeoTags(ctx.title || "", ctx.description || "", ctx.category || "", ctx.brand || "");
+        for (const ht of heuristicTags) {
+          pushTag(ht);
+          if (out.length >= 10) break;
+        }
+        for (const w of baseWords) {
+          pushTag(w);
+          if (out.length >= 10) break;
+        }
+        for (const genericTag of ["producto nuevo", "catalogo wired club", "tienda fisica", "garantia nicaragua", "compra segura", "envios nicaragua"]) {
+          if (out.length >= 6) break;
+          pushTag(genericTag);
+        }
+      }
+
+      return out.slice(0, 10);
+    };
+
+    const getExtraItemEmoji = (itemText = "") => {
+      const t = String(itemText || "").toLowerCase();
+      if (/base|dock|soporte|stand|torre/i.test(t)) return "🔌";
+      if (/carcasa|funda|estuche|case|protector|mica/i.test(t)) return "🛡️";
+      if (/dongle|receptor|adaptador|usb|bluetooth|antena/i.test(t)) return "📡";
+      if (/cable|cargador|bater[ií]a|pila|fuente/i.test(t)) return "🔋";
+      if (/manual|gu[ií]a|tarjeta|sticker/i.test(t)) return "📄";
+      return "🎁";
+    };
+
+    const formatExtraBullet = (itemText = "") => {
+      const clean = String(itemText || "").trim().replace(/\.+$/g, "").trim();
+      if (!clean) return "";
+      const cap = clean.charAt(0).toUpperCase() + clean.slice(1);
+      return `• ${getExtraItemEmoji(clean)} ${cap}`;
+    };
+
+    const hasPackageHintInSource = (srcText = "") =>
+      /\b(?:incluye|contenido\s+del\s+paquete|en\s+la\s+caja|paquete\s+incluye|package\s+includes?|in\s+the\s+box|viene\s+con|trae)\b/i.test(String(srcText || ""));
+
+    const ensurePackageSectionAndExtras = (descText, prodTitle, sourceText, extras) => {
+      let out = stripIrrelevantSpecLines(descText);
+      const hasReviewAlert = /⚠️\s*Revisar\s+en\s+im[aá]genes\s*:/i.test(out);
+      const hasPkgHeader = /(?:📦\s*)?(?:\*\*)?Contenido\s+del\s+paquete\s*:?(?:\*\*)?/i.test(out);
+
+      if (Array.isArray(extras) && extras.length > 0) {
+        const missingExtras = extras.filter(ext => {
+          const normExt = cleanTagString(ext);
+          if (!normExt) return false;
+          return !cleanTagString(out).includes(normExt);
+        });
+        if (!hasPkgHeader) {
+          const pkgLines = [
+            `📦 **Contenido del paquete:**`,
+            `• 📦 ${prodTitle || "Producto principal"}`,
+            ...extras.map(formatExtraBullet).filter(Boolean)
+          ];
+          out = `${out}\n\n${pkgLines.join("\n")}`.trim();
+        } else if (missingExtras.length > 0) {
+          out = `${out}\n${missingExtras.map(formatExtraBullet).filter(Boolean).join("\n")}`.trim();
+        }
+      } else if (!hasPackageHintInSource(sourceText) && !hasReviewAlert) {
+        if (!hasPkgHeader) {
+          out = `${out}\n\n📦 **Contenido del paquete:**\n⚠️ Revisar en imágenes: [Confirmar accesorios incluidos en la caja]`.trim();
+        } else {
+          out = `${out}\n⚠️ Revisar en imágenes: [Confirmar accesorios incluidos en la caja]`.trim();
+        }
+      }
+      return out;
+    };
 
     const cleanRawLines = (description || "")
       .split(/\r?\n/)
@@ -473,12 +597,29 @@ export default async function handler(req, res) {
       ? cleanRawLines.map(l => (l.includes(":") ? `• ${l}` : `• Especificación: ${l}`)).join("\n")
       : `• Estado: Artículo original verificado físicamente en tienda\n• Garantía: Cobertura oficial MeltyDeays por 30 días`;
 
-    const fallbackDesc = `${fallbackSuggestedTitle}${variant ? ` (${variant})` : ""} verificado para miembros The Wired Club.\n${fallbackBullets}`;
+    const fallbackIntro = extrasList.length > 0
+      ? `✨ ${fallbackSuggestedTitle}${variant ? ` (${variant})` : ""}. Incluye ${extrasList.join(", ")} sin costo adicional.`
+      : `✨ ${fallbackSuggestedTitle}${variant ? ` (${variant})` : ""} verificado para miembros The Wired Club.`;
+    const fallbackBaseDesc = `${fallbackIntro}\n**Especificaciones principales**\n${fallbackBullets}`;
+    const fallbackDesc = ensurePackageSectionAndExtras(fallbackBaseDesc, fallbackSuggestedTitle, `${title} ${description}`, extrasList);
+    const fallbackTags = normalizeAdaptiveTags([], {
+      title: fallbackSuggestedTitle,
+      description,
+      category,
+      brand: fallbackBrand,
+      extrasList
+    });
 
     if (GROQ_KEYS.length === 0 && OPENROUTER_KEYS.length === 0 && !OMNIROUTE_KEY) {
       return res.status(200).json({
+        titulo_limpio: fallbackSuggestedTitle,
+        descripcion: fallbackDesc,
+        etiquetas: fallbackTags,
         catalogDescription: fallbackDesc,
         suggestedTitle: fallbackSuggestedTitle,
+        cleanedDescription: fallbackDesc,
+        seoTags: fallbackTags,
+        tags: fallbackTags,
         detectedBrand: fallbackBrand,
         researchUsed: false
       });
@@ -490,41 +631,97 @@ export default async function handler(req, res) {
       ? `${researchTarget.brand}${researchTarget.exactModel ? ` ${researchTarget.exactModel}` : ""}`.trim()
       : "";
 
-    const specsInstruction = researchNotes
-      ? `   - Siguientes líneas: Entre 8 y 12 viñetas técnicas de alto valor con el formato exacto "• Nombre del atributo: Detalle técnico" (ej. "• Joysticks: TMR Hall Effect", nunca uses la palabra literal "Categoría"), combinando las especificaciones extraídas y los datos verificados de la investigación web estrictamente para "${exactLabel}". NO mezcles características de modelos hermanos u otras variantes (por ejemplo, si el modelo es KP20, NO atribuyas funciones exclusivas de KP40 ni viceversa).`
-      : `   - Siguientes líneas: Viñetas técnicas claras y bien redactadas en español con el formato exacto "• Nombre del atributo: Detalle técnico" (nunca escribas la palabra literal "Categoría"), utilizando ÚNICAMENTE los datos reales extraídos de la publicación (producto genérico o sin coincidencia exacta verificada).`;
+    const zeroHallucinationPolicy = optionalProductName
+      ? `- NOMBRE PRINCIPAL PROPORCIONADO POR EL ADMINISTRADOR: "${optionalProductName}". Úsalo como producto/modelo principal en \`titulo_limpio\` y en la ficha. No lo sustituyas por otro modelo.`
+      : `- CERO ALUCINACIONES DE MODELO (CRÍTICO): El campo opcional de nombre de producto viene VACÍO. Tienes ESTRICTAMENTE PROHIBIDO inventar, adivinar o completar códigos de modelo, versiones, ediciones o marcas que NO aparezcan literalmente en Título crudo, Marca, Variante, Descripción raspada, \`extras_lista\` o Investigación verificada del modelo exacto.`;
 
-    const cleanSystemPrompt = `Eres el catalogador técnico oficial de "MeltyDeays · The Wired Club".
-Tu tarea es normalizar productos de cualquier categoría (gaming, audio, energía/cargadores, redes, belleza, hogar, accesorios, herramientas) para nuestro catálogo web en español.
+    const researchGuidance = researchNotes
+      ? `- NOTAS TÉCNICAS INVESTIGADAS PARA "${exactLabel}": Integra únicamente los datos verificados que correspondan estrictamente a "${exactLabel}" (prohibido mezclar características de modelos hermanos u otras variantes).`
+      : `- SIN INVESTIGACIÓN EXTERNA CONFIRMADA: Utiliza exclusivamente los datos presentes en Título crudo, Descripción raspada, Variante y \`extras_lista\`.`;
 
-DEVUELVE ÚNICAMENTE UN OBJETO JSON VÁLIDO con estas 3 claves exactas:
-1. "suggestedTitle": Título comercial, conciso y profesional en español (máx. 80 caracteres) que incluya la marca real si existe (ej: "Mando Inalámbrico BEITONG KP20"). PROHIBIDO incluir badges de envío, importación, almacén local, días hábiles o promociones.
-2. "detectedBrand": Marca oficial real del producto (ej: "BEITONG"). Si no aparece LITERAL en los datos enviados, devuelve "" (PROHIBIDO inventar o adivinar marcas; nunca devuelvas "Temu", "AliExpress", "Shop123" ni vendedores genéricos).
-3. "catalogDescription": Ficha técnica en español con la siguiente estructura exacta:
-   - Primera línea: Resumen breve, profesional y atractivo del producto.
-${specsInstruction}
-   - Prioriza siempre cubrir detalles técnicos clave de la categoría que las publicaciones suelen omitir cuando estén confirmados:
-     • Mandos/Gamepads: joysticks (Hall Effect/TMR/ALPS), tipo de botones y cruceta (mecánicos/membrana/táctiles), gatillos y bloqueo físico (trigger locks), botones traseros programables (ej. 2 botones traseros) y soporte de macros/mapeo, tasa de sondeo (Hz), batería (mAh), estado real de base de carga/accesorios según variante (si ni "Variante seleccionada" ni "Título crudo"/"Especificaciones y texto extraído" mencionan explícitamente "con base", "with dock", "charging dock", "torre de carga" o "bundle", NO afirmes que incluye base/torre de carga; indica "Compatible con base de carga (opcional / según variante)"), giroscopio, conectividad y compatibilidad.
-     • Audio: drivers, cancelación ANC/ENC, códecs, versión Bluetooth/multipunto, autonomía/carga rápida, resistencia IPX.
-     • Cargadores/Energía: tecnología GaN, potencia total y por puerto (W), protocolos (PD/PPS/QC), protecciones, compatibilidad.
-     • Redes/Belleza/Hogar/Herramientas: estándar/tecnología principal, potencia/niveles/pulsos/RPM, capacidad/voltaje/batería, cabezales/accesorios y compatibilidad.
+    const cleanSystemPrompt = `Eres un especialista senior en e-commerce y copywriting para Latinoamérica, experto en redactar fichas de productos de CUALQUIER categoría (electrónica, gaming, hogar, herramientas, movilidad, juguetes, belleza, accesorios, etc.).
 
-REGLAS ESTRICTAS:
-- PROHIBIDO inventar marcas, cifras, capacidades, watts, mAh, accesorios (como afirmar "incluye base/torre de carga" cuando la variante/título/texto extraído no indica "con base", "with dock", "charging dock", "torre de carga" o "bundle") o mezclar modelos distintos que no estén en los datos extraídos ni confirmados en la investigación web del modelo exacto.
-- PROHIBIDO incluir: "Origen", "País de origen", "Lugar de origen", "Procedencia", "Guangdong", "China", "ID del artículo", "Item ID", "Químico de alta preocupación", "Certificación", precios, monedas ($/C$/USD/NIO), teléfonos, enlaces, WhatsApp, lugares de entrega, "Sin cargos por importación", "Almacén local", "Entrega más rápida", "Envío gratis", cupones, ofertas relámpago o reseñas.`;
+Tu misión es transformar el Título crudo, la Descripción raspada (sin importar lo desordenada o mal traducida que esté) y la lista de accesorios/notas extra del administrador (\`extras_lista\`, donde cada elemento representa un accesorio o beneficio adicional incluido) en una ficha comercial impecable, clara, visual y lista para vender.
+
+Responde ÚNICAMENTE con un objeto JSON válido con esta estructura exacta (sin bloques markdown \`\`\`json ni texto fuera del JSON):
+{
+  "titulo_limpio": "...",
+  "descripcion": "...",
+  "etiquetas": ["...", "..."]
+}
+
+REGLAS UNIVERSALES POR CAMPO:
+
+### 1. REGLAS PARA \`titulo_limpio\` (Fórmula rápida y universal):
+- Elimina todo el spam SEO, palabras repetidas, adjetivos de relleno ("nuevo", "original", "alta calidad", "oferta", "para regalo") y listas largas de compatibilidad.
+- Elimina badges de tienda/envío ("Sin cargos por importación", "Almacén local", "Entrega más rápida", "Envío gratis", "| Temu", "- AliExpress").
+- Aplica estrictamente esta fórmula corta y comercial:
+  **[Tipo de Producto] + [Marca] + [Modelo / Variante principal]**
+- Ejemplos adaptados a distintas categorías:
+  * "Nuevo controlador inalámbrico Beitong KP20 Bluetooth 2.4G..." -> **"Mando Inalámbrico Beitong KP20"**
+  * "Taladro percutor inalámbrico Deko 20V con 2 baterías..." -> **"Taladro Percutor Deko 20V"**
+  * "Coche eléctrico montable para niños 12V control remoto..." -> **"Carro Eléctrico Montable 12V"**
+  * Si no hay marca visible, usa: **[Tipo de Producto] + [Característica clave o Modelo]**.
+
+### 2. REGLAS PARA \`descripcion\` (Adaptativa, Visual con Emojis y Cero Tecnicismos Confusos):
+- **A. Gancho Inicial (Máx. 2 líneas):**
+  * Abre con 1 emoji llamativo (ej. ✨, 🚀 o 🔥) seguido de una frase directa enfocada en **el beneficio principal y quién lo va a disfrutar o aprovechar**. No repitas especificaciones aquí.
+  * **Prioridad de \`extras_lista\`:** Si \`extras_lista\` contiene elementos (ej. \`["base de carga", "carcasa", "dongle"]\`), menciónalos de forma atractiva aquí mismo como un gran valor agregado incluido por el mismo precio (ej. *"Incluye base de carga, carcasa protectora y dongle receptor sin costo adicional"*).
+- **B. Limpieza y Corrección de Traducciones (Adaptable a cualquier rubro):**
+  * Elimina relleno SEO y corrige traducciones literales del inglés/chino al español natural de Latinoamérica.
+  * Ejemplos de referencia: "tapas de llaves" -> **Keycaps**, "intercambio en caliente" -> **Switches hot-swappable**, "botón giratorio" -> **Perilla multifunción**, "orejeras" -> **Almohadillas**, "sin conductor" -> **Plug and play (sin drivers)**, "sin escobillas" -> **Motor Brushless (sin escobillas)**, "grado alimenticio" -> **Material libre de BPA / grado alimenticio**.
+- **C. Traducción Universal de Tecnicismos a Beneficios Reales (Regla de Oro):**
+  * Sin importar la categoría del producto, el comprador promedio no entiende siglas ni términos técnicos. Cada vez que detectes un tecnicismo o especificación avanzada, **conserva el término correcto y añade inmediatamente entre paréntesis su utilidad práctica en palabras simples** (máx. 8-10 palabras).
+  * Ejemplos transversales:
+    - Gaming/PC: \`Hot-swappable (cambia los switches fácilmente sin soldar)\`, \`NKRO (registra todas las teclas al mismo tiempo sin bloqueos)\`, \`Hall Effect (sensores magnéticos precisos que evitan desgaste/drift)\`.
+    - Energía/Carga: \`Tecnología GaN (carga más rápida y fría en tamaño compacto)\`, \`Batería 12V (mayor fuerza y autonomía de uso continuo)\`.
+    - Herramientas/Hogar: \`Motor Brushless (mayor potencia, menos ruido y más vida útil)\`, \`Certificación IP67 (resistente al polvo y sumergible en agua)\`, \`Acero inoxidable 304 (alta resistencia a la corrosión y fácil limpieza)\`.
+- **D. Agrupación Dinámica y Emoji Contextual por Especificación (Obligatorio):**
+  * Adapta los 2 o 3 subgrupos en negrita según lo que sea el producto (ej. para electrónica: **Rendimiento**, **Diseño**, **Conectividad**; para un juguete/vehículo: **Potencia y Batería**, **Seguridad y Diseño**, **Funciones Extra**; para hogar/herramientas: **Potencia y Uso**, **Materiales y Medidas**).
+  * **FORMATO CONSISTENTE PARA EL PARSEADOR (OBLIGATORIO):** Emite cada encabezado de subgrupo en su PROPIA línea aislado y envuelto exactamente en negrita sin valor a la derecha, así: \`**Nombre del Subgrupo**\` (por ejemplo: \`**Rendimiento y Experiencia**\`, \`**Diseño y Construcción**\`, \`**Conectividad y Compatibilidad**\`, \`**Potencia y Batería**\`, \`**Materiales y Medidas**\`). Nunca escribas datos después de \`:\` en la línea del encabezado.
+  * **Un emoji por cada viñeta:** Cada línea de especificación debajo del subgrupo debe iniciar con **1 solo emoji que represente exactamente el dato de esa línea** para entenderlo de un vistazo, seguido de la etiqueta en negrita.
+  * Formato exacto: \`[Emoji] **Etiqueta:** Dato preciso + explicación práctica si es técnico\`
+  * Selecciona siempre el emoji más intuitivo según el dato:
+    - ⚡ / 🔋 Batería, voltaje, potencia, carga o velocidad
+    - 🎮 / ⌨️ / 🛠️ Controles, modos de uso o funciones principales
+    - 🌈 / 💡 / 🖥️ Iluminación, pantalla o indicadores
+    - 🔌 / 📡 Cables, Bluetooth, Wi-Fi, puertos o alcance
+    - 📏 / ⚖️ / 🧱 Dimensiones, peso, capacidad o materiales
+    - 🛡️ / 💧 / 🔒 Seguridad, certificaciones o resistencia
+- **E. Sinceridad y Variantes:**
+  * Si el texto menciona opciones distintas (colores, tallas, capacidades, tipos de switch), aclara \`(según variante)\`.
+  * Diferencia estrictamente entre luces **Multicolor / Rainbow** y **RGB** según el texto.
+- **F. Sección Final "📦 Contenido del paquete:" (Integración de \`extras_lista\`):**
+  * Emite el encabezado exactamente en su propia línea como \`📦 **Contenido del paquete:**\`.
+  * Incluye primero el producto principal, luego lo que mencione el texto crudo y agrega **cada elemento de \`extras_lista\` como una viñeta individual limpia**, capitalizada, sin puntos finales innecesarios y con su propio emoji acorde (por ejemplo, si \`extras_lista\` trae \`["base de carga", "carcasa", "dongle"]\`, genera viñetas separadas como: \`🔌 Base de carga\`, \`🛡️ Carcasa protectora\`, \`📡 Dongle receptor\`).
+  * Si hay conflicto entre el texto crudo y \`extras_lista\`, \`extras_lista\` tiene prioridad absoluta.
+  * Si ni el texto original ni \`extras_lista\` mencionan qué incluye la caja, añade al final esta alerta exacta para revisión rápida:
+    \`⚠️ Revisar en imágenes: [Confirmar accesorios incluidos en la caja]\`
+- **G. Cero Alucinaciones y Exclusión de Ruido:**
+  * Nunca inventes medidas, pesos, capacidades, voltajes ni accesorios que no estén respaldados por el texto recibido o por \`extras_lista\`. Si un dato no aparece, simplemente omítelo.
+  * PROHIBIDO incluir: "Origen", "País de origen", "Lugar de origen", "Procedencia", "Guangdong", "China", "ID del artículo", "Item ID", "Químico de alta preocupación", precios, monedas ($/C$/USD/NIO), teléfonos, WhatsApp, enlaces o reseñas.
+${zeroHallucinationPolicy}
+${researchGuidance}
+
+### 3. REGLAS PARA \`etiquetas\` (Tags SEO y Buscador Interno):
+- Genera entre **6 y 10 etiquetas** cortas, en minúsculas y sin caracteres especiales, adaptadas a la categoría del producto (incluyendo también términos clave de los accesorios en \`extras_lista\` si aportan valor de búsqueda).
+- Incluye: tipo de producto, categoría general, marca, modelo, uso principal y sinónimos comunes en Latinoamérica.`;
 
     const userContext = [
-      `Título crudo: ${cleanInputTitle || title}`,
-      category ? `Categoría reportada: ${category}` : "",
-      brand ? `Marca detectada en tienda: ${brand}` : "",
-      variant ? `Variante seleccionada: ${variant}` : "",
-      `Especificaciones y texto extraído:\n${description || cleanInputTitle || title}`,
-      researchNotes ? `Información técnica investigada en la web para referencia (únicamente usar datos verificados del modelo exacto ${exactLabel}):\n${researchNotes}` : ""
+      `titulo: ${cleanInputTitle || title}`,
+      optionalProductName ? `productName (nombre real proporcionado): ${optionalProductName}` : "productName: (vacío — prohibido inventar modelo)",
+      cleanScrapedTitle && cleanScrapedTitle !== cleanInputTitle ? `titulo_raspado_referencia: ${cleanScrapedTitle}` : "",
+      category ? `categoría: ${category}` : "",
+      brand ? `marca_detectada: ${brand}` : "",
+      variant ? `variante: ${variant}` : "",
+      `extras_lista: ${JSON.stringify(extrasList)}`,
+      `descripcion_cruda:\n${description || cleanInputTitle || title}`,
+      researchNotes ? `Información técnica verificada en la web (solo usar datos del modelo exacto ${exactLabel}):\n${researchNotes}` : ""
     ].filter(Boolean).join("\n");
 
     const aiRes = await callAiCascade({
       temperature: 0.2,
-      maxTokens: 1500,
+      maxTokens: 1600,
       expectJson: true,
       messages: [
         { role: "system", content: cleanSystemPrompt },
@@ -532,25 +729,54 @@ REGLAS ESTRICTAS:
       ]
     });
 
-    if (aiRes?.parsed && typeof aiRes.parsed.catalogDescription === "string" && aiRes.parsed.catalogDescription.trim().length > 20) {
-      const sourceTextLower = `${brand} ${title} ${description}`.toLowerCase();
+    const parsedAiDesc = aiRes?.parsed
+      ? String(aiRes.parsed.descripcion || aiRes.parsed.catalogDescription || aiRes.parsed.cleanedDescription || "").trim()
+      : "";
+    const parsedAiTitle = aiRes?.parsed
+      ? String(aiRes.parsed.titulo_limpio || aiRes.parsed.suggestedTitle || "").trim()
+      : "";
+    const parsedAiTags = aiRes?.parsed
+      ? (aiRes.parsed.etiquetas || aiRes.parsed.seoTags || aiRes.parsed.tags || [])
+      : [];
+
+    if (aiRes?.parsed && parsedAiDesc.length > 20) {
+      const sourceTextLower = `${brand} ${title} ${cleanScrapedTitle} ${description} ${extrasList.join(" ")}`.toLowerCase();
       const rawAiBrand = String(aiRes.parsed.detectedBrand || "").trim();
       const aiBrandInSource = rawAiBrand.length >= 2 && sourceTextLower.includes(rawAiBrand.toLowerCase());
       const aiBrand = aiBrandInSource ? rawAiBrand : fallbackBrand;
       const safeBrand = /^(?:temu|aliexpress|amazon|ebay|shein|shop\d+|store\d+)$/i.test(aiBrand) ? fallbackBrand : aiBrand;
-      let aiTitle = String(aiRes.parsed.suggestedTitle || fallbackSuggestedTitle).trim().slice(0, 120);
-      // Evitar marcas alucinadas (ej. "PANCERKA") que no existen en el texto real del producto
+      let aiTitle = (parsedAiTitle || fallbackSuggestedTitle).slice(0, 120);
       if (!aiBrandInSource && rawAiBrand.length >= 3 && !/^(?:temu|aliexpress|amazon|ebay|shein)$/i.test(rawAiBrand)) {
         const escapedHallu = rawAiBrand.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
         aiTitle = aiTitle.replace(new RegExp(`\\b${escapedHallu}\\b`, "gi"), "").replace(/\s{2,}/g, " ").trim();
       }
-      if (fallbackBrand && !new RegExp(`\\b${fallbackBrand.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\b`, "i").test(aiTitle)) {
+      if (!optionalProductName && fallbackBrand && !new RegExp(`\\b${fallbackBrand.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\b`, "i").test(aiTitle)) {
         aiTitle = `${aiTitle} ${fallbackBrand}`.trim().slice(0, 120);
       }
-      const cleanedCatalogDesc = stripIrrelevantSpecLines(aiRes.parsed.catalogDescription.trim());
+      const cleanedCatalogDesc = ensurePackageSectionAndExtras(
+        parsedAiDesc,
+        aiTitle || fallbackSuggestedTitle,
+        `${title} ${description}`,
+        extrasList
+      ) || fallbackDesc;
+      const finalTags = normalizeAdaptiveTags(parsedAiTags, {
+        title: aiTitle || fallbackSuggestedTitle,
+        description: `${description} ${cleanedCatalogDesc}`,
+        category,
+        brand: safeBrand,
+        extrasList
+      });
+      const finalTitle = aiTitle || fallbackSuggestedTitle;
+
       return res.status(200).json({
-        catalogDescription: cleanedCatalogDesc || fallbackDesc,
-        suggestedTitle: aiTitle || fallbackSuggestedTitle,
+        titulo_limpio: finalTitle,
+        descripcion: cleanedCatalogDesc,
+        etiquetas: finalTags,
+        catalogDescription: cleanedCatalogDesc,
+        cleanedDescription: cleanedCatalogDesc,
+        suggestedTitle: finalTitle,
+        seoTags: finalTags,
+        tags: finalTags,
         detectedBrand: safeBrand,
         aiProvider: aiRes.provider,
         aiModel: aiRes.model,
@@ -559,8 +785,14 @@ REGLAS ESTRICTAS:
     }
 
     return res.status(200).json({
+      titulo_limpio: fallbackSuggestedTitle,
+      descripcion: fallbackDesc,
+      etiquetas: fallbackTags,
       catalogDescription: fallbackDesc,
+      cleanedDescription: fallbackDesc,
       suggestedTitle: fallbackSuggestedTitle,
+      seoTags: fallbackTags,
+      tags: fallbackTags,
       detectedBrand: fallbackBrand,
       researchUsed: Boolean(researchNotes)
     });

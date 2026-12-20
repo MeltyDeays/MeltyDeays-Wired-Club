@@ -3,7 +3,7 @@ import { AdminViewModel } from "./viewmodels/AdminViewModel.js";
 import { InvoiceTemplateService } from "./services/InvoiceTemplateService.js";
 import { FirestoreService } from "./services/FirestoreService.js";
 import { injectEnvironmentBadge, isProduction, getStorageKey } from "./config/env.js";
-import { parseProductDescription, isExpiredFbUrl } from "./models/RewardModel.js";
+import { parseProductDescription, isExpiredFbUrl, classifyProductSpecs, countProductSpecs } from "./models/RewardModel.js";
 import { validateCommunityText } from "./utils/ProfanityFilter.js";
 import {
   openImageLightbox,
@@ -773,23 +773,29 @@ function renderCatalogTable(catalog) {
         : "");
 
     const parsed = parseProductDescription(p.description);
+    const classifiedAdminSpecs = parsed.classifiedSpecs || classifyProductSpecs(parsed.rawSpecs || parsed.specs);
+    const adminSpecsCount = parsed.specsCount ?? countProductSpecs(parsed.rawSpecs || parsed.specs);
+    const escapeAdminHtml = (s) => String(s || "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
     const descDisplay = parsed.hasSpecs
       ? `
         <div class="admin-table-desc-wrap">
-          <div class="admin-table-desc-intro">${parsed.intro}</div>
+          <div class="admin-table-desc-intro">${escapeAdminHtml(parsed.intro)}</div>
           <details class="admin-table-specs-details">
             <summary class="admin-table-specs-summary">
-              <span>📋 Ver especificaciones (${parsed.specs.length})</span>
+              <span>📋 Ver especificaciones (${adminSpecsCount})</span>
             </summary>
             <div class="admin-table-specs-drawer">
               <ul class="admin-table-specs-list">
-                ${parsed.specs.map(s => `<li><span class="spec-dot">•</span> <span>${s}</span></li>`).join("")}
+                ${classifiedAdminSpecs.map(entry => entry.kind === "section"
+                  ? `<li class="admin-spec-section-li"><strong>${escapeAdminHtml(entry.icon || "✦")} ${escapeAdminHtml(entry.label)}</strong></li>`
+                  : `<li><span class="spec-dot">${escapeAdminHtml(entry.icon || "•")}</span> <span>${entry.kind === "kv" ? `<strong>${escapeAdminHtml(entry.label)}:</strong> ${escapeAdminHtml(entry.value)}` : escapeAdminHtml(entry.text)}</span></li>`
+                ).join("")}
               </ul>
             </div>
           </details>
         </div>
       `
-      : `<div style="font-size:0.8rem; color:var(--gray-700); line-height: 1.4;">${p.description || "-"}</div>`;
+      : `<div style="font-size:0.8rem; color:var(--gray-700); line-height: 1.4;">${escapeAdminHtml(p.description || "-")}</div>`;
 
     const pImages = typeof p.getImages === "function" ? p.getImages() : (Array.isArray(p.images) && p.images.length ? p.images : (p.imageUrl ? [p.imageUrl] : []));
     const pCover = getBestProductCover(pImages, p.imageUrl);

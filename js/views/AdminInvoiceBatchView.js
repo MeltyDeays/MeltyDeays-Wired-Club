@@ -853,6 +853,27 @@ export function updateComboLiveSummary() {
   if (cashEl) cashEl.textContent = `$${cashToPayUsd.toFixed(2)} USD`;
 }
 
+function parseAdminTagsInput(rawValue) {
+  const list = Array.isArray(rawValue)
+    ? rawValue
+    : String(rawValue || "").split(",");
+  const out = [];
+  const seen = new Set();
+  for (const item of list) {
+    const clean = String(item || "")
+      .toLowerCase()
+      .replace(/[#]+/g, " ")
+      .replace(/\s+/g, " ")
+      .trim()
+      .slice(0, 32);
+    if (clean.length < 2 || seen.has(clean)) continue;
+    seen.add(clean);
+    out.push(clean);
+    if (out.length >= 20) break;
+  }
+  return out;
+}
+
 export async function applyQuickPasteDraft() {
   const inputEl = document.getElementById("prod-quick-paste-input");
   const rawText = (inputEl?.value || "").trim();
@@ -881,6 +902,8 @@ export async function applyQuickPasteDraft() {
     autoExpandAdminTextarea(descInput);
   }
   const initialDesc = descInput ? descInput.value : "";
+  const tagsInput = document.getElementById("prod-tags");
+  if (tagsInput) tagsInput.value = "";
 
   if (Array.isArray(parsed.images) && parsed.images.length > 0) {
     for (const url of parsed.images) {
@@ -926,20 +949,29 @@ export async function applyQuickPasteDraft() {
           category: parsed.category || ""
         }
       );
-      if (aiRes?.aiProvider && aiRes.catalogDescription && aiRes.catalogDescription.trim().length > 20) {
-        const cleanedDesc = aiRes.catalogDescription.trim().slice(0, 4000);
+      if (aiRes?.aiProvider && (aiRes.descripcion || aiRes.catalogDescription) && (aiRes.descripcion || aiRes.catalogDescription).trim().length > 20) {
+        const cleanedDesc = (aiRes.descripcion || aiRes.catalogDescription).trim().slice(0, 4000);
         if (descInput && descInput.value === initialDesc) {
           descInput.value = cleanedDesc;
           autoExpandAdminTextarea(descInput);
         }
         parsed.description = cleanedDesc;
         const titleInput = document.getElementById("prod-title");
-        if (typeof aiRes.suggestedTitle === "string" && aiRes.suggestedTitle.trim().length >= 4) {
-          const nextTitle = aiRes.suggestedTitle.trim().slice(0, 200);
+        const nextSuggestedTitle = String(aiRes.titulo_limpio || aiRes.suggestedTitle || "").trim();
+        if (nextSuggestedTitle.length >= 4) {
+          const nextTitle = nextSuggestedTitle.slice(0, 200);
           if (titleInput && (!titleInput.value.trim() || titleInput.value.trim() === parsed.title)) {
             titleInput.value = nextTitle;
           }
           parsed.title = nextTitle;
+        }
+        const aiTags = parseAdminTagsInput(aiRes.etiquetas || aiRes.seoTags || []);
+        if (aiTags.length > 0) {
+          if (tagsInput && !tagsInput.value.trim()) {
+            tagsInput.value = aiTags.join(", ");
+          }
+          currentEditingDraftMeta.seoTags = aiTags;
+          parsed.seoTags = aiTags;
         }
         if (typeof aiRes.detectedBrand === "string" && aiRes.detectedBrand.trim().length >= 2) {
           const nextBrand = aiRes.detectedBrand.trim().slice(0, 80);
@@ -1007,6 +1039,8 @@ export function openNewProductModal(options = {}) {
   if (imgInput) imgInput.value = "";
   const descInput = document.getElementById("prod-desc");
   if (descInput) { descInput.value = ""; autoExpandAdminTextarea(descInput); }
+  const tagsInput = document.getElementById("prod-tags");
+  if (tagsInput) tagsInput.value = "";
   clearProductImageUpload();
 
   // Limpiar campos y parámetros de preventa
@@ -1096,6 +1130,8 @@ export function openEditProductModal(productId) {
     brand: product.brand || "",
     detectedBrand: product.detectedBrand || "",
     variant: product.variant || "",
+    seoTags: Array.isArray(product.seoTags) ? [...product.seoTags] : (Array.isArray(product.tags) ? [...product.tags] : []),
+    extrasList: Array.isArray(product.extrasList) ? [...product.extrasList] : [],
     brandVerified: product.brandVerified !== undefined ? Boolean(product.brandVerified) : undefined
   };
   const srcRefEl = document.getElementById("prod-source-price-ref");
@@ -1210,6 +1246,13 @@ export function openEditProductModal(productId) {
   if (stockInput) stockInput.value = product.stock != null ? product.stock : 1;
   const descInput = document.getElementById("prod-desc");
   if (descInput) { descInput.value = product.description || ""; }
+  const tagsInput = document.getElementById("prod-tags");
+  if (tagsInput) {
+    const existingTags = Array.isArray(product.seoTags) && product.seoTags.length
+      ? product.seoTags
+      : (Array.isArray(product.tags) ? product.tags : []);
+    tagsInput.value = existingTags.join(", ");
+  }
 
   const productImages = typeof product.getImages === "function" 
     ? product.getImages() 
@@ -1744,6 +1787,11 @@ export async function saveProductAdmin(options = {}) {
   }
   let pointsCost = !costCheck.empty ? Math.round(costCheck.value) : NaN;
   const description = (document.getElementById("prod-desc").value || "").trim();
+  const tagsEl = document.getElementById("prod-tags");
+  const seoTags = tagsEl
+    ? parseAdminTagsInput(tagsEl.value)
+    : (Array.isArray(currentEditingDraftMeta?.seoTags) ? currentEditingDraftMeta.seoTags : []);
+  const extrasList = Array.isArray(currentEditingDraftMeta?.extrasList) ? currentEditingDraftMeta.extrasList : [];
 
   // Multi-imágenes: auto-capturar URL pendiente si quedó en el input sin presionar el botón
   const pendingUrl = ((document.getElementById("prod-img")?.value || document.getElementById("prod-img-url-input")?.value) || "").trim();
@@ -1888,6 +1936,9 @@ export async function saveProductAdmin(options = {}) {
         imageUrl: finalImageUrl,
         images: allImages.length ? allImages : (finalImageUrl ? [finalImageUrl] : []),
         description: description || `Combo flexible de ${currentComboItems.length} artículos con desglose en cascada.`,
+        seoTags,
+        tags: seoTags,
+        ...(extrasList.length > 0 ? { extrasList } : {}),
         comboData
       };
       if (editId) {
@@ -1923,6 +1974,8 @@ export async function saveProductAdmin(options = {}) {
       document.getElementById("prod-stock").value = "1";
       document.getElementById("prod-img").value = "";
       document.getElementById("prod-desc").value = "";
+      const prodTagsAfterCombo = document.getElementById("prod-tags");
+      if (prodTagsAfterCombo) prodTagsAfterCombo.value = "";
       document.getElementById("prod-reward-type").value = "FREE_REWARD";
       document.getElementById("prod-price-usd").value = "0";
       document.getElementById("prod-max-discount-pct").value = "0";
@@ -2016,7 +2069,10 @@ export async function saveProductAdmin(options = {}) {
         stock,
         imageUrl,
         images,
-        description
+        description,
+        seoTags,
+        tags: seoTags,
+        ...(extrasList.length > 0 ? { extrasList } : {})
       });
 
       await FirestoreService.saveReward(reward.toJSON());
@@ -2038,6 +2094,8 @@ export async function saveProductAdmin(options = {}) {
       document.getElementById("prod-stock").value = "1";
       document.getElementById("prod-img").value = "";
       document.getElementById("prod-desc").value = "";
+      const prodTagsAfterInc = document.getElementById("prod-tags");
+      if (prodTagsAfterInc) prodTagsAfterInc.value = "";
       document.getElementById("prod-reward-type").value = "FREE_REWARD";
       document.getElementById("prod-price-usd").value = "0";
       const prodPriceNioHidden = document.getElementById("prod-price-nio");
@@ -2141,6 +2199,9 @@ export async function saveProductAdmin(options = {}) {
       imageUrl,
       images,
       description,
+      seoTags,
+      tags: seoTags,
+      ...(extrasList.length > 0 ? { extrasList } : {}),
       ...(currentEditingDraftMeta?.rawDescription ? { rawDescription: currentEditingDraftMeta.rawDescription } : {})
     };
     if (editId) {
@@ -2161,6 +2222,8 @@ export async function saveProductAdmin(options = {}) {
     document.getElementById("prod-stock").value = "1";
     document.getElementById("prod-img").value = "";
     document.getElementById("prod-desc").value = "";
+    const prodTagsAfterStd = document.getElementById("prod-tags");
+    if (prodTagsAfterStd) prodTagsAfterStd.value = "";
     document.getElementById("prod-reward-type").value = "FREE_REWARD";
     document.getElementById("prod-price-usd").value = "0";
     const prodPriceNioHidden = document.getElementById("prod-price-nio");
@@ -4771,6 +4834,7 @@ export function openNewProductEditorFromApproval() {
   if (!productId) return;
   const editedTitle = document.getElementById("approval-product-title-input")?.value?.trim() || "";
   const editedDesc = document.getElementById("approval-product-desc-input")?.value?.trim() || "";
+  const editedTags = document.getElementById("approval-product-tags-input")?.value?.trim() || "";
   const activeImgs = pendingApprovalImages.filter(src => src && !excludedApprovalImages.has(src));
   const mode = document.getElementById("approval-reward-type")?.value || "PARTIAL_DISCOUNT";
   const priceUsd = Math.max(0, parseFloat(document.getElementById("approval-price-usd")?.value) || 0);
@@ -4802,6 +4866,8 @@ export function openNewProductEditorFromApproval() {
   if (titleEl && editedTitle) titleEl.value = editedTitle;
   const descEl = document.getElementById("prod-desc");
   if (descEl && editedDesc) { descEl.value = editedDesc; autoExpandAdminTextarea(descEl); }
+  const prodTagsEl = document.getElementById("prod-tags");
+  if (prodTagsEl && editedTags) { prodTagsEl.value = editedTags; }
   const stockEl = document.getElementById("prod-stock");
   if (stockEl) stockEl.value = String(stock);
 
@@ -4941,6 +5007,7 @@ export function openApprovalModal(productId) {
   const idBadge = document.getElementById("approval-item-id");
   const titleInput = document.getElementById("approval-product-title-input");
   const descInput = document.getElementById("approval-product-desc-input");
+  const tagsInput = document.getElementById("approval-product-tags-input");
   const badgeEl = document.getElementById("approval-status-badge");
   const lensContainer = document.getElementById("approval-lens-molds-container");
   const lensBadge = document.getElementById("approval-lens-mandatory-badge");
@@ -4953,6 +5020,12 @@ export function openApprovalModal(productId) {
   if (idBadge) idBadge.textContent = p.id;
   if (titleInput) titleInput.value = p.title || "";
   if (descInput) descInput.value = p.description || "";
+  if (tagsInput) {
+    const existingTags = Array.isArray(p.seoTags) && p.seoTags.length
+      ? p.seoTags
+      : (Array.isArray(p.tags) ? p.tags : []);
+    tagsInput.value = existingTags.join(", ");
+  }
 
   // Inicializar configuración comercial completa (Paridad #modal-new-product)
   const isComboProd = p.rewardType === "COMBO" || (Array.isArray(p.comboData?.items) && p.comboData.items.length >= 2);
@@ -5284,21 +5357,30 @@ export async function regenerateApprovalDescriptionWithAi() {
     const aiRes = await cleanCatalogDescriptionWithMeta(title, rawDesc, {
       brand: p.detectedBrand || p.brand || "",
       variant: p.variant || "",
-      category: p.category || ""
+      category: p.category || "",
+      ...(Array.isArray(p.extrasList) && p.extrasList.length > 0 ? { extras_lista: p.extrasList } : {})
     });
-    const generated = aiRes?.catalogDescription;
+    const generated = aiRes?.descripcion || aiRes?.catalogDescription;
     if (generated) {
       const descInput = document.getElementById("approval-product-desc-input");
       if (descInput) descInput.value = generated;
       p.description = generated;
+      const aiTags = parseAdminTagsInput(aiRes?.etiquetas || aiRes?.seoTags || []);
+      if (aiTags.length > 0) {
+        const tagsInput = document.getElementById("approval-product-tags-input");
+        if (tagsInput) tagsInput.value = aiTags.join(", ");
+        p.seoTags = aiTags;
+        p.tags = aiTags;
+      }
       if (aiRes?.aiProvider) {
         if (aiRes.detectedBrand && !p.detectedBrand) {
           p.detectedBrand = aiRes.detectedBrand;
           if (!p.brand) p.brand = aiRes.detectedBrand;
         }
-        if (aiRes.suggestedTitle && titleEl && !titleEl.value.trim()) {
-          titleEl.value = aiRes.suggestedTitle;
-          p.title = aiRes.suggestedTitle;
+        const nextTitle = aiRes.titulo_limpio || aiRes.suggestedTitle;
+        if (nextTitle && titleEl && (!titleEl.value.trim() || titleEl.value.trim() === (p.title || "").trim())) {
+          titleEl.value = nextTitle;
+          p.title = nextTitle;
         }
       }
       showToast("✓ Ficha técnica regenerada con éxito vía IA.", "success");
@@ -5340,8 +5422,12 @@ export async function approveAndPublishProduct(productId) {
 
   const titleInput = document.getElementById("approval-product-title-input");
   const descInput = document.getElementById("approval-product-desc-input");
+  const tagsInput = document.getElementById("approval-product-tags-input");
   const newTitle = titleInput ? titleInput.value.trim() : (p.title || "");
   const newDesc = descInput ? descInput.value.trim() : (p.description || "");
+  const approvalSeoTags = tagsInput
+    ? parseAdminTagsInput(tagsInput.value)
+    : (Array.isArray(p.seoTags) ? p.seoTags : (Array.isArray(p.tags) ? p.tags : []));
 
   if (!newTitle) {
     showToast("El producto debe tener un título.", "warning");
@@ -5460,6 +5546,9 @@ export async function approveAndPublishProduct(productId) {
       ...baseJson,
       title: newTitle,
       description: newDesc,
+      seoTags: approvalSeoTags,
+      seo_tags: approvalSeoTags,
+      tags: approvalSeoTags,
       images: finalApprovalImgs,
       imageUrl: currentApprovalHasStoreGallery ? (finalApprovalImgs[0] || "") : (safeCover || finalApprovalImgs[0] || ""),
       hasSelectedMold: true,

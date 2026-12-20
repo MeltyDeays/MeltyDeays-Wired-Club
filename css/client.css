@@ -2873,21 +2873,263 @@
 }
 
 .modal-spec-section-header {
+  position: relative;
+  overflow: hidden;
+  isolation: isolate;
   display: flex;
   align-items: center;
-  gap: 6px;
-  background: #e0f2fe;
+  gap: 8px;
+  width: 100%;
+  box-sizing: border-box;
+  background: linear-gradient(135deg, #e0f2fe 0%, #f0f9ff 100%);
   border: 1px solid #bae6fd;
-  border-left: 3px solid #0284c7;
-  border-radius: 4px;
-  padding: 5px 9px;
+  border-left: 4px solid #0284c7;
+  border-radius: 6px;
+  padding: 6px 10px;
   font-family: var(--font-mono);
   font-size: 0.72rem;
   font-weight: 900;
-  color: #0369a1;
+  color: #0c4a6e;
   text-transform: uppercase;
-  letter-spacing: 0.5px;
-  margin-top: 4px;
+  letter-spacing: 0.55px;
+  margin-top: 6px;
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04);
+}
+
+.modal-spec-section-header::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(110deg, transparent 25%, rgba(255, 255, 255, 0.52) 50%, transparent 75%);
+  transform: translateX(-120%);
+  animation: haibaneHeaderShimmer 6.5s ease-in-out infinite;
+  pointer-events: none;
+  z-index: 0;
+}
+
+.modal-spec-section-header .haibane-sec-art {
+  position: absolute;
+  right: 26px;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 68px;
+  height: 34px;
+  pointer-events: none;
+  z-index: 0;
+  opacity: 0.24;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+}
+
+.modal-spec-section-header .haibane-sec-art svg {
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+}
+
+.modal-spec-section-header.haibane-sec-design .haibane-sec-art {
+  right: 2px;
+  width: 78px;
+  opacity: 0.28;
+}
+
+.modal-spec-section-header .haibane-art-halo {
+  animation: haibaneHaloFloat 4.2s ease-in-out infinite;
+}
+
+.modal-spec-section-header .haibane-art-wing {
+  transform-origin: 95% 55%;
+  animation: haibaneWingGlide 4.8s ease-in-out infinite;
+}
+
+.modal-spec-section-header .haibane-art-signal {
+  transform-origin: 50% 50%;
+  animation: haibaneSignalPulse 3.6s ease-in-out infinite;
+}
+
+.modal-spec-section-header .haibane-art-feather {
+  transform-origin: 50% 50%;
+  animation: haibaneFeatherDrift 5.2s ease-in-out infinite;
+}
+
+.modal-spec-section-header .haibane-art-seal {
+  transform-origin: 62% 50%;
+  animation: haibaneSealGlint 4.4s ease-in-out infinite;
+}
+
+@keyframes haibaneHeaderShimmer {
+  0%, 72% { transform: translateX(-120%); }
+  100% { transform: translateX(120%); }
+}
+
+@keyframes haibaneHaloFloat {
+  0%, 100% { transform: translateY(0); opacity: 0.85; }
+  50% { transform: translateY(-2px); opacity: 1; }
+}
+
+@keyframes haibaneWingGlide {
+  0%, 100% { transform: rotate(0deg); }
+  50% { transform: rotate(-4deg) translateX(1px); }
+}
+
+@keyframes haibaneSignalPulse {
+  0%, 100% { transform: scale(1); opacity: 0.78; }
+  50% { transform: scale(1.06); opacity: 1; }
+}
+
+@keyframes haibaneFeatherDrift {
+  0%, 100% { transform: translate(0, 0) rotate(0deg); }
+  50% { transform: translate(-2px, -1.5px) rotate(-3deg); }
+}
+
+@keyframes haibaneSealGlint {
+  0%, 100% { transform: scale(1); opacity: 0.8; }
+  50% { transform: scale(1.05); opacity: 1; }
+}
+
+.modal-spec-section-header .section-icon {
+  position: relative;
+  z-index: 1;
+  width: 22px;
+  height: 22px;
+  border-radius: 5px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 0.85rem;
+  background: rgba(255, 255, 255, 0.78);
+  border: 1px solid rgba(15, 23, 42, 0.1);
+  flex-shrink: 0;
+}
+
+.modal-spec-section-header .section-title {
+  position: relative;
+  z-index: 1;
+  flex: 1;
+  min-width: 0;
+  line-height: 1.25;
+  word-break: break-word;
+}
+
+.modal-spec-section-header .haibane-sec-ornament {
+  position: relative;
+  z-index: 1;
+  font-size: 0.78rem;
+  opacity: 0.72;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.65);
+  border: 1px solid rgba(15, 23, 42, 0.08);
+  flex-shrink: 0;
+}
+
+.modal-spec-section-header.haibane-sec-performance {
+  background: linear-gradient(135deg, #fef3c7 0%, #fffbeb 100%);
+  border-color: #fcd34d;
+  border-left-color: #d97706;
+  color: #78350f;
+}
+
+.modal-spec-section-header.haibane-sec-design {
+  background: linear-gradient(135deg, #e7f3ec 0%, #f4f8f5 100%);
+  border-color: #a7cbb7;
+  border-left-color: #3d7a5a;
+  color: #1e3a2b;
+}
+
+.modal-spec-section-header.haibane-sec-connectivity {
+  background: linear-gradient(135deg, #e0e7ff 0%, #eef2ff 100%);
+  border-color: #a5b4fc;
+  border-left-color: #3730a3;
+  color: #1e1b4b;
+}
+
+.modal-spec-section-header.haibane-sec-features {
+  background: linear-gradient(135deg, #f3e8ff 0%, #faf5ff 100%);
+  border-color: #d8b4fe;
+  border-left-color: #7e22ce;
+  color: #4c1d95;
+}
+
+.modal-spec-section-header.haibane-sec-package {
+  background: linear-gradient(135deg, #ffedd5 0%, #fff7ed 100%);
+  border: 1px dashed #fb923c;
+  border-left: 4px solid #c2410c;
+  color: #7c2d12;
+}
+
+.combo-item-specs-grid .modal-spec-section-header {
+  grid-column: 1 / -1;
+}
+
+.modal-spec-alert-card {
+  background: #fffbeb;
+  border: 1.5px dashed #f59e0b;
+  border-left: 4px solid #d97706;
+  border-radius: 6px;
+  padding: 7px 10px;
+  display: flex;
+  align-items: flex-start;
+  gap: 9px;
+}
+
+.modal-spec-alert-card .spec-card-icon-box {
+  background: #fef3c7;
+}
+
+.modal-spec-alert-card .spec-card-key {
+  color: #92400e;
+}
+
+.modal-spec-alert-card .spec-card-val {
+  color: #78350f;
+  font-weight: 700;
+}
+
+.reward-specs-ul li.spec-section-li {
+  padding: 4px 0 2px 0;
+  border-bottom: none;
+  display: block;
+}
+
+.reward-specs-ul li.spec-section-li .modal-spec-section-header {
+  margin-top: 2px;
+  padding: 4px 8px;
+  font-size: 0.68rem;
+}
+
+.reward-specs-ul li.spec-alert-li {
+  background: #fffbeb;
+  border: 1px dashed #f59e0b;
+  border-radius: 4px;
+  padding: 4px 6px;
+  color: #78350f;
+}
+
+@media (max-width: 640px) {
+  .modal-spec-section-header {
+    padding: 5px 8px;
+    gap: 6px;
+    font-size: 0.68rem;
+  }
+  .modal-spec-section-header .section-icon {
+    width: 20px;
+    height: 20px;
+    font-size: 0.8rem;
+  }
+  .modal-spec-section-header .haibane-sec-art {
+    width: 52px;
+    height: 28px;
+    opacity: 0.18;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .modal-spec-section-header::after,
+  .modal-spec-section-header .haibane-sec-art svg {
+    animation: none;
+  }
 }
 
 .modal-spec-card {

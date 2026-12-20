@@ -1,7 +1,55 @@
 /**
  * Vista / Subcontrolador: Catálogo de Recompensas, Calculadora Dinámica de Canje y FX Retro (The Wired Club)
  */
-import { parseProductDescription, isExpiredFbUrl } from "../../models/RewardModel.js";
+import { parseProductDescription, isExpiredFbUrl, classifyProductSpecs, countProductSpecs, stripSpecMarkdown } from "../../models/RewardModel.js";
+
+const HAIBANE_SECTION_META = {
+  performance: {
+    glyph: "✧",
+    defaultIcon: "⚡",
+    artSvg: `<svg class="haibane-art-halo" viewBox="0 0 80 36" fill="none" aria-hidden="true" focusable="false"><ellipse cx="42" cy="18" rx="22" ry="6.5" transform="rotate(-8 42 18)" stroke="currentColor" stroke-width="2" /><ellipse cx="42" cy="18" rx="15" ry="3.5" transform="rotate(-8 42 18)" stroke="currentColor" stroke-width="1" opacity="0.55" /><path d="M16 9l1.2 3.3L20.5 13.5l-3.3 1.2L16 18l-1.2-3.3L11.5 13.5l3.3-1.2L16 9z" fill="currentColor" /><path d="M67 21l0.9 2.2 2.2 0.9-2.2 0.9-0.9 2.2-0.9-2.2-2.2-0.9 2.2-0.9 0.9-2.2z" fill="currentColor" opacity="0.8" /></svg>`
+  },
+  design: {
+    glyph: "羽",
+    defaultIcon: "🛡️",
+    artSvg: `<svg class="haibane-art-wing" viewBox="0 0 88 38" fill="none" aria-hidden="true" focusable="false"><path d="M86 21C73 10 53 6 24 8c11 4 21 7 31 11-12 0-23 1-33 4 10 2 22 3 34 2-9 2-17 5-24 9 18 1 38-3 54-13z" fill="currentColor" opacity="0.88" /><path d="M84 20C68 12 49 10 29 10" stroke="currentColor" stroke-width="1.3" opacity="0.55" /><path d="M80 23C64 19 49 18 33 19" stroke="currentColor" stroke-width="1.1" opacity="0.45" /></svg>`
+  },
+  connectivity: {
+    glyph: "◈",
+    defaultIcon: "🔌",
+    artSvg: `<svg class="haibane-art-signal" viewBox="0 0 76 36" fill="none" aria-hidden="true" focusable="false"><path d="M40 18l5-5 5 5-5 5-5-5z" fill="currentColor" /><path d="M31 11a12 12 0 000 14" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" /><path d="M23 7a18 18 0 000 22" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" opacity="0.65" /><path d="M59 11a12 12 0 010 14" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" /><path d="M67 7a18 18 0 010 22" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" opacity="0.65" /></svg>`
+  },
+  features: {
+    glyph: "❖",
+    defaultIcon: "🎮",
+    artSvg: `<svg class="haibane-art-feather" viewBox="0 0 76 36" fill="none" aria-hidden="true" focusable="false"><path d="M18 29C27 17 44 8 61 7c-7 11-22 20-39 22l-4 0z" fill="currentColor" opacity="0.72" /><path d="M12 31C26 23 44 14 60 8" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" /><path d="M22 10l1 2.4 2.4 1-2.4 1-1 2.4-1-2.4-2.4-1 2.4-1 1-2.4z" fill="currentColor" opacity="0.85" /><circle cx="66" cy="24" r="1.6" fill="currentColor" opacity="0.6" /></svg>`
+  },
+  package: {
+    glyph: "✦",
+    defaultIcon: "📦",
+    artSvg: `<svg class="haibane-art-seal" viewBox="0 0 72 36" fill="none" aria-hidden="true" focusable="false"><circle cx="44" cy="18" r="12" stroke="currentColor" stroke-width="1.6" stroke-dasharray="3 2.5" /><circle cx="44" cy="18" r="8.5" stroke="currentColor" stroke-width="1.1" opacity="0.65" /><path d="M44 11.5l1.5 4.8 4.8 1.5-4.8 1.5-1.5 4.8-1.5-4.8-4.8-1.5 4.8-1.5 1.5-4.8z" fill="currentColor" /><path d="M18 18h10M18 14h6" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" opacity="0.55" /></svg>`
+  },
+  default: {
+    glyph: "✧",
+    defaultIcon: "✦",
+    artSvg: `<svg class="haibane-art-halo" viewBox="0 0 72 36" fill="none" aria-hidden="true" focusable="false"><ellipse cx="42" cy="18" rx="18" ry="5" transform="rotate(-6 42 18)" stroke="currentColor" stroke-width="1.6" /><path d="M20 11l1 2.6 2.6 1-2.6 1-1 2.6-1-2.6-2.6-1 2.6-1 1-2.6z" fill="currentColor" /></svg>`
+  }
+};
+
+function renderHaibaneSectionHeaderHtml(entry) {
+  const theme = entry?.theme || "default";
+  const meta = HAIBANE_SECTION_META[theme] || HAIBANE_SECTION_META.default;
+  const icon = escapeHtml(entry?.icon || meta.defaultIcon);
+  const label = escapeHtml(entry?.label || "");
+  return `
+    <div class="modal-spec-section-header haibane-sec-${theme}" data-section-theme="${theme}">
+      <span class="haibane-sec-art" aria-hidden="true">${meta.artSvg}</span>
+      <span class="section-icon" aria-hidden="true">${icon}</span>
+      <span class="section-title">${label}</span>
+      <span class="haibane-sec-ornament" aria-hidden="true">${meta.glyph}</span>
+    </div>
+  `;
+}
 import { FirestoreService } from "../../services/FirestoreService.js";
 import { validateCommunityText, hasProfanity, cleanProfanity } from "../../utils/ProfanityFilter.js";
 import { roundToCleanNio } from "../../utils/PriceNormalizer.js";
@@ -255,7 +303,7 @@ export function toggleRewardSpecs(itemId) {
     if (prevDrop) prevDrop.style.display = "none";
     if (prevBtn) {
       prevBtn.classList.remove("expanded");
-      const prevCount = prevDrop ? prevDrop.querySelectorAll("li").length : 0;
+      const prevCount = prevDrop ? prevDrop.querySelectorAll("li:not(.spec-section-li)").length : 0;
       const prevLabel = prevBtn.querySelector(".btn-specs-label");
       const prevIcon = prevBtn.querySelector(".btn-specs-icon");
       if (prevLabel) prevLabel.textContent = `📋 Ver especificaciones (${prevCount})`;
@@ -276,7 +324,7 @@ export function toggleRewardSpecs(itemId) {
     drop.style.display = "none";
     btn.classList.remove("expanded");
     currentlyOpenSpecsId = null;
-    const count = drop.querySelectorAll("li").length;
+    const count = drop.querySelectorAll("li:not(.spec-section-li)").length;
     const label = btn.querySelector(".btn-specs-label");
     const icon = btn.querySelector(".btn-specs-icon");
     if (label) label.textContent = `📋 Ver especificaciones (${count})`;
@@ -824,49 +872,40 @@ export function openProductSpecsModal(rewardId, imgIdx = 0, options = {}) {
     `;
   }
 
-  const emojiRegex = /^(\p{Extended_Pictographic}|[\uD83C-\uDBFF\uDC00-\uDFFF]|[\u2600-\u27BF])\s*/u;
+  const classifiedSpecs = parsed.classifiedSpecs || classifyProductSpecs(parsed.rawSpecs || parsed.specs);
+  const specItemsCount = classifiedSpecs.filter(entry => entry.kind !== "section").length;
 
-  const formattedSpecsHtml = parsed.specs.map(rawSpec => {
-    let text = rawSpec.trim().replace(/^[•\-\*▸►]\s*/, '').trim();
-    if (!text) return '';
-
-    const emojiMatch = text.match(emojiRegex);
-    let icon = null;
-    if (emojiMatch) {
-      icon = emojiMatch[1];
-      text = text.slice(emojiMatch[0].length).trim();
+  const formattedSpecsHtml = classifiedSpecs.map(entry => {
+    if (entry.kind === "section") {
+      return renderHaibaneSectionHeaderHtml(entry);
     }
-
-    const isSectionHeader = text.endsWith(':') && text.length < 40;
-    if (isSectionHeader) {
+    if (entry.kind === "alert") {
       return `
-        <div class="modal-spec-section-header">
-          <span class="section-icon">${icon || '⚡'}</span>
-          <span class="section-title">${text.replace(/:$/, '')}</span>
-        </div>
-      `;
-    }
-
-    const colonIndex = text.indexOf(':');
-    if (colonIndex > 0 && colonIndex < 42) {
-      const key = text.slice(0, colonIndex).trim();
-      const val = text.slice(colonIndex + 1).trim();
-      return `
-        <div class="modal-spec-card">
-          <div class="spec-card-icon-box">${icon || '✦'}</div>
+        <div class="modal-spec-alert-card">
+          <div class="spec-card-icon-box">${escapeHtml(entry.icon || "⚠️")}</div>
           <div class="spec-card-content">
-            <div class="spec-card-key">${key}</div>
-            <div class="spec-card-val">${val}</div>
+            <div class="spec-card-key">${escapeHtml(entry.label)}</div>
+            <div class="spec-card-val">${escapeHtml(entry.value)}</div>
           </div>
         </div>
       `;
     }
-
+    if (entry.kind === "kv") {
+      return `
+        <div class="modal-spec-card">
+          <div class="spec-card-icon-box">${escapeHtml(entry.icon || "✦")}</div>
+          <div class="spec-card-content">
+            <div class="spec-card-key">${escapeHtml(entry.label)}</div>
+            <div class="spec-card-val">${escapeHtml(entry.value)}</div>
+          </div>
+        </div>
+      `;
+    }
     return `
       <div class="modal-spec-card">
-        <div class="spec-card-icon-box">${icon || '▸'}</div>
+        <div class="spec-card-icon-box">${escapeHtml(entry.icon || "▸")}</div>
         <div class="spec-card-content">
-          <div class="spec-card-val bold">${text}</div>
+          <div class="spec-card-val bold">${escapeHtml(entry.text)}</div>
         </div>
       </div>
     `;
@@ -1050,25 +1089,27 @@ export function openProductSpecsModal(rewardId, imgIdx = 0, options = {}) {
                 ${cItem.description ? `
                   <div class="combo-item-desc collapsed" id="combo-item-desc-${item.id}-${idx}">
                     <div class="combo-item-details-inner">
-                      ${parsed && parsed.intro ? `<div class="combo-item-intro-text">${parsed.intro}</div>` : ''}
+                      ${parsed && parsed.intro ? `<div class="combo-item-intro-text">${escapeHtml(parsed.intro)}</div>` : ''}
                       ${parsed && parsed.specs.length > 0 
                         ? `
                           <div class="combo-item-specs-grid">
-                            ${parsed.specs.map(spec => {
-                              const parts = spec.split(':');
-                              if (parts.length > 1) {
+                            ${(parsed.classifiedSpecs || classifyProductSpecs(parsed.rawSpecs || parsed.specs)).map(entry => {
+                              if (entry.kind === "section") {
+                                return renderHaibaneSectionHeaderHtml(entry);
+                              }
+                              if (entry.kind === "kv") {
                                 return `
                                   <div class="combo-mini-spec-card">
-                                    <span class="combo-mini-spec-label">${parts[0].trim()}</span>
-                                    <span class="combo-mini-spec-val">${parts.slice(1).join(':').trim()}</span>
+                                    <span class="combo-mini-spec-label">${escapeHtml(entry.label)}</span>
+                                    <span class="combo-mini-spec-val">${escapeHtml(entry.value)}</span>
                                   </div>
                                 `;
                               }
-                              return `<div class="combo-mini-spec-card-full">${spec}</div>`;
+                              return `<div class="combo-mini-spec-card-full">${escapeHtml(entry.text)}</div>`;
                             }).join('')}
                           </div>
                         ` 
-                        : `<div class="combo-item-raw-desc">${cItem.description}</div>`}
+                        : `<div class="combo-item-raw-desc">${escapeHtml(stripSpecMarkdown(cItem.description))}</div>`}
                     </div>
                   </div>
                 ` : ''}
@@ -1218,26 +1259,29 @@ export function openProductSpecsModal(rewardId, imgIdx = 0, options = {}) {
 
     ${parsed.intro && !isCombo ? `
       <div class="modal-intro-callout">
-        <div class="callout-text">${parsed.intro}</div>
+        <div class="callout-text">${escapeHtml(parsed.intro)}</div>
       </div>
     ` : ''}
 
-    ${parsed.specs.length > 0 && !isCombo ? `
+    ${classifiedSpecs.length > 0 && !isCombo ? `
     <!-- DESPLEGABLE DE ESPECIFICACIONES TÉCNICAS (COLAPSADO POR DEFECTO) -->
     <div class="reward-specs-box" style="margin: 0.75rem 0 1rem 0;">
       <button type="button" class="reward-specs-toggle-btn" onclick="toggleModalProductSpecs('${item.id}')" id="modal-specs-btn-${item.id}">
-        <span class="btn-specs-label">📋 Ver especificaciones (${parsed.specs.length})</span>
+        <span class="btn-specs-label">📋 Ver especificaciones (${specItemsCount})</span>
         <span class="btn-specs-icon">▾</span>
       </button>
       <div class="reward-specs-dropdown" id="modal-specs-drop-${item.id}" style="display:none; max-height: 280px; overflow-y: auto;">
         <div class="specs-dropdown-header">
-          <span class="specs-dropdown-title">ESPECIFICACIONES (${parsed.specs.length})</span>
+          <span class="specs-dropdown-title">ESPECIFICACIONES (${specItemsCount})</span>
         </div>
         <div class="modal-specs-cards-container">
           ${formattedSpecsHtml}
         </div>
         <ul class="reward-specs-ul" style="display:none;">
-          ${parsed.specs.map(s => `<li><span class="spec-bullet">▸</span><span class="spec-content">${s}</span></li>`).join("")}
+          ${classifiedSpecs.map(entry => entry.kind === "section"
+            ? `<li class="spec-section-li">${renderHaibaneSectionHeaderHtml(entry)}</li>`
+            : `<li><span class="spec-bullet">${escapeHtml(entry.icon || "▸")}</span><span class="spec-content">${escapeHtml(entry.text)}</span></li>`
+          ).join("")}
         </ul>
       </div>
     </div>
@@ -1519,7 +1563,7 @@ export function toggleModalProductSpecs(itemId) {
   } else {
     drop.style.display = "none";
     btn.classList.remove("expanded");
-    const count = drop.querySelectorAll(".modal-spec-card").length || drop.querySelectorAll("li").length;
+    const count = drop.querySelectorAll(".modal-spec-card, .modal-spec-alert-card").length || drop.querySelectorAll("li:not(.spec-section-li)").length;
     const label = btn.querySelector(".btn-specs-label");
     const icon = btn.querySelector(".btn-specs-icon");
     if (label) label.textContent = `📋 Ver especificaciones (${count})`;
@@ -1555,7 +1599,7 @@ if (typeof document !== "undefined" && typeof document.addEventListener === "fun
       if (drop && btn && !drop.contains(e.target) && !btn.contains(e.target)) {
         drop.style.display = "none";
         btn.classList.remove("expanded");
-        const count = drop.querySelectorAll("li").length;
+        const count = drop.querySelectorAll("li:not(.spec-section-li)").length;
         const label = btn.querySelector(".btn-specs-label");
         const icon = btn.querySelector(".btn-specs-icon");
         if (label) label.textContent = `📋 Ver especificaciones (${count})`;
@@ -1673,8 +1717,11 @@ export function matchesCatalogSearch(item, query) {
   const rawDesc = normalizeSearchText(item.rawDescription || item.raw_description);
   const category = normalizeSearchText(item.category);
   const brand = normalizeSearchText(item.brand || item.brandName);
+  const tagsText = normalizeSearchText(
+    [...(Array.isArray(item.seoTags) ? item.seoTags : []), ...(Array.isArray(item.tags) ? item.tags : [])].join(" ")
+  );
 
-  if (title.includes(q) || id.includes(q) || desc.includes(q) || rawDesc.includes(q) || category.includes(q) || brand.includes(q)) {
+  if (title.includes(q) || id.includes(q) || desc.includes(q) || rawDesc.includes(q) || category.includes(q) || brand.includes(q) || tagsText.includes(q)) {
     return true;
   }
 
@@ -2259,25 +2306,38 @@ export function renderCatalog(catalog, user) {
     }
 
     const parsed = parseProductDescription(item.description);
-    const hasRealSpecs = parsed.hasSpecs && item.description && (item.description.includes("\n") || /[•▸✓✔]/.test(item.description));
+    const cardClassifiedSpecs = parsed.classifiedSpecs || classifyProductSpecs(parsed.rawSpecs || parsed.specs);
+    const cardSpecsCount = cardClassifiedSpecs.filter(entry => entry.kind !== "section").length;
+    const hasRealSpecs = parsed.hasSpecs && item.description && (item.description.includes("\n") || /[•▸✓✔]/.test(item.description)) && cardClassifiedSpecs.length > 0;
     const descHtml = hasRealSpecs
       ? `
         <div class="reward-desc-wrap" id="desc-wrap-${item.id}">
-          <div class="reward-desc-intro" title="${parsed.intro}">${parsed.intro}</div>
+          <div class="reward-desc-intro" title="${escapeHtml(parsed.intro)}">${escapeHtml(parsed.intro)}</div>
           <div class="reward-specs-box">
             <button type="button" class="reward-specs-toggle-btn" onclick="event.stopPropagation(); toggleRewardSpecs('${item.id}')" id="specs-btn-${item.id}">
-              <span class="btn-specs-label">📋 Ver especificaciones (${parsed.specs.length})</span>
+              <span class="btn-specs-label">📋 Ver especificaciones (${cardSpecsCount})</span>
               <span class="btn-specs-icon">▾</span>
             </button>
             <div class="reward-specs-dropdown" id="specs-drop-${item.id}" style="display:none;" onclick="event.stopPropagation();">
               <div class="specs-dropdown-header">
-                <span class="specs-dropdown-title">ESPECIFICACIONES (${parsed.specs.length})</span>
+                <span class="specs-dropdown-title">ESPECIFICACIONES (${cardSpecsCount})</span>
                 <button type="button" class="specs-modal-trigger-btn" onclick="event.stopPropagation(); openProductSpecsModal('${item.id}')" title="Ver especificaciones en pantalla completa">
                   <span>⛶</span> <span>Ampliar</span>
                 </button>
               </div>
               <ul class="reward-specs-ul">
-                ${parsed.specs.map(s => `<li><span class="spec-bullet">▸</span><span class="spec-content">${s}</span></li>`).join("")}
+                ${cardClassifiedSpecs.map(entry => {
+                  if (entry.kind === "section") {
+                    return `<li class="spec-section-li">${renderHaibaneSectionHeaderHtml(entry)}</li>`;
+                  }
+                  if (entry.kind === "alert") {
+                    return `<li class="spec-alert-li"><span class="spec-bullet">${escapeHtml(entry.icon || "⚠️")}</span><span class="spec-content"><strong>${escapeHtml(entry.label)}:</strong> ${escapeHtml(entry.value)}</span></li>`;
+                  }
+                  if (entry.kind === "kv") {
+                    return `<li><span class="spec-bullet">${escapeHtml(entry.icon || "▸")}</span><span class="spec-content"><strong>${escapeHtml(entry.label)}:</strong> ${escapeHtml(entry.value)}</span></li>`;
+                  }
+                  return `<li><span class="spec-bullet">${escapeHtml(entry.icon || "▸")}</span><span class="spec-content">${escapeHtml(entry.text)}</span></li>`;
+                }).join("")}
               </ul>
             </div>
           </div>
@@ -2285,7 +2345,7 @@ export function renderCatalog(catalog, user) {
       `
       : `
         <div class="reward-desc-wrap" id="desc-wrap-${item.id}">
-          <div class="reward-desc-intro" title="${parsed.intro || ''}">${parsed.intro || (isIncoming ? 'Artículo en camino con descuento directo de preventa.' : (isPartial ? 'Producto comercial con descuento tope en Wired Points.' : 'Recompensa oficial MeltyDeays.'))}</div>
+          <div class="reward-desc-intro" title="${escapeHtml(parsed.intro || '')}">${escapeHtml(parsed.intro || (isIncoming ? 'Artículo en camino con descuento directo de preventa.' : (isPartial ? 'Producto comercial con descuento tope en Wired Points.' : 'Recompensa oficial MeltyDeays.')))}</div>
           <div class="reward-specs-box">
             <div class="reward-specs-empty-pill">
               <span class="spec-info-text">✨ ${isIncoming ? 'Preventa garantizada MeltyDeays' : (isPartial ? 'Garantía y entrega directa en tienda' : 'Recompensa oficial MeltyDeays')}</span>

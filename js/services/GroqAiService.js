@@ -76,6 +76,14 @@ ${featureBullets}
 export async function cleanCatalogDescriptionWithMeta(title, rawDescription = "", meta = {}) {
   const controller = typeof AbortController === "function" ? new AbortController() : null;
   const timer = controller ? setTimeout(() => controller.abort(), 55000) : null;
+  const rawExtras = meta?.extras_lista !== undefined ? meta.extras_lista : meta?.extrasList;
+  const extrasLista = Array.isArray(rawExtras)
+    ? rawExtras.map(x => String(x || "").trim()).filter(Boolean)
+    : (typeof rawExtras === "string" && rawExtras.trim()
+      ? rawExtras.split(",").map(x => x.trim().replace(/\.+$/g, "").trim()).filter(Boolean)
+      : []);
+  const productName = String(meta?.productName || meta?.optionalProductName || "").trim();
+
   try {
     const response = await fetch("/api/groq-copy", {
       method: "POST",
@@ -83,7 +91,11 @@ export async function cleanCatalogDescriptionWithMeta(title, rawDescription = ""
       body: JSON.stringify({
         action: "clean-catalog-description",
         title,
+        titulo: title,
         description: rawDescription,
+        descripcion_cruda: rawDescription,
+        ...(extrasLista.length > 0 ? { extras_lista: extrasLista } : {}),
+        ...(productName ? { productName } : {}),
         ...(meta?.brand ? { brand: meta.brand } : {}),
         ...(meta?.variant ? { variant: meta.variant } : {}),
         ...(meta?.category ? { category: meta.category } : {})
@@ -93,12 +105,22 @@ export async function cleanCatalogDescriptionWithMeta(title, rawDescription = ""
 
     if (response.ok) {
       const data = await response.json();
-      if (data && data.catalogDescription) {
+      const descripcion = String(data?.descripcion || data?.catalogDescription || data?.cleanedDescription || "").trim();
+      if (descripcion) {
+        const tituloLimpio = String(data?.titulo_limpio || data?.suggestedTitle || "").trim();
+        const rawTags = Array.isArray(data?.etiquetas)
+          ? data.etiquetas
+          : (Array.isArray(data?.seoTags) ? data.seoTags : (Array.isArray(data?.tags) ? data.tags : []));
+        const etiquetas = rawTags.map(t => String(t || "").toLowerCase().trim()).filter(Boolean).slice(0, 10);
         return {
-          catalogDescription: data.catalogDescription,
+          titulo_limpio: tituloLimpio,
+          descripcion,
+          etiquetas,
+          catalogDescription: descripcion,
           aiProvider: data.aiProvider || null,
           aiModel: data.aiModel || null,
-          suggestedTitle: data.suggestedTitle || "",
+          suggestedTitle: tituloLimpio,
+          seoTags: etiquetas,
           detectedBrand: data.detectedBrand || "",
           researchUsed: Boolean(data.researchUsed)
         };
@@ -110,14 +132,19 @@ export async function cleanCatalogDescriptionWithMeta(title, rawDescription = ""
     if (timer) clearTimeout(timer);
   }
 
-  return {
-    catalogDescription: `${title} verificado para miembros The Wired Club.
+  const fallbackDesc = `${title} verificado para miembros The Wired Club.
 • Estado: Artículo original verificado físicamente en tienda
 • Garantía: Cobertura oficial MeltyDeays por 30 días
-• Entrega: Entrega física y prueba técnica en mostrador`,
+• Entrega: Entrega física y prueba técnica en mostrador`;
+  return {
+    titulo_limpio: "",
+    descripcion: fallbackDesc,
+    etiquetas: [],
+    catalogDescription: fallbackDesc,
     aiProvider: null,
     aiModel: null,
     suggestedTitle: "",
+    seoTags: [],
     detectedBrand: "",
     researchUsed: false
   };

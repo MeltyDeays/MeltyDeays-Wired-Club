@@ -481,6 +481,21 @@ export async function saveStoreDraft(draftData, targetCollection = "rewards_cata
   const detectedBrand = String(draftData?.detectedBrand || draftData?.brand || "").trim().slice(0, 80);
   const variant = String(draftData?.variant || "").trim().slice(0, 120);
   const category = String(draftData?.category || "").trim().slice(0, 80);
+  const optionalProductName = String(draftData?.optionalProductName || draftData?.productName || "").trim().slice(0, 200);
+  const rawTags = Array.isArray(draftData?.seoTags)
+    ? draftData.seoTags
+    : (Array.isArray(draftData?.tags) ? draftData.tags : []);
+  const seoTags = rawTags
+    .map(t => String(t || "").toLowerCase().trim())
+    .filter(Boolean)
+    .slice(0, 20);
+  const rawExtras = Array.isArray(draftData?.extrasList)
+    ? draftData.extrasList
+    : (Array.isArray(draftData?.extras_lista) ? draftData.extras_lista : []);
+  const extrasList = rawExtras
+    .map(x => String(x || "").trim())
+    .filter(Boolean)
+    .slice(0, 25);
 
   const rawComboItems = Array.isArray(draftData?.comboData?.items) ? draftData.comboData.items : [];
   const isCombo = draftData?.rewardType === "COMBO" && rawComboItems.length >= 2;
@@ -562,6 +577,16 @@ export async function saveStoreDraft(draftData, targetCollection = "rewards_cata
   if (category) {
     fields.category = { stringValue: category };
   }
+  if (optionalProductName) {
+    fields.optionalProductName = { stringValue: optionalProductName };
+  }
+  if (seoTags.length > 0) {
+    fields.seoTags = { arrayValue: { values: seoTags.map(t => ({ stringValue: t })) } };
+    fields.tags = { arrayValue: { values: seoTags.map(t => ({ stringValue: t })) } };
+  }
+  if (extrasList.length > 0) {
+    fields.extrasList = { arrayValue: { values: extrasList.map(x => ({ stringValue: x })) } };
+  }
   if (isCombo) {
     const comboMapFields = {
       promoPriceUsd: { doubleValue: Number(Number(draftData?.comboData?.promoPriceUsd || priceUsd).toFixed(2)) },
@@ -620,6 +645,9 @@ export async function saveStoreDraft(draftData, targetCollection = "rewards_cata
     brand: detectedBrand,
     detectedBrand,
     variant,
+    ...(optionalProductName ? { optionalProductName } : {}),
+    ...(seoTags.length > 0 ? { seoTags, tags: seoTags } : {}),
+    ...(extrasList.length > 0 ? { extrasList } : {}),
     images,
     imageUrl: images[0] || "",
     priceUsd,

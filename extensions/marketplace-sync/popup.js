@@ -1895,10 +1895,38 @@ function renderRecentStoreDrafts(list) {
   });
 }
 
+export function parseExtrasList(rawValue, isOpen = true) {
+  if (!isOpen) return [];
+  const raw = String(rawValue || "");
+  if (!raw.trim()) return [];
+  return raw
+    .split(",")
+    .map(item => item.trim().replace(/\.+$/g, "").trim())
+    .filter(Boolean);
+}
+
+function getActiveStoreOptionalProductName(source) {
+  const resolvedSource = source || (document.getElementById("store-optional-name-wrap")?.dataset?.source || "");
+  if (resolvedSource !== "web_store") return "";
+  return String(document.getElementById("store-optional-product-name")?.value || "").trim();
+}
+
+function getActiveStoreExtrasList() {
+  const btn = document.getElementById("btn-toggle-store-extras");
+  const panel = document.getElementById("store-extras-panel");
+  const input = document.getElementById("store-extras-input");
+  const isOpen = Boolean(
+    btn?.getAttribute?.("aria-expanded") === "true" ||
+    (panel && panel.style && panel.style.display && panel.style.display !== "none")
+  );
+  return parseExtrasList(input?.value || "", isOpen);
+}
+
 async function refreshStoreTabDetector() {
   const nameEl = document.getElementById("store-detected-name");
   const urlEl = document.getElementById("store-detected-url");
   const badgeEl = document.getElementById("store-source-badge");
+  const optionalWrap = document.getElementById("store-optional-name-wrap");
   try {
     const tabs = await chrome.tabs.query({ active: true, currentWindow: true });
     const tab = tabs?.[0];
@@ -1907,6 +1935,10 @@ async function refreshStoreTabDetector() {
       if (nameEl) nameEl.textContent = "Página no web";
       if (urlEl) urlEl.textContent = "Abre AliExpress, Temu o una tienda";
       if (badgeEl) badgeEl.textContent = "BORRADOR";
+      if (optionalWrap) {
+        optionalWrap.style.display = "none";
+        optionalWrap.dataset.source = "";
+      }
       return;
     }
     const source = detectStoreSource(url);
@@ -1914,6 +1946,10 @@ async function refreshStoreTabDetector() {
     if (nameEl) nameEl.textContent = `${source === "web_store" ? "🌐" : "🛍️"} ${label}`;
     if (urlEl) urlEl.textContent = url.replace(/^https?:\/\//i, "");
     if (badgeEl) badgeEl.textContent = label.toUpperCase();
+    if (optionalWrap) {
+      optionalWrap.style.display = source === "web_store" ? "flex" : "none";
+      optionalWrap.dataset.source = source;
+    }
   } catch (_) {}
 }
 
@@ -2023,6 +2059,21 @@ function setupMainModeSwitcher() {
 
 setupMainModeSwitcher();
 
+document.getElementById("btn-toggle-store-extras")?.addEventListener("click", () => {
+  const btn = document.getElementById("btn-toggle-store-extras");
+  const panel = document.getElementById("store-extras-panel");
+  const arrow = document.getElementById("store-extras-arrow");
+  const input = document.getElementById("store-extras-input");
+  if (!btn || !panel) return;
+  const willOpen = panel.style.display === "none" || !panel.style.display;
+  panel.style.display = willOpen ? "flex" : "none";
+  btn.setAttribute("aria-expanded", willOpen ? "true" : "false");
+  if (arrow) arrow.textContent = willOpen ? "▴" : "▾";
+  if (willOpen && input) {
+    setTimeout(() => input.focus({ preventScroll: true }), 40);
+  }
+});
+
 document.getElementById("btn-open-admin-drafts")?.addEventListener("click", () => {
   openAdminPanelAtDraft("");
 });
@@ -2067,12 +2118,19 @@ document.getElementById("btn-scan-store-product")?.addEventListener("click", asy
     const dbgMsg = d
       ? ` (raw:${d.hydratedCount} script:${d.scriptCount} kwcdnDOM:${d.domKwcdnCount} excl:${d.excludedCount}${d.cutoffTop != null ? ` cut:${d.cutoffTop}` : ""})`
       : "";
+    const detectedSource = detectStoreSource(tab.url);
+    const productName = getActiveStoreOptionalProductName(detectedSource);
+    const extrasLista = getActiveStoreExtrasList();
     setStoreScanProgress(65, `Extracción lista (${rawProduct.images?.length || 0} fotos). Guardando borrador en la web...`);
     log(`📷 Fotos: ${rawProduct.images?.length || 0}${dbgMsg}`);
     chrome.runtime.sendMessage({
       action: "SAVE_STORE_DRAFT_TO_FIRESTORE",
       rawProduct,
-      sourceUrl: tab.url
+      sourceUrl: tab.url,
+      titulo: rawProduct.title || "",
+      descripcion_cruda: Array.isArray(rawProduct.specs) ? rawProduct.specs.join("\n") : (rawProduct.description || ""),
+      extras_lista: extrasLista,
+      ...(productName ? { productName } : {})
     }, (res) => {
       if (btn) btn.disabled = false;
       if (chrome.runtime.lastError || !res?.success) {
@@ -2124,13 +2182,22 @@ document.getElementById("btn-add-to-combo-queue")?.addEventListener("click", asy
       return;
     }
 
-    const normalized = normalizeStoreDraftPayload(rawProduct, tab.url);
+    const detectedSource = detectStoreSource(tab.url);
+    const productName = getActiveStoreOptionalProductName(detectedSource);
+    const extrasLista = getActiveStoreExtrasList();
+    const normalized = normalizeStoreDraftPayload({
+      ...rawProduct,
+      ...(productName ? { optionalProductName: productName } : {}),
+      ...(extrasLista.length > 0 ? { extrasList: extrasLista } : {})
+    }, tab.url);
     const queue = await loadStoreComboQueue();
     const dedupKey = `${normalized.sourceUrl}::${normalized.variant || ""}`;
     const alreadyIdx = queue.findIndex(it => `${it.sourceUrl || ""}::${it.variant || ""}` === dedupKey);
     const itemEntry = {
       id: normalized.id,
-      title: normalized.title,
+      title: productName || normalized.title,
+      ...(productName ? { productName, optionalProductName: productName } : {}),
+      ...(extrasLista.length > 0 ? { extras_lista: extrasLista, extrasList: extrasLista } : {}),
       brand: normalized.brand,
       detectedBrand: normalized.detectedBrand,
       variant: normalized.variant,

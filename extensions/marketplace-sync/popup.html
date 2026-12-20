@@ -652,6 +652,51 @@
       padding: 6px 8px;
       font-size: 9px;
     }
+    .store-optional-name-wrap {
+      display: none;
+      flex-direction: column;
+      gap: 4px;
+      background: rgba(15, 23, 42, 0.72);
+      border: 1px solid rgba(56, 189, 248, 0.35);
+      border-radius: 6px;
+      padding: 6px 8px;
+    }
+    .store-optional-name-label {
+      font-size: 8.5px;
+      font-weight: 800;
+      color: #7dd3fc;
+      letter-spacing: 0.2px;
+    }
+    .btn-toggle-extras {
+      width: 100%;
+      justify-content: space-between;
+      font-size: 9px;
+      padding: 5px 8px;
+      background: rgba(15, 23, 42, 0.78);
+      border: 1px dashed rgba(251, 191, 36, 0.45);
+      color: #fde68a;
+    }
+    .btn-toggle-extras:hover {
+      background: rgba(30, 41, 59, 0.9);
+      border-color: #fbbf24;
+    }
+    .store-extras-panel {
+      display: none;
+      flex-direction: column;
+      gap: 4px;
+      background: rgba(4, 7, 13, 0.75);
+      border: 1px solid rgba(251, 191, 36, 0.32);
+      border-radius: 6px;
+      padding: 6px;
+    }
+    .store-extras-textarea {
+      resize: vertical;
+      min-height: 44px;
+      line-height: 1.35;
+      font-family: inherit;
+      font-size: 9.5px;
+      user-select: text;
+    }
     .store-detected-url {
       color: #94a3b8;
       white-space: nowrap;
@@ -815,9 +860,22 @@
         Abre la publicación en AliExpress, Temu u otra tienda y pulsa Escanear. Envía título, fotos HD y características al panel web como <strong>borrador</strong> (oculto al cliente).
       </p>
 
+      <div id="store-optional-name-wrap" class="store-optional-name-wrap" style="display: none;">
+        <label for="store-optional-product-name" class="store-optional-name-label">Nombre real del producto (opcional)</label>
+        <input type="text" id="store-optional-product-name" class="custom-select" style="padding: 5px 8px; font-size: 9.5px; user-select: text;" placeholder="Ej: GameSir Nova 2 Lite Rocket Edition">
+      </div>
+
       <div class="store-detected-bar">
         <span id="store-detected-name" style="font-weight: 800; color: #fde68a; flex-shrink: 0;">Detectando...</span>
         <span id="store-detected-url" class="store-detected-url">Sin pestaña detectada</span>
+      </div>
+
+      <button type="button" id="btn-toggle-store-extras" class="btn btn-toggle-extras" aria-expanded="false" aria-controls="store-extras-panel">
+        <span>➕ Agregar extras / accesorios</span>
+        <span id="store-extras-arrow" style="font-size: 9px; opacity: 0.85;">▾</span>
+      </button>
+      <div id="store-extras-panel" class="store-extras-panel" style="display: none;">
+        <textarea id="store-extras-input" class="custom-select store-extras-textarea" rows="2" placeholder="Separa cada extra con comas. Ej: base de carga, carcasa protectora, dongle USB"></textarea>
       </div>
 
       <button type="button" id="btn-scan-store-product" class="btn btn-hero" style="background: linear-gradient(135deg, #d97706 0%, #b45309 100%); color: #fff; border: 1px solid rgba(253, 224, 71, 0.45);">

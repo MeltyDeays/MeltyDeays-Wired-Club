@@ -14,7 +14,15 @@ import { saveStoreDraft, upgradeImageUrlToMasterHd } from "../extensions/marketp
 import groqCopyHandler from "../api/groq-copy.js";
 import searchProductImagesHandler from "../api/search-product-images.js";
 import syncFacebookHandler from "../api/sync-facebook.js";
-import { RewardModel } from "../js/models/RewardModel.js";
+import {
+  RewardModel,
+  parseProductDescription,
+  classifySpecLine,
+  classifyProductSpecs,
+  countProductSpecs,
+  resolveSpecSectionTheme,
+  stripSpecMarkdown
+} from "../js/models/RewardModel.js";
 import { parseQuickDraftPaste } from "../js/utils/PriceNormalizer.js";
 import { cleanCatalogDescriptionWithMeta } from "../js/services/GroqAiService.js";
 
@@ -2344,6 +2352,714 @@ assert.ok((popupJs.match(/world:\s*"MAIN"/g) || []).length >= 2, "popup.js debe 
     assert.equal(svcOut.researchUsed, true);
   } finally {
     globalThis.fetch = origFetch;
+  }
+}
+
+// 16. Aceptación & Regresión R1–R5: Nombre opcional web_store, extracción limpia Temu/AliExpress/genérica, extras_lista, System Prompt Universal JSON y subgrupos Haibane Renmei
+{
+  // R1 & R3: Estructura UI en popup.html + lógica en popup.js / background.js / firebase-api.js
+  assert.ok(popupHtml.includes('id="store-optional-name-wrap"'), "R1: popup.html debe incluir #store-optional-name-wrap");
+  assert.ok(popupHtml.includes('id="store-optional-product-name"'), "R1: popup.html debe incluir #store-optional-product-name");
+  assert.ok(popupHtml.includes("Nombre real del producto (opcional)"), "R1: etiqueta clara para nombre opcional");
+  assert.ok(popupHtml.includes('placeholder="Ej: GameSir Nova 2 Lite Rocket Edition"'), "R1: placeholder esperado en nombre opcional");
+  assert.ok(
+    popupHtml.indexOf('id="store-optional-name-wrap"') < popupHtml.indexOf('class="store-detected-bar"'),
+    "R1: cuadro opcional debe mostrarse arriba de .store-detected-bar"
+  );
+
+  assert.ok(popupHtml.includes('id="btn-toggle-store-extras"'), "R3: popup.html debe incluir botón desplegable de extras");
+  assert.ok(popupHtml.includes("➕ Agregar extras / accesorios"), "R3: texto exacto del botón desplegable");
+  assert.ok(/id="btn-toggle-store-extras"[^>]*aria-expanded="false"/.test(popupHtml), "R3: botón de extras colapsado por defecto");
+  assert.ok(/id="store-extras-panel"[^>]*style="display:\s*none;?"/.test(popupHtml), "R3: panel de extras oculto por defecto");
+  assert.ok(
+    popupHtml.includes('placeholder="Separa cada extra con comas. Ej: base de carga, carcasa protectora, dongle USB"'),
+    "R3: placeholder exacto en campo de extras"
+  );
+  assert.ok(
+    popupHtml.indexOf('id="btn-toggle-store-extras"') < popupHtml.indexOf('id="btn-scan-store-product"') &&
+    popupHtml.indexOf('id="store-extras-panel"') < popupHtml.indexOf('id="btn-scan-store-product"'),
+    "R3: bloque de extras debe ubicarse justo antes de #btn-scan-store-product"
+  );
+
+  assert.ok(/optionalWrap\.style\.display\s*=\s*source\s*===\s*"web_store"\s*\?\s*"flex"\s*:\s*"none"/.test(popupJs), "R1: #store-optional-name-wrap solo visible para web_store");
+  assert.ok(/if\s*\(resolvedSource\s*!==\s*"web_store"\)\s*return\s*""/.test(popupJs), "R1: getActiveStoreOptionalProductName ignora fuentes distintas de web_store");
+  assert.ok(popupJs.includes("extras_lista:") && popupJs.includes("titulo:") && popupJs.includes("descripcion_cruda:"), "R3: popup.js envía extras_lista junto con titulo y descripcion_cruda");
+  assert.ok(backgroundJs.includes("const effectiveTitle = productName || draft.title") && backgroundJs.includes("extras_lista: extrasList"), "R1/R3: background.js prioriza productName y reenvía extras_lista a /api/groq-copy");
+
+  // Importar popup.js con mocks mínimos de DOM/chrome para probar parseExtrasList en ejecución real
+  const prevGlobals = {
+    document: globalThis.document,
+    chrome: globalThis.chrome,
+    localStorage: globalThis.localStorage
+  };
+  const noopEl = () => ({
+    style: {},
+    classList: { toggle: () => {}, add: () => {}, remove: () => {} },
+    dataset: {},
+    addEventListener: () => {},
+    setAttribute: () => {},
+    getAttribute: () => null,
+    querySelectorAll: () => [],
+    querySelector: () => null,
+    focus: () => {},
+    value: "",
+    textContent: ""
+  });
+  globalThis.document = {
+    getElementById: () => noopEl(),
+    querySelectorAll: () => [],
+    querySelector: () => null
+  };
+  globalThis.chrome = {
+    storage: { local: { get: (_k, cb) => cb?.({}), set: (_v, cb) => cb?.() } },
+    runtime: { sendMessage: () => {}, onMessage: { addListener: () => {} } },
+    tabs: { query: async () => [] }
+  };
+  globalThis.localStorage = { getItem: () => null, setItem: () => {} };
+
+  try {
+    const { parseExtrasList } = await import("../extensions/marketplace-sync/popup.js");
+    assert.deepEqual(parseExtrasList("base de carga, carcasa, dongle.", false), [], "R3: si está cerrado devuelve []");
+    assert.deepEqual(parseExtrasList("   ", true), [], "R3: si está vacío devuelve []");
+    assert.deepEqual(
+      parseExtrasList("base de carga, carcasa, dongle.", true),
+      ["base de carga", "carcasa", "dongle"],
+      "R3: divide por comas, limpia espacios y punto final"
+    );
+    assert.deepEqual(
+      parseExtrasList(" base de carga , , carcasa protectora , dongle USB. ", true),
+      ["base de carga", "carcasa protectora", "dongle USB"],
+      "R3: descarta elementos vacíos y recorta espacios extremos"
+    );
+  } finally {
+    globalThis.document = prevGlobals.document;
+    globalThis.chrome = prevGlobals.chrome;
+    globalThis.localStorage = prevGlobals.localStorage;
+  }
+
+  // R1 & R3: Persistencia en normalizeStoreDraftPayload y saveStoreDraft
+  const r1DraftNorm = normalizeStoreDraftPayload(
+    {
+      title: "Control Gamer Genérico Inalámbrico",
+      optionalProductName: "GameSir Nova 2 Lite Rocket Edition",
+      extrasList: ["base de carga", "carcasa protectora", "dongle USB"],
+      images: ["https://shop.example.com/img/rocket.jpg"],
+      specs: ["Bluetooth 5.3"]
+    },
+    "https://shop.example.com/p/controller"
+  );
+  assert.equal(r1DraftNorm.title, "GameSir Nova 2 Lite Rocket Edition", "R1: optionalProductName priorizado en normalizeStoreDraftPayload");
+  assert.equal(r1DraftNorm.optionalProductName, "GameSir Nova 2 Lite Rocket Edition");
+  assert.deepEqual(r1DraftNorm.extrasList, ["base de carga", "carcasa protectora", "dongle USB"]);
+
+  const origFetchR1 = globalThis.fetch;
+  let capturedR1Fields = null;
+  globalThis.fetch = async (_u, opts) => {
+    capturedR1Fields = JSON.parse(opts.body).fields;
+    return { ok: true, json: async () => ({ name: "projects/test/documents/dev_rewards_catalog/DRAFT-R1" }) };
+  };
+  try {
+    const savedR1 = await saveStoreDraft({
+      ...r1DraftNorm,
+      id: "DRAFT-R1",
+      seoTags: ["mando gamer", "gamesir", "nova 2 lite", "base de carga", "pc", "switch"]
+    }, "dev_rewards_catalog");
+    assert.equal(capturedR1Fields.optionalProductName.stringValue, "GameSir Nova 2 Lite Rocket Edition");
+    assert.deepEqual(capturedR1Fields.extrasList.arrayValue.values.map(v => v.stringValue), ["base de carga", "carcasa protectora", "dongle USB"]);
+    assert.equal(capturedR1Fields.seoTags.arrayValue.values.length, 6);
+    assert.deepEqual(savedR1.extrasList, ["base de carga", "carcasa protectora", "dongle USB"]);
+  } finally {
+    globalThis.fetch = origFetchR1;
+  }
+
+  // R2: Temu (nodos de texto no-heading <= 80 chars para "Explora tus intereses" + rawData markers), AliExpress (solo imageModule/skuModule, sin recommendModule) y web_store genérica
+  const origDocR2 = globalThis.document;
+  const origLocR2 = globalThis.location;
+  const origWinR2 = globalThis.window;
+  const runScraper = new Function("document", "location", "window", "getComputedStyle", `return (${extractStoreProductFromPage.toString()})();`);
+
+  const mkNode = (tag, { cls = "", id = "", attrs = {}, text = "", children = [], natW = 600, natH = 600, rect = { top: 100, left: 100, width: 400, height: 400 } } = {}) => {
+    const el = {
+      nodeType: 1,
+      tagName: tag.toUpperCase(),
+      className: cls,
+      id,
+      textContent: text,
+      naturalWidth: natW,
+      naturalHeight: natH,
+      src: attrs.src || "",
+      currentSrc: attrs.src || "",
+      children: [],
+      parentElement: null,
+      previousElementSibling: null,
+      getAttribute: (k) => (k === "class" ? cls : (k === "id" ? id : (attrs[k] ?? null))),
+      getBoundingClientRect: () => ({ ...rect, right: rect.left + rect.width, bottom: rect.top + rect.height }),
+      contains(target) { return this === target || this.children.some(c => c.contains?.(target)); },
+      closest(sel) {
+        const parts = sel.split(",").map(s => s.trim()).filter(Boolean);
+        let cur = this;
+        while (cur) {
+          for (const p of parts) {
+            if (p === cur.tagName.toLowerCase()) return cur;
+            const mAttr = p.match(/^\[([a-z-]+)\*="([^"]+)"\]$/i);
+            if (mAttr) {
+              const val = String(cur.getAttribute(mAttr[1]) || "").toLowerCase();
+              if (val.includes(mAttr[2].toLowerCase())) return cur;
+            }
+          }
+          cur = cur.parentElement;
+        }
+        return null;
+      },
+      querySelector(sel) { return this.querySelectorAll(sel)[0] || null; },
+      querySelectorAll(sel) {
+        const out = [];
+        const parts = sel.split(",").map(s => s.trim()).filter(Boolean);
+        const matchPart = (n, p) => {
+          if (p === n.tagName.toLowerCase()) return true;
+          if (p === 'h1[data-pl="product-title"]' && n.tagName === "H1" && n.getAttribute("data-pl") === "product-title") return true;
+          if (p === '[role="heading"]' && n.getAttribute("role") === "heading") return true;
+          if (p === '[role="radiogroup"]' && n.getAttribute("role") === "radiogroup") return true;
+          const mAttr = p.match(/^\[([a-z-]+)\*="([^"]+)"\]$/i);
+          if (mAttr) {
+            return String(n.getAttribute(mAttr[1]) || "").toLowerCase().includes(mAttr[2].toLowerCase());
+          }
+          return false;
+        };
+        const walk = (node) => {
+          for (const c of node.children || []) {
+            if (parts.some(p => matchPart(c, p))) out.push(c);
+            walk(c);
+          }
+        };
+        walk(this);
+        return out;
+      }
+    };
+    children.forEach((c, i) => {
+      c.parentElement = el;
+      c.previousElementSibling = i > 0 ? children[i - 1] : null;
+      el.children.push(c);
+    });
+    return el;
+  };
+
+  try {
+    // R2a: Temu con título "Explora tus intereses" en <div> plano (no <h2>) debajo del hero
+    const temuNonHeadingBody = mkNode("body", {
+      children: [
+        mkNode("h1", { attrs: { "data-pl": "product-title" }, text: "Mouse Gamer Temu Pro", rect: { top: 80, left: 680, width: 500, height: 50 } }),
+        mkNode("img", { attrs: { src: "https://img.kwcdn.com/product/open/temu-hero-r2.jpg" }, natW: 800, natH: 800, rect: { top: 90, left: 80, width: 500, height: 500 } }),
+        mkNode("img", { attrs: { src: "https://img.kwcdn.com/product/open/temu-thumb-r2.jpg" }, natW: 120, natH: 120, rect: { top: 120, left: 10, width: 60, height: 60 } }),
+        mkNode("div", {
+          cls: "_obf_section_wrap",
+          rect: { top: 980, left: 40, width: 1200, height: 500 },
+          children: [
+            mkNode("div", { cls: "_obf_title", text: "Explora tus intereses", rect: { top: 980, left: 40, width: 320, height: 32 } }),
+            mkNode("img", { attrs: { src: "https://img.kwcdn.com/product/open/decoy-nonheading-interest.jpg" }, natW: 320, natH: 320, rect: { top: 1040, left: 60, width: 220, height: 220 } })
+          ]
+        })
+      ]
+    });
+    const temuR2Out = runScraper(
+      { title: "Mouse Gamer Temu Pro", body: temuNonHeadingBody, querySelector: (s) => temuNonHeadingBody.querySelector(s), querySelectorAll: (s) => temuNonHeadingBody.querySelectorAll(s) },
+      { hostname: "www.temu.com", href: "https://www.temu.com/ni/mouse-pro.html" },
+      { innerWidth: 1440 },
+      () => ({ textDecorationLine: "none" })
+    );
+    assert.ok(temuR2Out.images.includes("https://img.kwcdn.com/product/open/temu-hero-r2.jpg"));
+    assert.ok(temuR2Out.images.includes("https://img.kwcdn.com/product/open/temu-thumb-r2.jpg"));
+    assert.ok(!temuR2Out.images.some(u => u.includes("decoy-nonheading-interest")), "R2: Temu debe excluir sección 'Explora tus intereses' aunque use <div> en lugar de <h2>");
+    assert.ok(temuR2Out._debug.cutoffTop !== null && temuR2Out._debug.cutoffTop <= 980, "R2: cutoffTop debe fijarse en el nodo de texto no-heading");
+
+    // R2b: AliExpress solo toma imageModule y skuModule, ignorando recommendModule / crossLinkModule
+    const aliRecOut = runScraper(
+      { title: "AliExpress", body: {}, querySelector: () => null, querySelectorAll: () => [] },
+      { hostname: "www.aliexpress.com", href: "https://www.aliexpress.com/item/100500888.html" },
+      {
+        innerWidth: 1440,
+        runParams: {
+          data: {
+            titleModule: { subject: "Teclado Mecánico Aula F75" },
+            imageModule: { imagePathList: ["https://ae01.alicdn.com/kf/AulaF75-main.jpg_640x640.jpg_.webp"] },
+            skuModule: { productSKUPropertyList: [{ skuPropertyValues: [{ skuPropertyImagePath: "https://ae01.alicdn.com/kf/AulaF75-sku.jpg_220x220.jpg_.avif" }] }] },
+            recommendModule: { productList: [{ imageUrl: "https://ae01.alicdn.com/kf/DecoyRecommendAli.jpg" }] },
+            crossLinkModule: { items: [{ imageUrl: "https://ae01.alicdn.com/kf/DecoyCrossLinkAli.jpg" }] }
+          }
+        }
+      },
+      () => ({ textDecorationLine: "none" })
+    );
+    assert.deepEqual(aliRecOut.images, [
+      "https://ae01.alicdn.com/kf/AulaF75-main.jpg",
+      "https://ae01.alicdn.com/kf/AulaF75-sku.jpg"
+    ], "R2: AliExpress debe extraer solo imageModule/skuModule sin recommendModule/crossLinkModule");
+
+    // R2c: Tienda genérica (web_store) filtra secciones recomendadas/relacionadas
+    const webStoreBody = mkNode("body", {
+      children: [
+        mkNode("h1", { text: "GameSir Nova 2 Lite", rect: { top: 60, left: 600, width: 500, height: 48 } }),
+        mkNode("div", {
+          cls: "product-gallery",
+          rect: { top: 80, left: 60, width: 480, height: 480 },
+          children: [
+            mkNode("img", { attrs: { src: "https://shop.example.com/img/main-1.jpg" }, natW: 800, natH: 800, rect: { top: 80, left: 60, width: 450, height: 450 } }),
+            mkNode("img", { attrs: { src: "https://shop.example.com/img/main-2.jpg" }, natW: 800, natH: 800, rect: { top: 540, left: 60, width: 80, height: 80 } })
+          ]
+        }),
+        mkNode("section", {
+          cls: "related-products-carousel",
+          rect: { top: 1100, left: 40, width: 1200, height: 350 },
+          children: [
+            mkNode("h2", { text: "Productos relacionados", rect: { top: 1100, left: 40, width: 400, height: 36 } }),
+            mkNode("img", { attrs: { src: "https://shop.example.com/img/decoy-related-store.jpg" }, natW: 300, natH: 300, rect: { top: 1160, left: 60, width: 220, height: 220 } })
+          ]
+        })
+      ]
+    });
+    const webStoreOut = runScraper(
+      { title: "Tienda", body: webStoreBody, querySelector: (s) => webStoreBody.querySelector(s), querySelectorAll: (s) => webStoreBody.querySelectorAll(s) },
+      { hostname: "www.tienda-ejemplo.com", href: "https://www.tienda-ejemplo.com/p/gamepad" },
+      { innerWidth: 1440 },
+      () => ({ textDecorationLine: "none" })
+    );
+    assert.ok(webStoreOut.images.includes("https://shop.example.com/img/main-1.jpg"));
+    assert.ok(webStoreOut.images.includes("https://shop.example.com/img/main-2.jpg"));
+    assert.ok(!webStoreOut.images.some(u => u.includes("decoy-related-store")), "R2: tienda genérica debe excluir 'Productos relacionados'");
+  } finally {
+    globalThis.document = origDocR2;
+    globalThis.location = origLocR2;
+    globalThis.window = origWinR2;
+  }
+
+  // R1 & R4: api/groq-copy.js (System Prompt Universal Adaptativo JSON, productName priority, zero-hallucination cuando vacío, extras_lista priority, alerta de imágenes y 6–10 etiquetas limpias)
+  {
+    const origFetch = globalThis.fetch;
+    const prevEnv = {
+      GROQ_API_KEYS: process.env.GROQ_API_KEYS,
+      GROQ_API_KEY: process.env.GROQ_API_KEY,
+      OPENROUTER_API_KEYS: process.env.OPENROUTER_API_KEYS,
+      OPENROUTER_API_KEY: process.env.OPENROUTER_API_KEY,
+      OMNIROUTE_API_KEY: process.env.OMNIROUTE_API_KEY
+    };
+    process.env.GROQ_API_KEYS = "test-groq-r4-key";
+    delete process.env.OPENROUTER_API_KEY;
+    delete process.env.OPENROUTER_API_KEYS;
+    delete process.env.OMNIROUTE_API_KEY;
+
+    let capturedSysPrompt = "";
+    let capturedUserMsg = "";
+    let yahooHits = 0;
+
+    globalThis.fetch = async (url, opts) => {
+      const u = String(url);
+      if (u.includes("search.yahoo.com")) {
+        yahooHits++;
+        return {
+          ok: true,
+          text: async () => '<div class="compText"><p>GameSir Nova 2 Lite Rocket Edition features Hall Effect sticks, microswitch D-pad and 1000Hz polling.</p></div>'
+        };
+      }
+      if (u.includes("api.groq.com/openai/v1/chat/completions")) {
+        const body = JSON.parse(opts.body);
+        if (Array.isArray(body.tools) && body.tools.some(t => t.type === "browser_search")) {
+          return {
+            ok: true,
+            json: async () => ({
+              choices: [{ message: { content: "• GameSir Nova 2 Lite: Hall Effect sticks, microswitch D-pad, tri-mode connectivity" } }]
+            })
+          };
+        }
+        capturedSysPrompt = body.messages?.[0]?.content || "";
+        capturedUserMsg = body.messages?.[1]?.content || "";
+        if (capturedUserMsg.includes("Rocket Edition")) {
+          return {
+            ok: true,
+            json: async () => ({
+              choices: [{
+                message: {
+                  content: '```json\n' + JSON.stringify({
+                    titulo_limpio: "Mando Inalámbrico GameSir Nova 2 Lite Rocket Edition",
+                    descripcion: [
+                      "🎮 Domina cada partida con precisión profesional; incluye base de carga y dongle sin costo adicional.",
+                      "**Rendimiento y Experiencia**",
+                      "🎮 **Joysticks:** Hall Effect (sensores magnéticos precisos que evitan desgaste/drift)",
+                      "**Diseño y Construcción**",
+                      "🛡️ **Cruceta:** Microswitches táctiles de respuesta rápida",
+                      "📦 **Contenido del paquete:**",
+                      "• 🎮 Mando GameSir Nova 2 Lite Rocket Edition",
+                      "• 🔌 Base de carga"
+                    ].join("\n"),
+                    etiquetas: ["Mando Gamer!", "GameSir", "Nova 2 Lite", "Base de Carga", "Dongle USB", "Control PC", "Gamepad", "Switch", "Extra 9", "Extra 10", "Extra 11"]
+                  }) + '\n```'
+                }
+              }]
+            })
+          };
+        }
+        // Simular intento de alucinación del LLM cuando productName está vacío y el producto es genérico
+        return {
+          ok: true,
+          json: async () => ({
+            choices: [{
+              message: {
+                content: JSON.stringify({
+                  titulo_limpio: "Lámpara LED Escritorio FakeBrand",
+                  detectedBrand: "FakeBrand",
+                  descripcion: "✨ Ilumina tu escritorio con luz uniforme y regulable.\n**Diseño y Materiales**\n💡 **Iluminación:** LED regulable en 3 tonos\n📏 **Estructura:** Brazo plegable compacto",
+                  etiquetas: ["lampara led", "escritorio"]
+                })
+              }
+            }]
+          })
+        };
+      }
+      throw new Error(`Unexpected fetch URL in R1/R4 test: ${u}`);
+    };
+
+    const invokeClean = async (reqBody) => {
+      let statusCode = 0;
+      let payload = null;
+      await groqCopyHandler(
+        { method: "POST", body: reqBody },
+        { setHeader: () => {}, status: (c) => { statusCode = c; return { json: (d) => { payload = d; }, end: () => {} }; } }
+      );
+      return { statusCode, payload };
+    };
+
+    try {
+      // R1/R4a: Con productName + extras_lista
+      const withNameRes = await invokeClean({
+        action: "clean-catalog-description",
+        titulo: "Controlador inalámbrico para juegos de alta calidad",
+        productName: "GameSir Nova 2 Lite Rocket Edition",
+        descripcion_cruda: "Conectividad Bluetooth y USB-C",
+        extras_lista: ["base de carga", "carcasa protectora", "dongle receptor"]
+      });
+      assert.equal(withNameRes.statusCode, 200);
+      assert.ok(capturedSysPrompt.includes('"titulo_limpio"'), "R4: System Prompt debe solicitar estructura JSON exacta");
+      assert.ok(capturedSysPrompt.includes("📦 **Contenido del paquete:**"), "R4: System Prompt debe instruir encabezado de paquete");
+      assert.ok(capturedSysPrompt.includes("⚠️ Revisar en imágenes: [Confirmar accesorios incluidos en la caja]"), "R4: System Prompt debe incluir alerta de fallback de caja");
+      assert.ok(capturedUserMsg.includes("GameSir Nova 2 Lite Rocket Edition"), "R1: productName se prioriza en contexto LLM");
+      assert.ok(capturedUserMsg.includes('extras_lista: ["base de carga","carcasa protectora","dongle receptor"]'), "R4: extras_lista enviada al LLM");
+      assert.equal(withNameRes.payload.titulo_limpio, "Mando Inalámbrico GameSir Nova 2 Lite Rocket Edition");
+      assert.equal(withNameRes.payload.suggestedTitle, withNameRes.payload.titulo_limpio);
+      assert.ok(withNameRes.payload.descripcion.includes("Carcasa protectora"), "R4: extras faltantes de extras_lista se inyectan capitalizados en Contenido del paquete");
+      assert.ok(withNameRes.payload.descripcion.includes("Dongle receptor"), "R4: dongle receptor faltante se inyecta en Contenido del paquete");
+      assert.ok(/base de carga/i.test(withNameRes.payload.descripcion));
+      assert.ok(!withNameRes.payload.descripcion.includes("Revisar en imágenes"), "R4: no debe emitir alerta si hay extras_lista");
+      assert.ok(Array.isArray(withNameRes.payload.etiquetas) && withNameRes.payload.etiquetas.length >= 6 && withNameRes.payload.etiquetas.length <= 10, "R4: etiquetas normalizadas entre 6 y 10");
+      assert.ok(withNameRes.payload.etiquetas.every(t => t === t.toLowerCase() && /^[a-z0-9\s]+$/.test(t)), "R4: etiquetas en minúsculas y sin caracteres especiales");
+      assert.deepEqual(withNameRes.payload.seoTags, withNameRes.payload.etiquetas);
+
+      // R1/R4b: Sin productName y sin contenido de caja -> cero alucinaciones + alerta ⚠️ Revisar en imágenes
+      yahooHits = 0;
+      const noNameRes = await invokeClean({
+        action: "clean-catalog-description",
+        titulo: "Lámpara LED Plegable para Escritorio",
+        descripcion_cruda: "Luz LED regulable en 3 tonos\nBrazo plegable compacto"
+      });
+      assert.equal(noNameRes.statusCode, 200);
+      assert.equal(yahooHits, 0, "R1: producto genérico sin marca/productName no debe buscar en la web");
+      assert.ok(capturedSysPrompt.includes("CERO ALUCINACIONES DE MODELO"), "R1: System Prompt debe activar guardia Cero Alucinaciones cuando productName está vacío");
+      assert.ok(!noNameRes.payload.titulo_limpio.includes("FakeBrand"), "R1: backend debe purgar marca alucinada que no figura en los datos de entrada");
+      assert.equal(noNameRes.payload.detectedBrand, "");
+      assert.ok(noNameRes.payload.descripcion.includes("⚠️ Revisar en imágenes: [Confirmar accesorios incluidos en la caja]"), "R4: sin contenido en texto ni extras_lista debe agregar alerta exacta");
+      assert.ok(noNameRes.payload.etiquetas.length >= 6 && noNameRes.payload.etiquetas.length <= 10, "R4: rellena determinísticamente hasta 6–10 etiquetas limpias");
+    } finally {
+      globalThis.fetch = origFetch;
+      Object.entries(prevEnv).forEach(([k, v]) => {
+        if (v === undefined) delete process.env[k];
+        else process.env[k] = v;
+      });
+    }
+  }
+
+  // R4: GroqAiService + RewardModel tags/extrasList + Admin DOM/JS auto-fill
+  {
+    const origFetch = globalThis.fetch;
+    let svcBody = null;
+    globalThis.fetch = async (_u, opts) => {
+      svcBody = JSON.parse(opts.body);
+      return {
+        ok: true,
+        json: async () => ({
+          titulo_limpio: "Taladro Percutor Deko 20V",
+          descripcion: "🛠️ Potencia profesional para hogar y taller.\n**Potencia y Uso**\n⚡ **Motor:** Brushless (mayor potencia y vida útil)",
+          etiquetas: ["taladro percutor", "deko", "taladro 20v", "herramienta", "bateria", "hogar"],
+          detectedBrand: "Deko",
+          aiProvider: "groq",
+          aiModel: "qwen/qwen3.8-27b",
+          researchUsed: false
+        })
+      };
+    };
+    try {
+      const resSvc = await cleanCatalogDescriptionWithMeta("Taladro inalámbrico", "20V sin escobillas", {
+        extras_lista: ["2 baterías", "maletín rígido"],
+        productName: "Deko DKCD20FU"
+      });
+      assert.equal(svcBody.titulo, "Taladro inalámbrico");
+      assert.equal(svcBody.descripcion_cruda, "20V sin escobillas");
+      assert.deepEqual(svcBody.extras_lista, ["2 baterías", "maletín rígido"]);
+      assert.equal(svcBody.productName, "Deko DKCD20FU");
+      assert.equal(resSvc.titulo_limpio, "Taladro Percutor Deko 20V");
+      assert.equal(resSvc.etiquetas.length, 6);
+      assert.deepEqual(resSvc.seoTags, resSvc.etiquetas);
+    } finally {
+      globalThis.fetch = origFetch;
+    }
+
+    const rmTags = new RewardModel({
+      id: "REW-TAGS-01",
+      title: "Taladro Deko 20V",
+      priceUsd: 55,
+      stock: 1,
+      status: "ACTIVE",
+      seoTags: ["Taladro Percutor", "DEKO", "deko", "Herramienta"],
+      extras_list: ["2 baterías", "maletín rígido"]
+    });
+    assert.deepEqual(rmTags.seoTags, ["taladro percutor", "deko", "herramienta"]);
+    assert.deepEqual(rmTags.toJSON().tags, ["taladro percutor", "deko", "herramienta"]);
+    assert.deepEqual(rmTags.toJSON().extrasList, ["2 baterías", "maletín rígido"]);
+    assert.deepEqual(rmTags.toJSON().extras_list, ["2 baterías", "maletín rígido"]);
+
+    assert.ok(adminHtml.includes('id="prod-tags"'), "R4: admin.html debe incluir campo editable #prod-tags");
+    assert.ok(adminHtml.includes('id="approval-product-tags-input"'), "R4: admin.html debe incluir campo editable #approval-product-tags-input");
+    assert.ok(batchJs.includes('document.getElementById("prod-tags")') && batchJs.includes('document.getElementById("approval-product-tags-input")'), "R4: AdminInvoiceBatchView.js debe auto-rellenar y leer etiquetas");
+  }
+
+  // R5: Clasificación de subgrupos dinámicos Regla D + Contenido del paquete + conteo + CSS Haibane Renmei
+  {
+    const sampleDesc = [
+      "🎮 **Domina cualquier partida** con respuesta instantánea e incluye base de carga.",
+      "**Rendimiento y Experiencia**",
+      "⚡ **Tasa de sondeo:** 1000 Hz (respuesta ultrarrápida sin latencia)",
+      "🎮 **Joysticks:** Hall Effect (sensores magnéticos que evitan drift)",
+      "**Diseño y Construcción**",
+      "📏 **Peso:** 230 g ergonómico",
+      "**Conectividad y Compatibilidad**",
+      "🔌 **Modos:** Tri-modo USB-C, 2.4G y Bluetooth 5.3",
+      "Potencia y Batería",
+      "🔋 **Autonomía:** 600 mAh recargable",
+      "📦 **Contenido del paquete:**",
+      "• 🎮 Mando GameSir Nova 2 Lite",
+      "• 🔌 Base de carga",
+      "⚠️ Revisar en imágenes: [Confirmar cable USB-C]"
+    ].join("\n");
+
+    const parsed = parseProductDescription(sampleDesc);
+    const classified = classifyProductSpecs(parsed.specs);
+    const sections = classified.filter(e => e.kind === "section");
+    const nonSections = classified.filter(e => e.kind !== "section");
+
+    assert.equal(sections.length, 5, "R5: debe detectar los 4 subgrupos dinámicos de Regla D + Contenido del paquete");
+    assert.deepEqual(
+      sections.map(s => s.label),
+      ["Rendimiento y Experiencia", "Diseño y Construcción", "Conectividad y Compatibilidad", "Potencia y Batería", "Contenido del paquete"]
+    );
+    assert.deepEqual(
+      sections.map(s => s.theme),
+      ["performance", "design", "connectivity", "performance", "package"],
+      "R5: cada subgrupo debe recibir su tema Haibane Renmei correspondiente"
+    );
+    assert.equal(parsed.specsCount, nonSections.length, "R5: specsCount NO debe contabilizar encabezados de subgrupo");
+    assert.equal(countProductSpecs(parsed.specs), 8, "R5: 5 specs kv + 2 items paquete + 1 alerta = 8, excluyendo 5 encabezados");
+    assert.ok(!classified.some(e => e.kind === "text" && /rendimiento|diseño|conectividad|potencia|contenido del paquete/i.test(e.text)), "R5: encabezados no deben clasificarse como tarjetas planas ▸");
+    assert.equal(classified.find(e => e.kind === "alert")?.label, "Revisar en imágenes", "R5: alerta no debe clasificarse como encabezado");
+    assert.ok(classified.every(e => !/\*\*/.test(e.label) && !/\*\*/.test(e.value) && !/\*\*/.test(e.text)), "R5: ningún nodo clasificado debe conservar asteriscos markdown **");
+    assert.equal(stripSpecMarkdown("**Etiqueta:** Valor __limpio__"), "Etiqueta: Valor limpio");
+    assert.equal(classifySpecLine("⚡ **Motor:** Brushless").kind, "kv", "R5: viñeta con Etiqueta: Valor no debe confundirse con encabezado");
+    assert.equal(resolveSpecSectionTheme("Materiales y Medidas"), "design");
+
+    const catalogViewJs = fs.readFileSync(path.join(root, "js/views/customer/CustomerCatalogView.js"), "utf8");
+    const clientCss = fs.readFileSync(path.join(root, "css/client.css"), "utf8");
+    const lightboxCss = fs.readFileSync(path.join(root, "css/modals/lightbox.css"), "utf8");
+
+    assert.ok(catalogViewJs.includes("renderHaibaneSectionHeaderHtml") && catalogViewJs.includes("classifyProductSpecs") && catalogViewJs.includes("stripSpecMarkdown"), "R5: CustomerCatalogView debe usar renderHaibaneSectionHeaderHtml y limpiar markdown");
+    assert.ok(catalogViewJs.includes('li:not(.spec-section-li)'), "R5: toggleRewardSpecs no debe contar encabezados de subgrupo");
+    assert.ok(adminAppJs.includes("classifyProductSpecs") && adminAppJs.includes("countProductSpecs"), "R5: admin-app.js debe usar classifyProductSpecs y countProductSpecs");
+
+    for (const cls of ["haibane-sec-performance", "haibane-sec-design", "haibane-sec-connectivity", "haibane-sec-features", "haibane-sec-package"]) {
+      assert.ok(clientCss.includes(cls), `R5: css/client.css debe definir estilos para .${cls}`);
+      assert.ok(lightboxCss.includes(cls), `R5: css/modals/lightbox.css debe definir estilos para .${cls}`);
+    }
+
+    // Gate 2 regresión (RewardModel): viñetas en Title Case NO se reclasifican como encabezados y **Subgrupo** conserva negrita intacta
+    const bulletTitleCaseDesc = [
+      "✨ Control versátil para juego diario.",
+      "**Rendimiento y Experiencia**",
+      "• Joysticks Hall Effect",
+      "• Diseño Ergonómico",
+      "📦 **Contenido del paquete:**",
+      "• 🔌 Base de carga"
+    ].join("\n");
+    const parsedBulletTitle = parseProductDescription(bulletTitleCaseDesc);
+    assert.equal(parsedBulletTitle.specsCount, 3, "Gate 2: • Joysticks Hall Effect y • Diseño Ergonómico deben contarse como specs reales junto a Base de carga");
+    assert.deepEqual(
+      parsedBulletTitle.classifiedSpecs.filter(e => e.kind === "section").map(e => e.label),
+      ["Rendimiento y Experiencia", "Contenido del paquete"],
+      "Gate 2: **Rendimiento y Experiencia** y 📦 **Contenido del paquete:** siguen detectándose sin que LEADING_BULLET_RE rompa **"
+    );
+    assert.ok(
+      parsedBulletTitle.classifiedSpecs.some(e => e.kind === "text" && e.text === "Joysticks Hall Effect") &&
+      parsedBulletTitle.classifiedSpecs.some(e => e.kind === "text" && e.text === "Diseño Ergonómico"),
+      "Gate 2: viñetas Title Case deben permanecer como ítems reales"
+    );
+  }
+
+  // Gate 2 regresión (store-scraper.js): top: undefined no contamina cutoffTop con NaN y <script> con recommend/goodsList <= 200 se omite
+  {
+    const origDocG2 = globalThis.document;
+    const origLocG2 = globalThis.location;
+    const origWinG2 = globalThis.window;
+    const runScraperG2 = new Function("document", "location", "window", "getComputedStyle", `return (${extractStoreProductFromPage.toString()})();`);
+
+    try {
+      const mkSimple = (tag, { cls = "", attrs = {}, text = "", children = [], rect = null } = {}) => {
+        const el = {
+          nodeType: 1,
+          tagName: tag.toUpperCase(),
+          className: cls,
+          id: "",
+          textContent: text,
+          naturalWidth: 600,
+          naturalHeight: 600,
+          src: attrs.src || "",
+          currentSrc: attrs.src || "",
+          children: [],
+          parentElement: null,
+          previousElementSibling: null,
+          getAttribute: (k) => (k === "class" ? cls : (attrs[k] ?? null)),
+          getBoundingClientRect: () => rect || { width: 200, height: 200 },
+          contains(target) { return this === target || this.children.some(c => c.contains?.(target)); },
+          closest: () => null,
+          querySelector: (s) => el.querySelectorAll(s)[0] || null,
+          querySelectorAll(sel) {
+            const out = [];
+            const parts = sel.split(",").map(s => s.trim()).filter(Boolean);
+            const walk = (n) => {
+              for (const c of n.children || []) {
+                if (parts.some(p => p === c.tagName.toLowerCase())) out.push(c);
+                walk(c);
+              }
+            };
+            walk(this);
+            return out;
+          }
+        };
+        children.forEach((c, i) => {
+          c.parentElement = el;
+          c.previousElementSibling = i > 0 ? children[i - 1] : null;
+          el.children.push(c);
+        });
+        return el;
+      };
+
+      const nanBody = mkSimple("body", {
+        children: [
+          mkSimple("h1", { text: "Control Temu Sin Top", rect: { top: 80, left: 600, width: 400, height: 40 } }),
+          mkSimple("img", { attrs: { src: "https://img.kwcdn.com/product/open/temu-g2-hero.jpg" }, rect: { top: 100, left: 80, width: 480, height: 480 } }),
+          mkSimple("h2", { text: "Explora tus intereses", rect: { left: 40, width: 300, height: 32 } }),
+          mkSimple("script", {
+            text: '{"recommend":{"gallery":[{"url":"https://img.kwcdn.com/product/open/decoy-early-rec.jpg"}]},"goodsList":[{"url":"https://img.kwcdn.com/product/open/decoy-early-list.jpg"}],"goodsName":"Control Temu Sin Top"}'
+          })
+        ]
+      });
+
+      const g2Out = runScraperG2(
+        {
+          title: "Control Temu Sin Top",
+          body: nanBody,
+          querySelector: (s) => nanBody.querySelector(s),
+          querySelectorAll: (s) => {
+            if (s === "script:not([src])") return nanBody.querySelectorAll("script");
+            return nanBody.querySelectorAll(s);
+          }
+        },
+        { hostname: "www.temu.com", href: "https://www.temu.com/ni/control-g2.html" },
+        { innerWidth: 1440 },
+        () => ({ textDecorationLine: "none" })
+      );
+      assert.equal(Number.isNaN(g2Out._debug.cutoffTop), false, "Gate 2: top: undefined no debe producir cutoffTop = NaN");
+      assert.equal(g2Out._debug.cutoffTop, null, "Gate 2: cutoffTop permanece null si ningún nodo tiene top numérico");
+      assert.ok(g2Out.images.includes("https://img.kwcdn.com/product/open/temu-g2-hero.jpg"));
+      assert.ok(!g2Out.images.some(u => /decoy-early-(rec|list)/.test(u)), "Gate 2: script inline con recommend/goodsList en índice <= 200 debe omitirse");
+    } finally {
+      globalThis.document = origDocG2;
+      globalThis.location = origLocG2;
+      globalThis.window = origWinG2;
+    }
+  }
+
+  // Gate 2 regresión (api/groq-copy.js): optionalProductName no debe contaminarse con fallbackBrand raspada
+  {
+    const origFetchG2 = globalThis.fetch;
+    const prevEnvG2 = {
+      GROQ_API_KEYS: process.env.GROQ_API_KEYS,
+      OPENROUTER_API_KEYS: process.env.OPENROUTER_API_KEYS,
+      OPENROUTER_API_KEY: process.env.OPENROUTER_API_KEY,
+      OMNIROUTE_API_KEY: process.env.OMNIROUTE_API_KEY
+    };
+    process.env.GROQ_API_KEYS = "test-groq-g2-key";
+    delete process.env.OPENROUTER_API_KEY;
+    delete process.env.OPENROUTER_API_KEYS;
+    delete process.env.OMNIROUTE_API_KEY;
+
+    globalThis.fetch = async (url, opts) => {
+      const u = String(url);
+      if (u.includes("search.yahoo.com")) {
+        return { ok: true, text: async () => "" };
+      }
+      if (u.includes("api.groq.com/openai/v1/chat/completions")) {
+        const body = JSON.parse(opts.body);
+        if (Array.isArray(body.tools)) {
+          return { ok: true, json: async () => ({ choices: [{ message: { content: "NO_VERIFIED_DATA" } }] }) };
+        }
+        return {
+          ok: true,
+          json: async () => ({
+            choices: [{
+              message: {
+                content: JSON.stringify({
+                  titulo_limpio: "Mando Inalámbrico Nova 2 Lite Rocket Edition",
+                  descripcion: "🎮 Precisión competitiva lista para jugar.\n**Diseño**\n🎮 **Edición:** Rocket Edition",
+                  etiquetas: ["mando gamer", "nova 2 lite", "rocket edition", "control pc", "bluetooth", "gamepad"]
+                })
+              }
+            }]
+          })
+        };
+      }
+      throw new Error(`Unexpected fetch URL in Gate 2 groq test: ${u}`);
+    };
+
+    try {
+      let statusCode = 0;
+      let payload = null;
+      await groqCopyHandler(
+        {
+          method: "POST",
+          body: {
+            action: "clean-catalog-description",
+            titulo: "Controlador USB Genérico",
+            brand: "Tienda oficial de LEFINEE",
+            productName: "Nova 2 Lite Rocket Edition",
+            descripcion_cruda: "Conectividad inalámbrica 2.4G y Bluetooth"
+          }
+        },
+        { setHeader: () => {}, status: (c) => { statusCode = c; return { json: (d) => { payload = d; }, end: () => {} }; } }
+      );
+      assert.equal(statusCode, 200);
+      assert.equal(payload.titulo_limpio, "Mando Inalámbrico Nova 2 Lite Rocket Edition", "Gate 2: con optionalProductName no debe añadir fallbackBrand raspada (LEFINEE)");
+      assert.ok(!/lefinee/i.test(payload.titulo_limpio), "Gate 2: titulo_limpio conserva optionalProductName limpio");
+    } finally {
+      globalThis.fetch = origFetchG2;
+      Object.entries(prevEnvG2).forEach(([k, v]) => {
+        if (v === undefined) delete process.env[k];
+        else process.env[k] = v;
+      });
+    }
   }
 }
 

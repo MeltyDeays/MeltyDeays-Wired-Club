@@ -14,15 +14,143 @@ export function isExpiredFbUrl(url) {
   return false;
 }
 
+const SPEC_LEADING_EMOJI_RE = /^((?:\p{Extended_Pictographic}|\uFE0F|\u200D|[\u2600-\u27BF])+)\s*/u;
+const LEADING_BULLET_RE = /^(?:[•▸►✓✔]\s*|[-\*]\s+)/;
+
+export function stripSpecMarkdown(str = "") {
+  return String(str || "")
+    .replace(/\*\*([^*]+)\*\*/g, "$1")
+    .replace(/__([^_]+)__/g, "$1")
+    .replace(/`([^`]+)`/g, "$1")
+    .replace(/\*\*/g, "")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+export function resolveSpecSectionTheme(label = "", sectionIndex = 0) {
+  const txt = String(label || "").toLowerCase();
+  if (/contenido|paquete|caja|incluye/.test(txt)) return "package";
+  if (/rendimiento|potencia|velocidad|motor|energ[ií]a|bater[ií]a|carga|uso|desempe[ñn]o|experiencia/.test(txt)) return "performance";
+  if (/dise[ñn]o|construcci[oó]n|material|medida|dimensi[oó]n|peso|ergonom|seguridad|resistencia|protecci[oó]n|cuerpo|chasis/.test(txt)) return "design";
+  if (/conectividad|compatibilidad|puerto|cable|inal[aá]mbric|bluetooth|wifi|red|alcance/.test(txt)) return "connectivity";
+  if (/funci[oó]n|extra|control|modo|iluminaci[oó]n|pantalla|audio|sonido|tecnolog|especificaci|caracter[ií]stica/.test(txt)) return "features";
+  const palette = ["performance", "design", "connectivity", "features"];
+  return palette[Math.abs(Number(sectionIndex) || 0) % palette.length];
+}
+
+const KNOWN_SUBGROUP_HEADER_RE = /^(?:contenido\s+del\s+paquete|rendimiento(?:\s+y\s+experiencia)?|dise[ñn]o(?:\s+y\s+construcci[oó]n)?|conectividad(?:\s+y\s+compatibilidad)?|potencia(?:\s+y\s+(?:bater[ií]a|uso))?|seguridad(?:\s+y\s+dise[ñn]o)?|materiales(?:\s+y\s+(?:medidas|dimensiones))?|funciones(?:\s+(?:extra|principales|adicionales))?|especificaciones(?:\s+(?:t[eé]cnicas|principales))?|caracter[ií]sticas(?:\s+principales)?|iluminaci[oó]n(?:\s+y\s+pantalla)?|audio(?:\s+y\s+sonido)?|ergonom[ií]a(?:\s+y\s+dise[ñn]o)?|controles(?:\s+y\s+modos)?|bater[ií]a(?:\s+y\s+carga)?|compatibilidad(?:\s+y\s+uso)?|detalle(?:s)?\s+t[eé]cnicos?|resumen\s+t[eé]cnico)$/i;
+
+export function classifySpecLine(rawSpec, context = {}) {
+  const raw = String(rawSpec || "").trim();
+  const hadBullet = LEADING_BULLET_RE.test(raw);
+  let text = raw.replace(LEADING_BULLET_RE, "").trim();
+  if (!text) return { kind: "empty", icon: "", label: "", value: "", text: "", theme: "default" };
+
+  let icon = null;
+  const emojiMatch = text.match(SPEC_LEADING_EMOJI_RE);
+  if (emojiMatch && emojiMatch[1]) {
+    icon = emojiMatch[1].trim();
+    text = text.slice(emojiMatch[0].length).trim();
+  }
+
+  const cleanText = stripSpecMarkdown(text);
+  if (!cleanText) return { kind: "empty", icon: icon || "", label: "", value: "", text: "", theme: "default" };
+
+  if (icon === "⚠️" || /^revisar\s+en\s+im[aá]genes\s*:/i.test(cleanText)) {
+    return {
+      kind: "alert",
+      icon: icon || "⚠️",
+      label: "Revisar en imágenes",
+      value: cleanText.replace(/^revisar\s+en\s+im[aá]genes\s*:?\s*/i, "").trim() || cleanText,
+      text: cleanText,
+      theme: "alert"
+    };
+  }
+
+  const isPackageHeader = /^contenido\s+del\s+paquete\s*:?$/i.test(cleanText);
+  const isBoldOnlyHeader = /^(?:\*\*[^*]+\*\*(?:\s+y\s+\*\*[^*]+\*\*)?:?|__[^_]+__:?)$/i.test(text) && !/:\s+\S/.test(cleanText);
+  const colonIdx = cleanText.indexOf(":");
+  const hasTrailingColonOnly = colonIdx > 0 && colonIdx === cleanText.length - 1 && cleanText.length <= 64;
+  const hasKvValue = colonIdx > 0 && colonIdx < cleanText.length - 1 && cleanText.slice(colonIdx + 1).trim().length > 0;
+  const labelWithoutColon = cleanText.replace(/:$/, "").trim();
+  const wordCount = labelWithoutColon.split(/\s+/).filter(Boolean).length;
+  const looksLikeSubgroupPhrase = !hadBullet && !context.inPackageSection && !hasKvValue &&
+    wordCount >= 1 && wordCount <= 5 && labelWithoutColon.length <= 48 &&
+    !/\d+\s*(?:v|w|hz|mah|mm|cm|kg|g|ml|gb|tb|fps|dpi|db|hrs?|h)\b/i.test(labelWithoutColon) &&
+    /^[A-ZÁÉÍÓÚÑ][A-Za-zÁÉÍÓÚÑáéíóúñ]+(?:\s+(?:y|e|de|del|en|con|para|[A-ZÁÉÍÓÚÑ][A-Za-zÁÉÍÓÚÑáéíóúñ]+)){0,4}$/.test(labelWithoutColon);
+
+  const isSectionHeader = isPackageHeader || isBoldOnlyHeader || hasTrailingColonOnly ||
+    (!hadBullet && !context.inPackageSection && !hasKvValue && (KNOWN_SUBGROUP_HEADER_RE.test(labelWithoutColon) || looksLikeSubgroupPhrase));
+
+  if (isSectionHeader) {
+    const label = labelWithoutColon;
+    return {
+      kind: "section",
+      icon: icon || (isPackageHeader ? "📦" : "✦"),
+      label,
+      value: "",
+      text: label,
+      theme: resolveSpecSectionTheme(label, context.sectionIndex || 0)
+    };
+  }
+
+  if (colonIdx > 0 && colonIdx < 48 && hasKvValue) {
+    const key = stripSpecMarkdown(cleanText.slice(0, colonIdx)).replace(/:+$/, "").trim();
+    const val = stripSpecMarkdown(cleanText.slice(colonIdx + 1)).trim();
+    return {
+      kind: "kv",
+      icon: icon || "✦",
+      label: key,
+      value: val,
+      text: `${key}: ${val}`,
+      theme: "default"
+    };
+  }
+
+  return {
+    kind: "text",
+    icon: icon || "▸",
+    label: "",
+    value: cleanText,
+    text: cleanText,
+    theme: "default"
+  };
+}
+
+export function classifyProductSpecs(specs = []) {
+  const out = [];
+  let inPackageSection = false;
+  let sectionIndex = 0;
+  for (const rawSpec of Array.isArray(specs) ? specs : []) {
+    const entry = classifySpecLine(rawSpec, { inPackageSection, sectionIndex });
+    if (entry.kind === "empty") continue;
+    if (entry.kind === "section") {
+      inPackageSection = entry.theme === "package";
+      sectionIndex++;
+    }
+    out.push(entry);
+  }
+  return out;
+}
+
+export function countProductSpecs(specs = []) {
+  return classifyProductSpecs(specs).filter(entry => entry.kind !== "section").length;
+}
+
 export function parseProductDescription(rawText) {
   if (!rawText || typeof rawText !== "string" || !rawText.trim()) {
+    const defaultSpecs = [
+      "Entrega física y prueba técnica en mostrador",
+      "Garantía oficial MeltyDeays por 30 días",
+      "Soporte directo para miembros Wired Club"
+    ];
+    const classifiedSpecs = classifyProductSpecs(defaultSpecs);
     return {
       intro: "Artículo oficial verificado de la tienda MeltyDeays.",
-      specs: [
-        "Entrega física y prueba técnica en mostrador",
-        "Garantía oficial MeltyDeays por 30 días",
-        "Soporte directo para miembros Wired Club"
-      ],
+      specs: defaultSpecs,
+      rawSpecs: defaultSpecs,
+      classifiedSpecs,
+      specsCount: defaultSpecs.length,
       hasSpecs: true,
       fullText: ""
     };
@@ -34,16 +162,22 @@ export function parseProductDescription(rawText) {
   if (trimmed.includes("\n")) {
     const lines = trimmed.split("\n").map(l => l.trim()).filter(Boolean);
     if (lines.length > 1) {
-      let intro = lines[0];
-      let specs = lines.slice(1);
-      if (intro.length <= 4 && specs.length > 0) {
-        intro = intro + " " + specs[0];
-        specs = specs.slice(1);
+      let intro = stripSpecMarkdown(lines[0]);
+      let rawSpecs = lines.slice(1);
+      if (intro.length <= 4 && rawSpecs.length > 0) {
+        intro = intro + " " + stripSpecMarkdown(rawSpecs[0]);
+        rawSpecs = rawSpecs.slice(1);
       }
-      specs = specs.map(l => l.replace(/^[•\-\*▸✓✔]\s*/, ""));
+      rawSpecs = rawSpecs.map(l => l.trim()).filter(Boolean);
+      const specs = rawSpecs.map(l => l.replace(LEADING_BULLET_RE, "").trim()).filter(Boolean);
+      const classifiedSpecs = classifyProductSpecs(rawSpecs);
+      const specsCount = classifiedSpecs.filter(entry => entry.kind !== "section").length;
       return {
         intro,
         specs,
+        rawSpecs,
+        classifiedSpecs,
+        specsCount,
         hasSpecs: specs.length > 0,
         fullText: trimmed
       };
@@ -66,12 +200,17 @@ export function parseProductDescription(rawText) {
     }
 
     if (parts.length > 1) {
-      const firstIsBullet = /^(?:[•▸✓✔-]|\p{Extended_Pictographic})/u.test(parts[0]);
-      let intro = parts[0];
-      let specs = parts.slice(1).map(l => l.replace(/^[•\-\*▸✓✔]\s*/, ""));
+      let intro = stripSpecMarkdown(parts[0]);
+      const rawSpecs = parts.slice(1).map(l => l.trim()).filter(Boolean);
+      const specs = rawSpecs.map(l => l.replace(LEADING_BULLET_RE, "").trim()).filter(Boolean);
+      const classifiedSpecs = classifyProductSpecs(rawSpecs);
+      const specsCount = classifiedSpecs.filter(entry => entry.kind !== "section").length;
       return {
         intro,
         specs,
+        rawSpecs,
+        classifiedSpecs,
+        specsCount,
         hasSpecs: specs.length > 0,
         fullText: trimmed
       };
@@ -81,25 +220,36 @@ export function parseProductDescription(rawText) {
   // 3. Extracción de cláusulas por signos de puntuación, comas o conectores ("con", "y")
   const subClauses = trimmed
     .split(/(?:[;\n\r]|,\s*|\.\s+|\s+con\s+|\s+y\s+)/i)
-    .map(c => c.trim().replace(/^[•\-\*▸✓✔]\s*/, ""))
+    .map(c => c.trim().replace(LEADING_BULLET_RE, ""))
     .filter(c => c.length > 3);
 
   if (subClauses.length > 1) {
+    const specs = subClauses.slice(1).map(c => c.charAt(0).toUpperCase() + c.slice(1));
+    const rawSpecs = specs.map(s => `• ${s}`);
+    const classifiedSpecs = classifyProductSpecs(rawSpecs);
     return {
-      intro: subClauses[0],
-      specs: subClauses.slice(1).map(c => c.charAt(0).toUpperCase() + c.slice(1)),
+      intro: stripSpecMarkdown(subClauses[0]),
+      specs,
+      rawSpecs,
+      classifiedSpecs,
+      specsCount: classifiedSpecs.filter(entry => entry.kind !== "section").length,
       hasSpecs: true,
       fullText: trimmed
     };
   }
 
+  const fallbackSpecs = [
+    trimmed,
+    "Garantía oficial y soporte técnico directo en mostrador MeltyDeays (30 días)",
+    "Retiro inmediato con verificación presencial de funcionamiento"
+  ];
+  const classifiedSpecs = classifyProductSpecs(fallbackSpecs.map(s => `• ${s}`));
   return {
-    intro: trimmed,
-    specs: [
-      trimmed,
-      "Garantía oficial y soporte técnico directo en mostrador MeltyDeays (30 días)",
-      "Retiro inmediato con verificación presencial de funcionamiento"
-    ],
+    intro: stripSpecMarkdown(trimmed),
+    specs: fallbackSpecs,
+    rawSpecs: fallbackSpecs,
+    classifiedSpecs,
+    specsCount: fallbackSpecs.length,
     hasSpecs: true,
     fullText: trimmed
   };
@@ -286,6 +436,23 @@ export class RewardModel {
 
     this.description = data.description || "";
     this.rawDescription = data.rawDescription || data.raw_description || data.description || "";
+    const rawTags = Array.isArray(data.seoTags)
+      ? data.seoTags
+      : (Array.isArray(data.seo_tags)
+        ? data.seo_tags
+        : (Array.isArray(data.tags)
+          ? data.tags
+          : (typeof data.seoTags === "string" ? data.seoTags.split(",") : (typeof data.tags === "string" ? data.tags.split(",") : []))));
+    this.seoTags = rawTags
+      .map(t => String(t || "").toLowerCase().trim())
+      .filter(Boolean)
+      .filter((t, idx, arr) => arr.indexOf(t) === idx)
+      .slice(0, 20);
+    this.tags = [...this.seoTags];
+    const rawExtras = Array.isArray(data.extrasList)
+      ? data.extrasList
+      : (Array.isArray(data.extras_list) ? data.extras_list : []);
+    this.extrasList = rawExtras.map(x => String(x || "").trim()).filter(Boolean).slice(0, 25);
     this.category = data.category || "Gaming Hardware";
     this.isDraft = Boolean(data.isDraft || data.is_draft || false);
     this.hasSelectedMold = Boolean(data.hasSelectedMold || data.has_selected_mold || false);
@@ -501,6 +668,11 @@ export class RewardModel {
       description: this.description,
       raw_description: this.rawDescription,
       rawDescription: this.rawDescription,
+      seoTags: this.seoTags,
+      seo_tags: this.seoTags,
+      tags: this.tags,
+      extrasList: this.extrasList,
+      extras_list: this.extrasList,
       category: this.category,
       facebookListingId: this.facebookListingId,
       facebook_listing_id: this.facebookListingId,

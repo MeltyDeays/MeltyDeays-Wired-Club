@@ -2353,6 +2353,11 @@
           </div>
           <textarea id="prod-desc" class="form-input" rows="5" placeholder="Escribe la descripción o especificaciones del artículo (viñetas • automáticas)..." style="min-height: 110px; max-height: 220px; height: 150px; line-height: 1.45; resize: vertical; overflow-y: auto; overscroll-behavior: contain; font-family: var(--font-mono); font-size: 0.8rem; padding: 8px 10px; border: 1.5px solid var(--dark); border-radius: 4px; width: 100%; min-width: 0; box-sizing: border-box;" oninput="if (typeof autoExpandAdminTextarea === 'function') autoExpandAdminTextarea(this);" onkeydown="if (typeof handleDescKeydown === 'function') handleDescKeydown(event, this);"></textarea>
         </div>
+
+        <div id="wrap-prod-tags" class="form-group" style="width: 100%; box-sizing: border-box; min-width: 0; margin-top: 0.1rem; margin-bottom: 0.25rem;">
+          <label for="prod-tags" class="form-label" style="line-height: 1.3; margin-bottom: 4px; font-size: 0.72rem; display: block;">🏷️ ETIQUETAS SEO / BUSCADOR (SEPARADAS POR COMA)</label>
+          <input type="text" id="prod-tags" class="form-input" placeholder="Ej: mando gamer, control inalambrico, pc, switch" style="height: 36px; font-size: 0.8rem; width: 100%; min-width: 0; box-sizing: border-box;">
+        </div>
       </div>
 
       <div class="modal-actions-responsive" style="margin-top: 1rem; display: flex; gap: 0.55rem; width: 100%; box-sizing: border-box; flex-wrap: wrap;">
@@ -2546,6 +2551,13 @@
             </button>
           </div>
           <textarea id="approval-product-desc-input" rows="4" style="width: 100%; min-height: 110px; max-height: 220px; overflow-y: auto; overscroll-behavior: contain; border: 1px solid #cbd5e1; border-radius: 6px; padding: 0.5rem; font-size: 0.82rem; font-family: inherit; line-height: 1.45; resize: vertical; box-sizing: border-box;" placeholder="Intro breve y viñetas técnicas con formato '• Categoría: Detalle'"></textarea>
+        </div>
+
+        <div style="margin-top: 0.65rem;">
+          <label for="approval-product-tags-input" style="display: block; font-size: 0.72rem; font-weight: 800; color: var(--gray-700); text-transform: uppercase; margin-bottom: 4px;">
+            🏷️ Etiquetas SEO / Buscador (separadas por coma):
+          </label>
+          <input type="text" id="approval-product-tags-input" class="form-control" style="width: 100%; font-size: 0.8rem; color: var(--dark); border: 1px solid #cbd5e1; border-radius: 6px; padding: 0.42rem 0.65rem; box-sizing: border-box;" placeholder="Ej: mando gamer, control inalambrico, pc, switch">
         </div>
       </div>
 

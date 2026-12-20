@@ -3243,4 +3243,24 @@
   max-height: 220px !important;
 }
 
+.admin-table-specs-list li.admin-spec-section-li {
+  list-style: none;
+  margin-top: 5px;
+  padding: 3px 7px;
+  border-radius: 4px;
+  background: #fef3c7;
+  border-left: 3px solid #d97706;
+  color: #78350f;
+  font-size: 0.72rem;
+  text-transform: uppercase;
+  letter-spacing: 0.4px;
+}
+
+#prod-tags,
+#approval-product-tags-input {
+  width: 100%;
+  box-sizing: border-box;
+  min-width: 0;
+}
+
 
