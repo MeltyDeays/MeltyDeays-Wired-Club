@@ -7,6 +7,8 @@
  */
 export async function generateMarketplaceListing(productData) {
   const { title = "", description = "", priceUsd = 0, priceNio = 0 } = productData || {};
+  const controller = typeof AbortController === "function" ? new AbortController() : null;
+  const timer = controller ? setTimeout(() => controller.abort(), 55000) : null;
 
   try {
     const response = await fetch("/api/groq-copy", {
@@ -18,7 +20,8 @@ export async function generateMarketplaceListing(productData) {
         description,
         priceUsd,
         priceNio
-      })
+      }),
+      ...(controller ? { signal: controller.signal } : {})
     });
 
     if (response.ok) {
@@ -29,6 +32,8 @@ export async function generateMarketplaceListing(productData) {
     }
   } catch (err) {
     console.warn("Llamada a /api/groq-copy no disponible o falló:", err.message);
+  } finally {
+    if (timer) clearTimeout(timer);
   }
 
   // Fallback si no hay conexión o no está configurada la API
@@ -70,7 +75,7 @@ ${featureBullets}
  */
 export async function cleanCatalogDescriptionWithMeta(title, rawDescription = "", meta = {}) {
   const controller = typeof AbortController === "function" ? new AbortController() : null;
-  const timer = controller ? setTimeout(() => controller.abort(), 22000) : null;
+  const timer = controller ? setTimeout(() => controller.abort(), 55000) : null;
   try {
     const response = await fetch("/api/groq-copy", {
       method: "POST",
@@ -80,7 +85,8 @@ export async function cleanCatalogDescriptionWithMeta(title, rawDescription = ""
         title,
         description: rawDescription,
         ...(meta?.brand ? { brand: meta.brand } : {}),
-        ...(meta?.variant ? { variant: meta.variant } : {})
+        ...(meta?.variant ? { variant: meta.variant } : {}),
+        ...(meta?.category ? { category: meta.category } : {})
       }),
       ...(controller ? { signal: controller.signal } : {})
     });
@@ -91,7 +97,10 @@ export async function cleanCatalogDescriptionWithMeta(title, rawDescription = ""
         return {
           catalogDescription: data.catalogDescription,
           aiProvider: data.aiProvider || null,
-          aiModel: data.aiModel || null
+          aiModel: data.aiModel || null,
+          suggestedTitle: data.suggestedTitle || "",
+          detectedBrand: data.detectedBrand || "",
+          researchUsed: Boolean(data.researchUsed)
         };
       }
     }
@@ -107,7 +116,10 @@ export async function cleanCatalogDescriptionWithMeta(title, rawDescription = ""
 • Garantía: Cobertura oficial MeltyDeays por 30 días
 • Entrega: Entrega física y prueba técnica en mostrador`,
     aiProvider: null,
-    aiModel: null
+    aiModel: null,
+    suggestedTitle: "",
+    detectedBrand: "",
+    researchUsed: false
   };
 }
 
@@ -124,7 +136,9 @@ export async function cleanCatalogDescription(title, rawDescription = "", meta =
  */
 export async function generateComboCombinedDescription(comboTitle, items = []) {
   const itemsContext = items.map((it, idx) => `PRODUCTO #${idx + 1}: ${it.title}\nDESCRIPCIÓN: ${it.description || 'Sin descripción'}`).join("\n\n");
-  
+  const controller = typeof AbortController === "function" ? new AbortController() : null;
+  const timer = controller ? setTimeout(() => controller.abort(), 55000) : null;
+
   try {
     const response = await fetch("/api/groq-copy", {
       method: "POST",
@@ -133,7 +147,8 @@ export async function generateComboCombinedDescription(comboTitle, items = []) {
         action: "combine-combo-descriptions",
         title: comboTitle,
         description: itemsContext
-      })
+      }),
+      ...(controller ? { signal: controller.signal } : {})
     });
 
     if (response.ok) {
@@ -144,6 +159,8 @@ export async function generateComboCombinedDescription(comboTitle, items = []) {
     }
   } catch (err) {
     console.warn("Llamada a /api/groq-copy (combine) no disponible:", err.message);
+  } finally {
+    if (timer) clearTimeout(timer);
   }
 
   // Fallback mejorado: Intenta combinar títulos y descripciones si la IA falla

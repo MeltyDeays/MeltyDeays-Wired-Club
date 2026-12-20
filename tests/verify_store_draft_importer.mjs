@@ -16,6 +16,7 @@ import searchProductImagesHandler from "../api/search-product-images.js";
 import syncFacebookHandler from "../api/sync-facebook.js";
 import { RewardModel } from "../js/models/RewardModel.js";
 import { parseQuickDraftPaste } from "../js/utils/PriceNormalizer.js";
+import { cleanCatalogDescriptionWithMeta } from "../js/services/GroqAiService.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const root = path.resolve(__dirname, "..");
@@ -1954,6 +1955,395 @@ assert.ok((popupJs.match(/world:\s*"MAIN"/g) || []).length >= 2, "popup.js debe 
       if (v === undefined) delete process.env[k];
       else process.env[k] = v;
     });
+  }
+}
+
+// 15. Aceptación R1/R2: BEITONG KP20 (extracción + browser_search + sin KP40), producto de otra categoría (Sony WH-1000XM5), genérico sin web, coherencia de timeouts y metadata admin
+{
+  // (a) BEITONG KP20: extracción con listado escaso (additionalProperty, goodsDesc/specList/goodsExt/sku.specs, dl dt/dd)
+  const origDoc = globalThis.document;
+  const origLoc = globalThis.location;
+  const origWin = globalThis.window;
+  const origFetch = globalThis.fetch;
+
+  const makeSpecNode = (tag, text = "", children = []) => ({
+    tagName: tag.toUpperCase(),
+    textContent: text,
+    children,
+    closest: () => null,
+    getAttribute: () => null,
+    querySelectorAll: (sel) => {
+      const want = sel.split(",").map(s => s.trim().toUpperCase());
+      return children.filter(c => want.includes(c.tagName));
+    }
+  });
+
+  const kp20LdJson = {
+    getAttribute: (k) => k === "type" ? "application/ld+json" : null,
+    textContent: JSON.stringify({
+      "@type": "Product",
+      name: "Mando Inalámbrico BEITONG KP20 KP40",
+      additionalProperty: [
+        { name: "Marca", value: "BEITONG" },
+        { name: "Tasa de sondeo", value: "1000", unitText: "Hz" },
+        { name: "Origen", value: "Guangdong, China" },
+        { name: "ID del artículo", value: "9KP20ITEM" }
+      ]
+    })
+  };
+  const kp20Dl = makeSpecNode("dl", "", [
+    makeSpecNode("dt", "Gatillos:"),
+    makeSpecNode("dd", "Hall Effect con bloqueo de recorrido"),
+    makeSpecNode("dt", "Batería:"),
+    makeSpecNode("dd", "600 mAh recargable"),
+    makeSpecNode("dt", "Origen:"),
+    makeSpecNode("dd", "China")
+  ]);
+  const kp20Feature = makeSpecNode("div", "Soporte de macros y 2 botones traseros programables");
+
+  globalThis.document = {
+    title: "Mando Inalámbrico BEITONG KP20 KP40 | Temu",
+    body: { querySelectorAll: () => [], querySelector: () => null },
+    querySelector: () => null,
+    querySelectorAll: (sel) => {
+      if (sel === 'script[type="application/ld+json"]') return [kp20LdJson];
+      if (sel === "dl") return [kp20Dl];
+      if (sel === '[data-testid*="feature"]') return [kp20Feature];
+      return [];
+    }
+  };
+  globalThis.location = { hostname: "www.temu.com", href: "https://www.temu.com/ni/beitong-kp20.html" };
+  globalThis.window = {
+    innerWidth: 1440,
+    rawData: {
+      store: {
+        initDataObj: {
+          goods: {
+            goodsName: "Mando Inalámbrico BEITONG KP20 KP40",
+            goodsDesc: "Cruceta y botones mecánicos táctiles",
+            specList: [{ key: "Conectividad", value: "Tri-modo Bluetooth / 2.4G / USB-C" }],
+            gallery: [{ url: "https://img.kwcdn.com/product/kp20-main.jpg" }]
+          },
+          goodsExt: { compatibilidad: "PC, Nintendo Switch, Android, iOS" },
+          sku: [{ isSelected: true, specs: [{ specKey: "Edición", specValue: "KP20 Estándar (Sin base de carga)" }] }]
+        }
+      }
+    }
+  };
+
+  let kp20Scraped;
+  try {
+    kp20Scraped = extractStoreProductFromPage();
+    assert.equal(kp20Scraped.detectedBrand, "BEITONG");
+    assert.equal(kp20Scraped.variant, "KP20 Estándar (Sin base de carga)");
+    assert.ok(kp20Scraped.specs.some(s => /1000 Hz/i.test(s)), "Debe extraer additionalProperty con unitText");
+    assert.ok(kp20Scraped.specs.some(s => /Hall Effect/i.test(s)), "Debe extraer dl dt/dd cuando detailsSpecs es escaso");
+    assert.ok(kp20Scraped.specs.some(s => /2 botones traseros/i.test(s)), "Debe extraer [data-testid*=feature]");
+    assert.ok(kp20Scraped.specs.some(s => /Tri-modo/i.test(s)), "Debe extraer goods.specList");
+    assert.ok(!kp20Scraped.specs.some(s => /origen|guangdong|id del art[ií]culo/i.test(s)), "Debe excluir Origen e ID del artículo en scraper");
+  } finally {
+    globalThis.document = origDoc;
+    globalThis.location = origLoc;
+    globalThis.window = origWin;
+  }
+
+  const kp20Norm = normalizeStoreDraftPayload(kp20Scraped, kp20Scraped.sourceUrl, { id: "DRAFT-KP20-FULL" });
+  assert.equal(kp20Norm.variant, "KP20 Estándar (Sin base de carga)");
+  assert.ok(kp20Norm.rawDescription.includes("2 botones traseros"), "normalizeStoreDraftPayload debe preservar rawDescription rica");
+
+  // (a), (b), (c) Backend clean-catalog-description: BEITONG KP20 (con browser_search), Sony WH-1000XM5 (otra categoría) y genérico (0 búsqueda)
+  const prevGroq = process.env.GROQ_API_KEYS;
+  const prevOpenRouter = process.env.OPENROUTER_API_KEY;
+  process.env.GROQ_API_KEYS = "test-groq-key-local-mock";
+  delete process.env.OPENROUTER_API_KEY;
+
+  let yahooCalls = 0;
+  let browserSearchCalls = 0;
+  let lastYahooQuery = "";
+  let lastBrowserSearchPrompt = "";
+  let lastPromptSent = "";
+
+  const invokeClean = async (reqBody) => {
+    let statusCode = 0;
+    let payload = null;
+    await groqCopyHandler(
+      { method: "POST", body: reqBody },
+      { setHeader: () => {}, status: (c) => { statusCode = c; return { json: (d) => { payload = d; }, end: () => {} }; } }
+    );
+    return { statusCode, payload };
+  };
+
+  globalThis.fetch = async (url, opts) => {
+    const u = String(url);
+    if (u.includes("search.yahoo.com")) {
+      yahooCalls++;
+      lastYahooQuery = decodeURIComponent(u);
+      if (lastYahooQuery.includes("KP20")) {
+        return {
+          ok: true,
+          text: async () => [
+            '<div class="compText"><p>BEITONG KP40 Pro has optical switches and motorized grips with 2000Hz dock.</p></div>',
+            '<div class="compText"><p>BEITONG KP20 gamepad has TMR joysticks and dual-stage trigger locks.</p></div>'
+          ].join("\n")
+        };
+      }
+      if (lastYahooQuery.includes("WH-1000XM5")) {
+        return {
+          ok: true,
+          text: async () => '<div class="compText"><p>Sony WH-1000XM5 wireless headphones feature 30mm drivers, HD Noise Canceling Processor QN1, LDAC, Bluetooth 5.2 multipoint and 30h battery.</p></div>'
+        };
+      }
+      if (lastYahooQuery.includes("A2667") || lastYahooQuery.includes("CD226")) {
+        const isAnker = lastYahooQuery.includes("A2667");
+        return {
+          ok: true,
+          text: async () => isAnker
+            ? '<div class="compText"><p>Anker A2667 Prime 67W GaN wall charger 3-port PD PPS.</p></div>'
+            : '<div class="compText"><p>UGREEN CD226 Nexode 100W GaN charger 4-port USB-C PD 3.0.</p></div>'
+        };
+      }
+      throw new Error(`Unexpected Yahoo query: ${lastYahooQuery}`);
+    }
+    if (u.includes("api.groq.com/openai/v1/chat/completions")) {
+      const body = JSON.parse(opts.body);
+      if (Array.isArray(body.tools) && body.tools.some(t => t.type === "browser_search")) {
+        browserSearchCalls++;
+        const msg = body.messages?.[0]?.content || "";
+        lastBrowserSearchPrompt = msg;
+        if (msg.includes("BEITONG KP20")) {
+          return {
+            ok: true,
+            json: async () => ({
+              choices: [{
+                message: {
+                  content: [
+                    "• BEITONG KP20 verified specs:",
+                    "• Macro support & 2 programmable back buttons (M1/M2)",
+                    "• Mechanical micro-switch face buttons & D-pad, Hall Effect dual-stage trigger locks",
+                    "• 1000Hz wired/wireless polling rate, 600mAh battery, optional charging dock (not included in standard edition)",
+                    "• Compatibility: PC, Nintendo Switch, Android, iOS"
+                  ].join("\n")
+                }
+              }]
+            })
+          };
+        }
+        return {
+          ok: true,
+          json: async () => ({
+            choices: [{
+              message: {
+                content: "• Sony WH-1000XM5: 30mm dynamic drivers, Dual QN1 + V1 ANC, LDAC/AAC/SBC, Bluetooth 5.2 multipoint, 30h battery with USB-C fast charge"
+              }
+            }]
+          })
+        };
+      }
+
+      lastPromptSent = body.messages?.[1]?.content || "";
+      if (lastPromptSent.includes("BEITONG KP20")) {
+        return {
+          ok: true,
+          json: async () => ({
+            choices: [{
+              message: {
+                content: JSON.stringify({
+                  suggestedTitle: "Mando Inalámbrico BEITONG KP20",
+                  detectedBrand: "BEITONG",
+                  catalogDescription: [
+                    "Mando inalámbrico competitivo BEITONG KP20 multiplataforma.",
+                    "• Joysticks: TMR Hall Effect de alta precisión",
+                    "• Botones y cruceta: Interruptores mecánicos táctiles",
+                    "• Gatillos: Hall Effect con bloqueo de recorrido",
+                    "• Botones traseros y macro: 2 botones traseros programables con soporte de macros",
+                    "• Tasa de sondeo: 1000 Hz",
+                    "• Base de carga: Compatible (no incluida en variante estándar)",
+                    "• Batería: 600 mAh recargable",
+                    "• Compatibilidad: PC, Nintendo Switch, Android e iOS",
+                    "• Origen: Guangdong, China",
+                    "• ID del artículo: 9KP20ITEM"
+                  ].join("\n")
+                })
+              }
+            }]
+          })
+        };
+      }
+      if (lastPromptSent.includes("WH-1000XM5")) {
+        return {
+          ok: true,
+          json: async () => ({
+            choices: [{
+              message: {
+                content: JSON.stringify({
+                  suggestedTitle: "Audífonos Sony WH-1000XM5 ANC",
+                  detectedBrand: "Sony",
+                  catalogDescription: [
+                    "Audífonos inalámbricos Sony WH-1000XM5 con cancelación activa de ruido.",
+                    "• Drivers: Dinámicos de 30 mm",
+                    "• Cancelación de ruido: Procesadores HD QN1 + V1",
+                    "• Códecs de audio: LDAC, AAC y SBC",
+                    "• Conectividad: Bluetooth 5.2 multipunto",
+                    "• Batería: Hasta 30 horas con carga rápida USB-C",
+                    "• Origen: Malasia",
+                    "• ID del artículo: XM5-001"
+                  ].join("\n")
+                })
+              }
+            }]
+          })
+        };
+      }
+      return {
+        ok: true,
+        json: async () => ({
+          choices: [{
+            message: {
+              content: JSON.stringify({
+                suggestedTitle: "Soporte Genérico Ajustable de Aluminio",
+                detectedBrand: "",
+                catalogDescription: [
+                  "Soporte plegable de aluminio para escritorio.",
+                  "• Material: Aleación de aluminio",
+                  "• Ajuste: Ángulo inclinable multiposición",
+                  "• Origen: Guangdong, China",
+                  "• ID del artículo: GEN-99"
+                ].join("\n")
+              })
+            }
+          }]
+        })
+      };
+    }
+    throw new Error(`Unexpected fetch URL in section 15: ${u}`);
+  };
+
+  try {
+    // (a) BEITONG KP20 end-to-end en backend
+    const kp20Out = await invokeClean({
+      action: "clean-catalog-description",
+      title: kp20Norm.title,
+      brand: kp20Norm.detectedBrand,
+      variant: kp20Norm.variant,
+      description: kp20Norm.rawDescription
+    });
+    assert.equal(kp20Out.statusCode, 200);
+    assert.equal(yahooCalls, 1, "BEITONG KP20 debe consultar Yahoo");
+    assert.equal(browserSearchCalls, 1, "BEITONG KP20 debe disparar Groq browser_search cuando Yahoo devuelve poco texto");
+    assert.ok(lastBrowserSearchPrompt.includes('Start your reply with "BEITONG KP20:" on the first line'), "Etapa B debe exigir prefijo exacto del producto en la primera línea");
+    assert.ok(lastYahooQuery.includes("KP20") && !lastYahooQuery.includes("KP40"), "Investigación debe fijar KP20 sin incluir KP40");
+    assert.ok(!lastPromptSent.includes("motorized grips with 2000Hz"), "No debe contaminar prompt con specs de KP40");
+    assert.ok(/macro/i.test(kp20Out.payload.catalogDescription), "Ficha KP20 debe incluir soporte macro");
+    assert.ok(/2 botones traseros/i.test(kp20Out.payload.catalogDescription), "Ficha KP20 debe incluir 2 botones traseros programables");
+    assert.ok(/gatillos/i.test(kp20Out.payload.catalogDescription) && /1000\s*hz/i.test(kp20Out.payload.catalogDescription) && /base de carga/i.test(kp20Out.payload.catalogDescription) && /600\s*mah/i.test(kp20Out.payload.catalogDescription));
+    assert.ok(!/origen|guangdong|id del art[ií]culo/i.test(kp20Out.payload.catalogDescription), "Debe eliminar Origen e ID del artículo en BEITONG KP20");
+    assert.equal(kp20Out.payload.researchUsed, true);
+
+    // Regresión NON_MODEL_TOKEN_RE: tokens de potencia/puerto con espacio (PD 65W, USB-C 100W) no deben ocultar A2667/CD226
+    const ankerOut = await invokeClean({
+      action: "clean-catalog-description",
+      title: "Cargador Anker PD 65W A2667",
+      brand: "Anker",
+      description: "Puertos USB-C GaN"
+    });
+    assert.equal(ankerOut.statusCode, 200);
+    assert.ok(lastYahooQuery.includes('"A2667"') && !lastYahooQuery.includes('"PD65W"'), "Debe elegir A2667 y descartar PD65W");
+
+    const ugreenOut = await invokeClean({
+      action: "clean-catalog-description",
+      title: "Cargador UGREEN USB-C 100W CD226",
+      brand: "UGREEN",
+      description: "Carga rápida GaN"
+    });
+    assert.equal(ugreenOut.statusCode, 200);
+    assert.ok(lastYahooQuery.includes('"CD226"') && !lastYahooQuery.includes('"C100W"'), "Debe elegir CD226 y descartar C100W");
+
+    // (b) Otra categoría distinta a gamepads: Sony WH-1000XM5 (código con guión y marca Title-Case)
+    yahooCalls = 0;
+    browserSearchCalls = 0;
+    const sonyOut = await invokeClean({
+      action: "clean-catalog-description",
+      title: "Audífonos Inalámbricos Sony WH-1000XM5 con Cancelación de Ruido",
+      brand: "",
+      description: "Bluetooth 5.2\nCarga USB-C"
+    });
+    assert.equal(sonyOut.statusCode, 200);
+    assert.equal(yahooCalls, 1, "Sony WH-1000XM5 debe ejecutar búsqueda web aunque brand venga vacío");
+    assert.ok(lastYahooQuery.includes('"Sony"') && lastYahooQuery.includes('"WH-1000XM5"'), "Debe detectar marca Title-Case Sony y código con guión WH-1000XM5");
+    assert.equal(sonyOut.payload.detectedBrand, "Sony");
+    assert.equal(sonyOut.payload.researchUsed, true);
+    assert.ok(/30\s*mm/i.test(sonyOut.payload.catalogDescription) && /LDAC/i.test(sonyOut.payload.catalogDescription));
+    assert.ok(!/origen|id del art[ií]culo/i.test(sonyOut.payload.catalogDescription), "Debe eliminar Origen e ID del artículo en Sony WH-1000XM5");
+
+    // (c) Producto genérico sin marca: 0 búsquedas web
+    yahooCalls = 0;
+    browserSearchCalls = 0;
+    const genOut = await invokeClean({
+      action: "clean-catalog-description",
+      title: "Soporte Ajustable de Aluminio para Laptop",
+      brand: "",
+      description: "Material: Aleación de aluminio\nÁngulo inclinable\nOrigen: Guangdong, China"
+    });
+    assert.equal(genOut.statusCode, 200);
+    assert.equal(yahooCalls, 0, "Genérico sin marca no debe llamar Yahoo");
+    assert.equal(browserSearchCalls, 0, "Genérico sin marca no debe llamar browser_search");
+    assert.equal(genOut.payload.researchUsed, false);
+    assert.ok(!/origen|guangdong|id del art[ií]culo/i.test(genOut.payload.catalogDescription));
+  } finally {
+    globalThis.fetch = origFetch;
+    if (prevGroq === undefined) delete process.env.GROQ_API_KEYS;
+    else process.env.GROQ_API_KEYS = prevGroq;
+    if (prevOpenRouter === undefined) delete process.env.OPENROUTER_API_KEY;
+    else process.env.OPENROUTER_API_KEY = prevOpenRouter;
+  }
+
+  // (d) Coherencia de timeouts compatibles con Vercel Hobby (maxDuration <= 60s)
+  const vercelCfg = JSON.parse(fs.readFileSync(path.join(root, "vercel.json"), "utf8"));
+  const maxDurationSec = Number(vercelCfg?.functions?.["api/groq-copy.js"]?.maxDuration || 0);
+  const serverBudgetMatch = groqCopyApiJs.match(/const\s+SERVER_BUDGET_MS\s*=\s*(\d+)\s*;/);
+  const serverBudgetMs = Number(serverBudgetMatch?.[1] || 0);
+  const bgTimeouts = [...backgroundJs.matchAll(/controller\.abort\(\),\s*(\d+)/g)].map(m => Number(m[1]));
+  const svcTimeouts = [...groqServiceJs.matchAll(/controller\.abort\(\),\s*(\d+)/g)].map(m => Number(m[1]));
+
+  assert.ok(maxDurationSec > 0 && maxDurationSec <= 60, `vercel.json maxDuration debe ser <= 60s (actual: ${maxDurationSec})`);
+  assert.ok(serverBudgetMs > 0 && serverBudgetMs < maxDurationSec * 1000, `SERVER_BUDGET_MS (${serverBudgetMs}) debe ser menor que maxDuration (${maxDurationSec * 1000}ms)`);
+  assert.ok(bgTimeouts.length >= 2 && bgTimeouts.every(t => t > serverBudgetMs && t <= maxDurationSec * 1000), `background.js timeouts (${bgTimeouts.join(",")}) deben superar SERVER_BUDGET_MS y ser <= maxDuration`);
+  assert.ok(svcTimeouts.length >= 3 && svcTimeouts.every(t => t > serverBudgetMs && t <= maxDurationSec * 1000), `GroqAiService.js timeouts (${svcTimeouts.join(",")}) deben superar SERVER_BUDGET_MS y ser <= maxDuration`);
+
+  // (e) Reenvío de metadata (brand/variant/category) desde AdminInvoiceBatchView.js -> GroqAiService.js
+  assert.ok(/regenerateApprovalDescriptionWithAi[\s\S]{0,1200}cleanCatalogDescriptionWithMeta\([\s\S]{0,300}brand:\s*p\.detectedBrand\s*\|\|\s*p\.brand[\s\S]{0,120}variant:\s*p\.variant/m.test(batchJs), "regenerateApprovalDescriptionWithAi debe reenviar brand y variant");
+  assert.ok(/applyQuickPasteDraft[\s\S]{0,3200}cleanCatalogDescriptionWithMeta\([\s\S]{0,350}brand:\s*parsed\.detectedBrand\s*\|\|\s*parsed\.brand[\s\S]{0,120}variant:\s*parsed\.variant/m.test(batchJs), "applyQuickPasteDraft debe reenviar brand y variant");
+
+  let capturedSvcReq = null;
+  globalThis.fetch = async (url, opts) => {
+    capturedSvcReq = { url, body: JSON.parse(opts.body) };
+    return {
+      ok: true,
+      json: async () => ({
+        catalogDescription: "Mando BEITONG KP20.\n• Macro: Soportado",
+        suggestedTitle: "Mando BEITONG KP20",
+        detectedBrand: "BEITONG",
+        aiProvider: "groq",
+        aiModel: "qwen/qwen3.8-27b",
+        researchUsed: true
+      })
+    };
+  };
+  try {
+    const svcOut = await cleanCatalogDescriptionWithMeta("Mando BEITONG KP20", "Joysticks TMR", {
+      brand: "BEITONG",
+      variant: "KP20 Estándar",
+      category: "Gaming"
+    });
+    assert.equal(capturedSvcReq.url, "/api/groq-copy");
+    assert.equal(capturedSvcReq.body.brand, "BEITONG");
+    assert.equal(capturedSvcReq.body.variant, "KP20 Estándar");
+    assert.equal(capturedSvcReq.body.category, "Gaming");
+    assert.equal(svcOut.detectedBrand, "BEITONG");
+    assert.equal(svcOut.suggestedTitle, "Mando BEITONG KP20");
+    assert.equal(svcOut.researchUsed, true);
+  } finally {
+    globalThis.fetch = origFetch;
   }
 }
 

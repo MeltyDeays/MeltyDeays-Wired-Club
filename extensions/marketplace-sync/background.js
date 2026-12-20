@@ -1649,9 +1649,9 @@ Responde ÚNICAMENTE un objeto JSON válido con las claves: "marketTitle", "comb
         const aiEndpoint = (stored?.aiCopyEndpoint && /^https?:\/\//i.test(stored.aiCopyEndpoint))
           ? stored.aiCopyEndpoint
           : "https://meltydeays-wired-club.vercel.app/api/groq-copy";
-        if (draft.rawDescription && draft.rawDescription.length >= 10) {
+        if ((draft.rawDescription && draft.rawDescription.length >= 10) || (draft.title && draft.title.length >= 6)) {
           const controller = new AbortController();
-          const timer = setTimeout(() => controller.abort(), 22000);
+          const timer = setTimeout(() => controller.abort(), 55000);
           try {
             const aiRes = await fetch(aiEndpoint, {
               method: "POST",
@@ -1661,7 +1661,7 @@ Responde ÚNICAMENTE un objeto JSON válido con las claves: "marketTitle", "comb
                 title: draft.title,
                 brand: draft.detectedBrand || draft.brand || "",
                 variant: draft.variant || "",
-                description: draft.rawDescription
+                description: draft.rawDescription || draft.title
               }),
               signal: controller.signal
             });
@@ -1671,7 +1671,7 @@ Responde ÚNICAMENTE un objeto JSON válido con las claves: "marketTitle", "comb
               // Solo sobrescribir specs/título si respondió un modelo IA real (no el fallback genérico)
               if (aiData?.aiProvider) {
                 if (cleaned && cleaned.trim().length >= 20) {
-                  draft.description = cleaned.trim().slice(0, 3500);
+                  draft.description = cleaned.trim().slice(0, 4000);
                 }
                 if (typeof aiData.suggestedTitle === "string" && aiData.suggestedTitle.trim().length >= 4) {
                   const nextTitle = cleanStoreTitle(aiData.suggestedTitle.trim(), draft.draftSource);
@@ -1779,7 +1779,7 @@ Responde ÚNICAMENTE un objeto JSON válido con las claves: "marketTitle", "comb
           .join("\n\n");
 
         const controller = new AbortController();
-        const timer = setTimeout(() => controller.abort(), 14000);
+        const timer = setTimeout(() => controller.abort(), 55000);
         try {
           const aiRes = await fetch(aiEndpoint, {
             method: "POST",
@@ -1800,7 +1800,7 @@ Responde ÚNICAMENTE un objeto JSON válido con las claves: "marketTitle", "comb
           if (aiRes.ok) {
             const aiData = await aiRes.json();
             if (typeof aiData?.combinedDescription === "string" && aiData.combinedDescription.trim().length > 20) {
-              finalDescription = aiData.combinedDescription.trim().slice(0, 3500);
+              finalDescription = aiData.combinedDescription.trim().slice(0, 4000);
             }
             if (!request.title && aiData?.aiProvider && typeof aiData?.suggestedComboTitle === "string" && aiData.suggestedComboTitle.trim().length >= 4) {
               finalTitle = cleanStoreTitle(aiData.suggestedComboTitle.trim()) || finalTitle;
@@ -1834,7 +1834,7 @@ Responde ÚNICAMENTE un objeto JSON válido con las claves: "marketTitle", "comb
           primarySourceUrl
         );
         comboDraft.description = finalDescription;
-        comboDraft.rawDescription = itemsContext.slice(0, 3500);
+        comboDraft.rawDescription = itemsContext.slice(0, 4000);
 
         const saved = await saveStoreDraft(comboDraft, col);
         const summary = {

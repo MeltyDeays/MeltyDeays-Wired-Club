@@ -197,11 +197,11 @@ export function normalizeStoreDraftPayload(raw = {}, sourceUrl = "", options = {
     if (seenSpecs.has(key)) continue;
     seenSpecs.add(key);
     specLines.push(cleaned);
-    if (specLines.length >= 35) break;
+    if (specLines.length >= 45) break;
   }
 
   const formattedFallback = specLines.length > 0
-    ? [cleanTitle || `Producto importado desde ${getStoreLabel(source)}`, ...specLines.map(s => `• ${s}`)].join("\n").slice(0, 3500)
+    ? [cleanTitle || `Producto importado desde ${getStoreLabel(source)}`, ...specLines.map(s => `• ${s}`)].join("\n").slice(0, 4000)
     : (cleanTitle || `Borrador importado desde ${getStoreLabel(source)}.`);
 
   const draftId = options.id || ("DRAFT-" + Math.random().toString(36).substring(2, 8).toUpperCase());
@@ -419,6 +419,7 @@ export function extractStoreProductFromPage() {
   // 1b. Lectura pasiva de estado hidratado (window.rawData en Temu / window.runParams en AliExpress)
   let hydratedTitle = "";
   let hydratedBrand = "";
+  let hydratedVariant = "";
   const hydratedImages = [];
   const hydratedSpecs = [];
   let hydratedPrice = 0;
@@ -530,6 +531,36 @@ export function extractStoreProductFromPage() {
       }
     };
 
+    const pushHydratedSpecText = (val) => {
+      if (!val) return;
+      if (typeof val === "string") {
+        val.split(/[\r\n]+|[•▸✓✔]\s*/).forEach(part => {
+          const t = cleanText(part);
+          if (t.length >= 4 && t.length <= 260) hydratedSpecs.push(t);
+        });
+        return;
+      }
+      if (Array.isArray(val)) {
+        val.forEach(item => {
+          if (typeof item === "string") pushHydratedSpecText(item);
+          else if (item && typeof item === "object") {
+            const k = cleanText(item.specKey || item.attrName || item.key || item.name || item.specName || "");
+            const v = Array.isArray(item.values)
+              ? item.values.map(x => typeof x === "string" ? x : (x?.value || x?.name || "")).filter(Boolean).join(", ")
+              : cleanText(item.specValue || item.attrValue || item.value || item.text || item.desc || item.content || "");
+            if (k && v) {
+              if (!hydratedBrand && /^(?:marca|brand(?:\s+name)?)$/i.test(k) && !genericSellerRe.test(v)) {
+                hydratedBrand = v;
+              }
+              hydratedSpecs.push(`${k}: ${cleanText(v)}`);
+            } else if (v) {
+              pushHydratedSpecText(v);
+            }
+          }
+        });
+      }
+    };
+
     const initData = win?.rawData?.store?.initDataObj || win?.rawData?.initDataObj || win?.rawData?.store || null;
     if (initData && typeof initData === "object") {
       const goods = initData.goods || initData.goodsInfo || initData.goodsDetail || null;
@@ -552,18 +583,12 @@ export function extractStoreProductFromPage() {
           hydratedBrand = cleanText(initData.mall.mallName);
         }
         if (Array.isArray(goods.goodsProperty)) {
-          for (const prop of goods.goodsProperty) {
-            const k = cleanText(prop?.key || prop?.name || "");
-            const rawVals = Array.isArray(prop?.values)
-              ? prop.values.map(v => typeof v === "string" ? v : (v?.value || v?.name || "")).filter(Boolean).join(", ")
-              : cleanText(prop?.value || "");
-            if (!k || !rawVals) continue;
-            if (!hydratedBrand && /^(?:marca|brand)$/i.test(k)) {
-              hydratedBrand = cleanText(rawVals);
-            }
-            hydratedSpecs.push(`${k}: ${cleanText(rawVals)}`);
-          }
+          pushHydratedSpecText(goods.goodsProperty);
         }
+        pushHydratedSpecText(goods.specList);
+        pushHydratedSpecText(goods.goodsDesc);
+        pushHydratedSpecText(goods.detailDesc);
+        pushHydratedSpecText(goods.shortDesc);
         const rawCur = cleanText(goods.currency || initData.currency || initData.currencyCode || "");
         const priceCandidates = [
           [goods.minOnSalePriceStr || goods.displayPrice || goods.priceStr, false],
@@ -588,6 +613,38 @@ export function extractStoreProductFromPage() {
             break;
           }
         }
+      }
+
+      if (initData.goodsExt && typeof initData.goodsExt === "object") {
+        const gExt = initData.goodsExt;
+        pushHydratedSpecText(gExt.goodsProperty);
+        pushHydratedSpecText(gExt.specList);
+        pushHydratedSpecText(gExt.attrList || gExt.attrs || gExt.features);
+        pushHydratedSpecText(gExt.goodsDesc || gExt.detailDesc || gExt.shortDesc);
+        for (const [extK, extV] of Object.entries(gExt)) {
+          if (/^(?:goodsId|mallId|catId|optId|skuId|spuId|id|url|link|img|thumb|video|code|token|sign|trace|is[A-Z])/i.test(extK)) continue;
+          if (typeof extV === "string" || typeof extV === "number") {
+            const cleanV = cleanText(extV);
+            if (cleanV.length >= 2 && cleanV.length <= 140 && !/^https?:\/\//i.test(cleanV) && !/^(?:true|false|\d{8,})$/i.test(cleanV)) {
+              hydratedSpecs.push(`${cleanText(extK)}: ${cleanV}`);
+            }
+          }
+        }
+      }
+
+      const activeSku = skuList.find(s => s && (s.isSelected || s.selected || s.checked)) || (skuList.length === 1 ? skuList[0] : null);
+      if (activeSku && Array.isArray(activeSku.specs)) {
+        const skuVarParts = [];
+        for (const sp of activeSku.specs) {
+          if (!sp || typeof sp !== "object") continue;
+          const k = cleanText(sp.specKey || sp.attrName || sp.key || sp.name || "");
+          const v = cleanText(sp.specValue || sp.attrValue || sp.value || "");
+          if (k && v) {
+            hydratedSpecs.push(`${k}: ${v}`);
+            if (!carouselLabelRe.test(v) && v.length <= 80) skuVarParts.push(v);
+          }
+        }
+        if (skuVarParts.length > 0) hydratedVariant = skuVarParts.join(" · ").slice(0, 120);
       }
     }
 
@@ -827,6 +884,15 @@ export function extractStoreProductFromPage() {
   if (ldProduct?.brand) {
     brandCandidates.push(typeof ldProduct.brand === "string" ? ldProduct.brand : ldProduct.brand?.name);
   }
+  if (Array.isArray(ldProduct?.additionalProperty)) {
+    for (const prop of ldProduct.additionalProperty) {
+      const k = cleanText(prop?.name || prop?.propertyID || "");
+      const v = cleanText(prop?.value ?? "");
+      if (k && v && BRAND_KEY_RE.test(k) && !genericSellerRe.test(v)) {
+        brandCandidates.push(`Marca: ${v}`);
+      }
+    }
+  }
   brandCandidates.push(
     getMeta('meta[property="product:brand"]'),
     getMeta('meta[name="brand"]'),
@@ -885,12 +951,14 @@ export function extractStoreProductFromPage() {
     const selectedNodes = box.querySelectorAll('[aria-checked="true"], [aria-selected="true"], [data-selected="true"], [class*="selected"], [class*="active"]');
     for (const node of selectedNodes) {
       const txt = cleanText(
+        node.getAttribute("data-sku-name") ||
+        node.getAttribute("data-variant") ||
         node.getAttribute("aria-label") ||
         node.getAttribute("title") ||
         node.querySelector("img")?.getAttribute("alt") ||
         node.textContent
       );
-      if (!txt || txt.length < 1 || txt.length > 50) continue;
+      if (!txt || txt.length < 1 || txt.length > 80) continue;
       if (/^(?:seleccionar|choose|select|\+|-)$/i.test(txt)) continue;
       if (carouselLabelRe.test(txt)) continue;
       const key = txt.toLowerCase();
@@ -901,7 +969,7 @@ export function extractStoreProductFromPage() {
     }
     if (variantParts.length >= 4) break;
   }
-  const variant = variantParts.join(" · ").slice(0, 120);
+  const variant = (variantParts.join(" · ") || hydratedVariant || "").slice(0, 120);
 
   // 3. Precio real y moneda (descartando precios tachados / cuotas / descuentos)
   let priceAmount = 0;
@@ -1564,6 +1632,15 @@ export function extractStoreProductFromPage() {
   if (ldProduct?.description) {
     String(ldProduct.description).split(/[\r\n]+|\.\s+/).forEach(pushSpec);
   }
+  if (Array.isArray(ldProduct?.additionalProperty)) {
+    for (const prop of ldProduct.additionalProperty) {
+      if (!prop || typeof prop !== "object") continue;
+      const k = cleanText(prop.name || prop.propertyID || "");
+      const v = cleanText(prop.value ?? "");
+      const u = cleanText(prop.unitText || "");
+      if (k && v) pushSpec(`${k}: ${v}${u ? ` ${u}` : ""}`);
+    }
+  }
 
   const specRowSelectors = isAli
     ? ['[class*="specification--line"]', '[class*="specification--prop"]', '[class*="product-specs"]']
@@ -1588,9 +1665,58 @@ export function extractStoreProductFromPage() {
           pushSpec(node.textContent);
         }
       }
-      if (specs.length >= 35) break;
+      if (specs.length >= 45) break;
     }
-    if (specs.length >= 35) break;
+    if (specs.length >= 45) break;
+  }
+
+  // Extracción adicional en DOM cuando detailsSpecs/hydratedSpecs son escasos
+  if (detailsSpecs.length + hydratedSpecs.length < 6 && specs.length < 45) {
+    const dlNodes = document.querySelectorAll("dl");
+    for (const dl of dlNodes) {
+      if (dl.closest && dl.closest(EXCLUDED_ANCESTOR_SELECTOR)) continue;
+      const dts = dl.querySelectorAll ? Array.from(dl.querySelectorAll("dt")) : [];
+      const dds = dl.querySelectorAll ? Array.from(dl.querySelectorAll("dd")) : [];
+      const count = Math.min(dts.length, dds.length);
+      for (let i = 0; i < count; i++) {
+        const k = cleanText(dts[i].textContent).replace(/:$/, "");
+        const v = cleanText(dds[i].textContent);
+        if (k && v && k.length <= 60 && v.length <= 200) pushSpec(`${k}: ${v}`);
+      }
+    }
+    const extraSpecSelectors = [
+      '[data-testid*="feature"]',
+      '[class*="highlight"]',
+      '[class*="param"]',
+      '[class*="attr"]',
+      '[class*="feature"] li',
+      '[class*="highlight"] li',
+      '[class*="param"] li',
+      '[class*="attr"] li',
+      '[class*="detail"] li'
+    ];
+    for (const sel of extraSpecSelectors) {
+      if (specs.length >= 45) break;
+      const nodes = document.querySelectorAll(sel);
+      for (const node of nodes) {
+        if (node.closest && node.closest(EXCLUDED_ANCESTOR_SELECTOR)) continue;
+        if (node.children && node.children.length === 2) {
+          const k = cleanText(node.children[0].textContent).replace(/:$/, "");
+          const v = cleanText(node.children[1].textContent);
+          if (k && v && k.length <= 60 && v.length <= 200) {
+            pushSpec(`${k}: ${v}`);
+            continue;
+          }
+        }
+        const listItems = node.querySelectorAll ? Array.from(node.querySelectorAll("li")) : [];
+        if (listItems.length > 0) {
+          listItems.forEach(li => pushSpec(li.textContent));
+        } else if (cleanText(node.textContent).length <= 260) {
+          pushSpec(node.textContent);
+        }
+        if (specs.length >= 45) break;
+      }
+    }
   }
 
   if (specs.length < 2) {
@@ -1608,7 +1734,7 @@ export function extractStoreProductFromPage() {
     priceCurrency,
     isNio,
     images: images.slice(0, 20),
-    specs: specs.slice(0, 35),
+    specs: specs.slice(0, 45),
     _debug: {
       rawDataKeys: debugRawDataKeys,
       hydratedCount: debugHydratedCount,

@@ -820,17 +820,21 @@ export async function applyQuickPasteDraft() {
     renderProductImagesPreview();
   }
 
+  const rawTextForAi = rawText.replace(/https?:\/\/[^\s<>"']+/gi, " ").replace(/\s+/g, " ").trim();
   currentEditingDraftMeta = {
     isDraft: true,
     draftSource: parsed.draftSource || "manual_admin",
     sourceUrl: parsed.sourceUrl || "",
-    syncSource: "admin_quick_paste"
+    syncSource: "admin_quick_paste",
+    brand: parsed.detectedBrand || parsed.brand || "",
+    detectedBrand: parsed.detectedBrand || parsed.brand || "",
+    variant: parsed.variant || "",
+    rawDescription: (rawTextForAi || parsed.description || "").slice(0, 4000)
   };
 
   const btnDraft = document.getElementById("btn-save-product-draft");
   if (btnDraft) btnDraft.style.display = "inline-flex";
 
-  const rawTextForAi = rawText.replace(/https?:\/\/[^\s<>"']+/gi, " ").replace(/\s+/g, " ").trim();
   const applyBtn = document.getElementById("btn-apply-quick-paste");
   const origApplyLabel = applyBtn ? applyBtn.textContent : "";
   let aiStructured = false;
@@ -843,15 +847,34 @@ export async function applyQuickPasteDraft() {
     try {
       const aiRes = await cleanCatalogDescriptionWithMeta(
         parsed.title || "Producto de tienda",
-        rawTextForAi || parsed.description || parsed.title
+        rawTextForAi || parsed.description || parsed.title,
+        {
+          brand: parsed.detectedBrand || parsed.brand || "",
+          variant: parsed.variant || "",
+          category: parsed.category || ""
+        }
       );
       if (aiRes?.aiProvider && aiRes.catalogDescription && aiRes.catalogDescription.trim().length > 20) {
-        const cleanedDesc = aiRes.catalogDescription.trim().slice(0, 3500);
+        const cleanedDesc = aiRes.catalogDescription.trim().slice(0, 4000);
         if (descInput && descInput.value === initialDesc) {
           descInput.value = cleanedDesc;
           autoExpandAdminTextarea(descInput);
         }
         parsed.description = cleanedDesc;
+        const titleInput = document.getElementById("prod-title");
+        if (typeof aiRes.suggestedTitle === "string" && aiRes.suggestedTitle.trim().length >= 4) {
+          const nextTitle = aiRes.suggestedTitle.trim().slice(0, 200);
+          if (titleInput && (!titleInput.value.trim() || titleInput.value.trim() === parsed.title)) {
+            titleInput.value = nextTitle;
+          }
+          parsed.title = nextTitle;
+        }
+        if (typeof aiRes.detectedBrand === "string" && aiRes.detectedBrand.trim().length >= 2) {
+          const nextBrand = aiRes.detectedBrand.trim().slice(0, 80);
+          currentEditingDraftMeta.detectedBrand = nextBrand;
+          currentEditingDraftMeta.brand = nextBrand;
+          parsed.detectedBrand = nextBrand;
+        }
         aiStructured = true;
       }
     } finally {
@@ -1957,7 +1980,8 @@ export async function saveProductAdmin(options = {}) {
       syncSource: currentEditingDraftMeta?.syncSource || "",
       imageUrl,
       images,
-      description
+      description,
+      ...(currentEditingDraftMeta?.rawDescription ? { rawDescription: currentEditingDraftMeta.rawDescription } : {})
     };
     if (editId) {
       rewardPayload.id = editId;
@@ -5065,13 +5089,29 @@ export async function regenerateApprovalDescriptionWithAi() {
   if (textSpan) textSpan.textContent = "Regenerando con IA...";
 
   try {
-    const title = document.getElementById("approval-product-title-input")?.value?.trim() || p.title;
+    const titleEl = document.getElementById("approval-product-title-input");
+    const title = titleEl?.value?.trim() || p.title;
     const rawDesc = p.rawDescription || p.raw_description || p.description || p.title;
-    const generated = await cleanCatalogDescription(title, rawDesc);
+    const aiRes = await cleanCatalogDescriptionWithMeta(title, rawDesc, {
+      brand: p.detectedBrand || p.brand || "",
+      variant: p.variant || "",
+      category: p.category || ""
+    });
+    const generated = aiRes?.catalogDescription;
     if (generated) {
       const descInput = document.getElementById("approval-product-desc-input");
       if (descInput) descInput.value = generated;
       p.description = generated;
+      if (aiRes?.aiProvider) {
+        if (aiRes.detectedBrand && !p.detectedBrand) {
+          p.detectedBrand = aiRes.detectedBrand;
+          if (!p.brand) p.brand = aiRes.detectedBrand;
+        }
+        if (aiRes.suggestedTitle && titleEl && !titleEl.value.trim()) {
+          titleEl.value = aiRes.suggestedTitle;
+          p.title = aiRes.suggestedTitle;
+        }
+      }
       showToast("✓ Ficha técnica regenerada con éxito vía IA.", "success");
     }
   } catch (err) {

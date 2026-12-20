@@ -4,7 +4,7 @@
   "outputDirectory": ".",
   "functions": {
     "api/groq-copy.js": {
-      "maxDuration": 25
+      "maxDuration": 60
     }
   },
   "crons": [

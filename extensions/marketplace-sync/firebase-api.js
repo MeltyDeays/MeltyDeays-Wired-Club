@@ -480,6 +480,7 @@ export async function saveStoreDraft(draftData, targetCollection = "rewards_cata
   const rawDesc = String(draftData?.rawDescription || desc).slice(0, 4000);
   const detectedBrand = String(draftData?.detectedBrand || draftData?.brand || "").trim().slice(0, 80);
   const variant = String(draftData?.variant || "").trim().slice(0, 120);
+  const category = String(draftData?.category || "").trim().slice(0, 80);
 
   const rawComboItems = Array.isArray(draftData?.comboData?.items) ? draftData.comboData.items : [];
   const isCombo = draftData?.rewardType === "COMBO" && rawComboItems.length >= 2;
@@ -499,7 +500,7 @@ export async function saveStoreDraft(draftData, targetCollection = "rewards_cata
           residualDiscountPct: itDiscPct,
           residualMaxDiscountPct: itDiscPct,
           imageUrl: String(it?.imageUrl || "").slice(0, 1000),
-          description: String(it?.description || "").slice(0, 2000),
+          description: String(it?.description || "").slice(0, 4000),
           brand: String(it?.brand || it?.detectedBrand || "").slice(0, 80),
           variant: String(it?.variant || "").slice(0, 120)
         };
@@ -557,6 +558,9 @@ export async function saveStoreDraft(draftData, targetCollection = "rewards_cata
   }
   if (variant) {
     fields.variant = { stringValue: variant };
+  }
+  if (category) {
+    fields.category = { stringValue: category };
   }
   if (isCombo) {
     const comboMapFields = {

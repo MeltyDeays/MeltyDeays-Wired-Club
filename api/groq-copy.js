@@ -42,9 +42,13 @@ export default async function handler(req, res) {
     .filter(Boolean);
   const OMNIROUTE_KEY = String(process.env.OMNIROUTE_API_KEY || "").trim();
 
-  const IRRELEVANT_SPEC_LINE_RE = /^(?:[•\-\*▸✓✔]\s*)?(?:origen|pa[ií]s\s+de\s+origen|lugar\s+de\s+origen|origin|place\s+of\s+origin|country(?:\s*\/\s*region)?\s+of\s+origin|qu[ií]mic[oa]\s+de\s+alta\s+preocupaci[oó]n|high[- ]concerned\s+chemical|sustancia\s+qu[ií]mica|certificaci[oó]n|certification|cn\s*\(origen\)|mainland\s+china|china\s+continental|env[ií]o\s+desde|ship\s+from|id\s+del\s+art[ií]culo|item\s+id|sku\s+id|ver\s+todos\s+los\s+detalles|manuales\s+del\s+usuario|informaci[oó]n\s+de\s+la\s+tienda|reportar\s+problema|guardar|copiar)\b/i;
-  const CHINA_ORIGIN_VALUE_RE = /(?:^|:\s*)(?:guangdong|zhejiang|shenzhen|fujian|jiangsu|mainland\s+china|china\s+continental)(?:,\s*china)?$/i;
-  const NON_MODEL_TOKEN_RE = /^(?:\d+(?:\.\d+)?(?:v|w|hz|khz|mhz|ghz|mah|wh|a|ma|mm|cm|m|g|kg|ml|l|gb|tb|mb|fps|rpm|dpi|db|k|p|hrs?|h|d|s)|(?:2|3|4|5)(?:en|in)1|\d+x[slm]|[2-9]?x[slm]|\d+pcs?|\d+pack|pack\d+|usb\d*|bt\d*|ipx?\d+|rgb|led|lcd|ips|oled|fhd|uhd|hdr\d*|wifi\d*|pd\d*|qc\d*)$/i;
+  const requestStartedAt = Date.now();
+  const SERVER_BUDGET_MS = 50000;
+  const getRemainingBudgetMs = () => Math.max(0, SERVER_BUDGET_MS - (Date.now() - requestStartedAt));
+
+  const IRRELEVANT_SPEC_LINE_RE = /^(?:[•\-\*▸✓✔]\s*)?(?:origen|pa[ií]s\s+de\s+origen|lugar\s+de\s+origen|procedencia|origin|place\s+of\s+origin|country(?:\s*\/\s*region)?\s+of\s+origin|qu[ií]mic[oa]\s+de\s+alta\s+preocupaci[oó]n|high[- ]concerned\s+chemical|sustancia\s+qu[ií]mica|certificaci[oó]n|certification|cn\s*\(origen\)|mainland\s+china|china\s+continental|env[ií]o\s+desde|ship\s+from|id\s+del\s+art[ií]culo|item\s+id|sku\s+id|ver\s+todos\s+los\s+detalles|manuales\s+del\s+usuario|informaci[oó]n\s+de\s+la\s+tienda|reportar\s+problema|guardar|copiar|(?:fabricado|hecho|manufacturado)\s+en\s+china)\b/i;
+  const CHINA_ORIGIN_VALUE_RE = /(?:^|:\s*)(?:guangdong|zhejiang|shenzhen|fujian|jiangsu|mainland\s+china|china\s+continental|china)(?:,\s*china)?$/i;
+  const NON_MODEL_TOKEN_RE = /^(?:\d+(?:\.\d+)?(?:v|w|hz|khz|mhz|ghz|mah|wh|a|ma|mm|cm|m|g|kg|ml|l|gb|tb|mb|fps|rpm|dpi|db|k|p|hrs?|h|d|s)|(?:pd|qc|ac|dc|usb|typec|c)\d+(?:\.\d+)?(?:w|v|a|ma|hz)|(?:2|3|4|5)(?:en|in)1|\d+x[slm]|[2-9]?x[slm]|\d+pcs?|\d+pack|pack\d+|usb\d*|bt\d*|v\d+|ipx?\d+|rgb|led|lcd|ips|oled|fhd|uhd|hdr\d*|wifi\d*|pd\d*|qc\d*|2d|3d|4d|5d|ps[1-5]|win\d+|ios\d*|gen\d+|typec)$/i;
 
   function isIrrelevantSpecLine(line) {
     const cleaned = String(line || "").replace(/^[•\-\*▸✓✔]\s*/, "").trim();
@@ -64,11 +68,11 @@ export default async function handler(req, res) {
   function extractExactModelCode(cleanTitle = "", variantText = "") {
     const pickFrom = (src) => {
       const cleaned = String(src || "").replace(/\b(?:color|talla|size|modelo|model|estilo|style|opci[oó]n|option)\s*:\s*/gi, " ");
-      const re = /\b([A-Za-z]{1,6}[- ]?\d{1,5}[A-Za-z]{0,3}|\d{1,4}[A-Za-z]{1,4}\d{0,3})\b/g;
+      const re = /\b([A-Za-z]{1,6}[- ]?\d{1,5}[A-Za-z0-9\-]{0,6}|\d{1,4}[A-Za-z]{1,4}\d{0,3})\b/g;
       let m;
       while ((m = re.exec(cleaned)) !== null) {
-        const raw = m[1].replace(/\s+/g, "");
-        if (raw.length < 2 || raw.length > 14) continue;
+        const raw = m[1].replace(/\s+/g, "").replace(/-+$/, "");
+        if (raw.length < 2 || raw.length > 16) continue;
         if (NON_MODEL_TOKEN_RE.test(raw)) continue;
         if (!/[A-Za-z]/.test(raw) || !/\d/.test(raw)) continue;
         return raw.toUpperCase();
@@ -102,7 +106,7 @@ export default async function handler(req, res) {
       const low = tok.toLowerCase();
       if (seen.has(low)) continue;
       // Descartar códigos hermanos del mismo prefijo en títulos multi-modelo (ej. KP40 cuando la variante es KP20)
-      if (modelPrefix && exactModel && new RegExp(`^${modelPrefix}[- ]?\\d+[A-Za-z]*$`, "i").test(tok) && tok.replace(/[- ]/g, "").toUpperCase() !== exactModel) {
+      if (modelPrefix && exactModel && new RegExp(`^${modelPrefix}[- ]?\\d+[A-Za-z0-9]*$`, "i").test(tok) && tok.replace(/[- ]/g, "").toUpperCase() !== exactModel.replace(/-/g, "")) {
         continue;
       }
       seen.add(low);
@@ -111,8 +115,11 @@ export default async function handler(req, res) {
     }
 
     const parts = [`"${safeBrand}"`];
-    if (exactModel) parts.push(`"${exactModel}"`);
-    parts.push(...extraTokens);
+    if (exactModel) {
+      parts.push(`"${exactModel}"`);
+    } else {
+      parts.push(...extraTokens);
+    }
     return { query: parts.join(" ").trim(), brand: safeBrand, exactModel };
   }
 
@@ -122,21 +129,23 @@ export default async function handler(req, res) {
     if (!txt.toLowerCase().includes(targetBrand.toLowerCase())) return false;
     if (!exactModel) return true;
 
-    const modelParts = exactModel.match(/^([A-Z]{1,6})[- ]?(\d{1,5})([A-Z]{0,3})$/i);
+    const modelParts = exactModel.match(/^([A-Z]{1,6})[- ]?(\d{1,5})([A-Z0-9\-]{0,6})$/i);
     if (!modelParts) {
       return txt.toLowerCase().includes(exactModel.toLowerCase());
     }
     const [, prefix, num, suffix = ""] = modelParts;
     const esc = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-    const exactRe = new RegExp(`\\b${esc(prefix)}[- ]?${esc(num)}${esc(suffix)}\\b`, "gi");
+    const suffixPattern = esc(suffix).replace(/-/g, "[- ]?");
+    const exactRe = new RegExp(`\\b${esc(prefix)}[- ]?${esc(num)}${suffixPattern}\\b`, "gi");
     const exactMatches = txt.match(exactRe) || [];
     if (exactMatches.length === 0) return false;
 
-    const siblingRe = new RegExp(`\\b${esc(prefix)}[- ]?(\\d{1,5})[A-Za-z]{0,3}\\b`, "gi");
+    const targetNormTail = `${num}${suffix.replace(/-/g, "")}`.toUpperCase();
+    const siblingRe = new RegExp(`\\b${esc(prefix)}[- ]?(\\d{1,5}[A-Z0-9]{0,6})\\b`, "gi");
     let siblingCount = 0;
     let m;
     while ((m = siblingRe.exec(txt)) !== null) {
-      if (m[1] !== num) siblingCount++;
+      if (m[1].replace(/[- ]/g, "").toUpperCase() !== targetNormTail) siblingCount++;
     }
     if (siblingCount > exactMatches.length) return false;
     return true;
@@ -157,6 +166,7 @@ export default async function handler(req, res) {
     const targetBrand = typeof researchTarget === "string" ? "" : String(researchTarget?.brand || "");
     const exactModel = typeof researchTarget === "string" ? "" : String(researchTarget?.exactModel || "");
     if (!query || query.length < 3 || !targetBrand) return "";
+    if (getRemainingBudgetMs() < 2000) return "";
 
     const collected = [];
     const seen = new Set();
@@ -167,74 +177,104 @@ export default async function handler(req, res) {
       const key = clean.slice(0, 60).toLowerCase();
       if (seen.has(key)) return;
       seen.add(key);
-      collected.push(clean.slice(0, 320));
+      collected.push(clean.slice(0, 420));
     };
 
-    // 1. Búsqueda web rápida sin clave (Yahoo HTML snippets)
-    const yahooCtrl = typeof AbortController === "function" ? new AbortController() : null;
-    const yahooTimer = yahooCtrl ? setTimeout(() => yahooCtrl.abort(), 3500) : null;
-    try {
-      const yahooUrl = `https://search.yahoo.com/search?p=${encodeURIComponent(`${query} specs features`)}`;
-      const yRes = await fetch(yahooUrl, {
-        headers: {
-          "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36",
-          "Accept-Language": "en-US,en;q=0.9,es;q=0.8"
-        },
-        ...(yahooCtrl ? { signal: yahooCtrl.signal } : {})
-      });
-      if (yRes.ok) {
-        const html = await yRes.text();
-        const re = /class="compText[^"]*"[^>]*>([\s\S]*?)<\/div>/gi;
-        let m;
-        while ((m = re.exec(html)) !== null && collected.length < 5) {
-          pushSnippet(m[1]);
-        }
-      }
-    } catch (_) {
-      // Fallo silencioso: pasa al respaldo de Groq browser_search
-    } finally {
-      if (yahooTimer) clearTimeout(yahooTimer);
-    }
-
-    let summary = collected.join("\n").slice(0, 1600);
-
-    // 2. Respaldo con búsqueda web nativa de Groq solo si Yahoo devolvió poco contexto verificado
-    if (summary.length < 220 && GROQ_KEYS.length > 0) {
-      const exactLabel = `${targetBrand}${exactModel ? ` ${exactModel}` : ""}`.trim();
-      const gCtrl = typeof AbortController === "function" ? new AbortController() : null;
-      const gTimer = gCtrl ? setTimeout(() => gCtrl.abort(), 6500) : null;
+    // Etapa A: Búsqueda web rápida sin clave (1 llamada Yahoo HTML snippets)
+    const yahooTimeoutMs = Math.min(5000, getRemainingBudgetMs());
+    if (yahooTimeoutMs >= 800) {
+      const yahooCtrl = typeof AbortController === "function" ? new AbortController() : null;
+      const yahooTimer = yahooCtrl ? setTimeout(() => yahooCtrl.abort(), yahooTimeoutMs) : null;
       try {
-        const gRes = await fetch("https://api.groq.com/openai/v1/chat/completions", {
-          method: "POST",
+        const yahooUrl = `https://search.yahoo.com/search?p=${encodeURIComponent(`${query} specs features`)}`;
+        const yRes = await fetch(yahooUrl, {
           headers: {
-            "Content-Type": "application/json",
-            "Authorization": `Bearer ${GROQ_KEYS[0]}`
+            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36",
+            "Accept-Language": "en-US,en;q=0.9,es;q=0.8"
           },
-          body: JSON.stringify({
-            model: "openai/gpt-oss-120b",
-            tools: [{ type: "browser_search" }],
-            reasoning_effort: "low",
-            max_tokens: 450,
-            messages: [
-              {
-                role: "user",
-                content: `Give a concise bullet list of verified official hardware and technical specs ONLY for the exact model "${exactLabel}". Do NOT mix specs from sibling or different models. If you cannot verify the exact model, reply exactly "NO_VERIFIED_DATA". No prices, no country of origin.`
-              }
-            ]
-          }),
-          ...(gCtrl ? { signal: gCtrl.signal } : {})
+          ...(yahooCtrl ? { signal: yahooCtrl.signal } : {})
         });
-        if (gRes.ok) {
-          const gData = await gRes.json();
-          const gText = String(gData?.choices?.[0]?.message?.content || "").replace(/<think>[\s\S]*?<\/think>/gi, "").trim();
-          if (gText.length >= 40 && !/NO_VERIFIED_DATA/i.test(gText) && isSnippetMatchingExactProduct(gText, targetBrand, exactModel)) {
-            summary = gText.slice(0, 1600);
+        if (yRes.ok) {
+          const html = await yRes.text();
+          const re = /class="compText[^"]*"[^>]*>([\s\S]*?)<\/div>/gi;
+          let m;
+          while ((m = re.exec(html)) !== null && collected.length < 8) {
+            pushSnippet(m[1]);
+          }
+          if (collected.length < 8) {
+            const altRe = /<(?:div|p) class="(?:compText|[^"]*fz-ms)[^"]*"[^>]*>([\s\S]*?)<\/(?:div|p)>/gi;
+            while ((m = altRe.exec(html)) !== null && collected.length < 8) {
+              pushSnippet(m[1]);
+            }
           }
         }
       } catch (_) {
-        // Respaldo silencioso
+        // Fallo silencioso: pasa a Etapa B (Groq browser_search)
       } finally {
-        if (gTimer) clearTimeout(gTimer);
+        if (yahooTimer) clearTimeout(yahooTimer);
+      }
+    }
+
+    let summary = collected.join("\n").slice(0, 2400);
+
+    // Etapa B: Búsqueda web nativa de Groq cuando Yahoo devolvió poco contexto o sin código de modelo exacto
+    if (GROQ_KEYS.length > 0 && (summary.length < 900 || !exactModel) && getRemainingBudgetMs() > 3000) {
+      const exactLabel = `${targetBrand}${exactModel ? ` ${exactModel}` : ""}`.trim();
+      for (const apiKey of GROQ_KEYS) {
+        const gTimeoutMs = Math.min(15000, getRemainingBudgetMs());
+        if (gTimeoutMs < 2500) break;
+        const gCtrl = typeof AbortController === "function" ? new AbortController() : null;
+        const gTimer = gCtrl ? setTimeout(() => gCtrl.abort(), gTimeoutMs) : null;
+        try {
+          const gRes = await fetch("https://api.groq.com/openai/v1/chat/completions", {
+            method: "POST",
+            headers: {
+              "Content-Type": "application/json",
+              "Authorization": `Bearer ${apiKey}`
+            },
+            body: JSON.stringify({
+              model: "openai/gpt-oss-120b",
+              tools: [{ type: "browser_search" }],
+              reasoning_effort: "low",
+              max_tokens: 1200,
+              messages: [
+                {
+                  role: "user",
+                  content: `Research and return a comprehensive bullet list of verified official hardware and technical specifications strictly for the exact product "${exactLabel}". Start your reply with "${exactLabel}:" on the first line (unless replying "NO_VERIFIED_DATA"). Cover all key category specs (for controllers/gamepads: joystick type, button/D-pad switches, triggers and trigger locks, programmable back buttons count, macro support, polling rate, battery mAh, charging dock status by edition/variant, gyroscope, connectivity and compatibility; for audio: driver size, ANC/ENC, codecs, Bluetooth version, battery life, IP rating; for chargers/power: GaN tech, total and per-port wattage, PD/PPS/QC protocols; for networking/appliances/beauty/tools: equivalent core technical specs). Do NOT mix specs from sibling or different models. If you cannot verify the exact model, reply exactly "NO_VERIFIED_DATA". No prices, no country of origin.`
+                }
+              ]
+            }),
+            ...(gCtrl ? { signal: gCtrl.signal } : {})
+          });
+          if (gRes.ok) {
+            const gData = await gRes.json();
+            const rawGText = String(gData?.choices?.[0]?.message?.content || "")
+              .replace(/<think>[\s\S]*?<\/think>/gi, "")
+              .replace(/【[^】]+】/g, "")
+              .trim();
+            const gText = stripIrrelevantSpecLines(rawGText);
+            if (gText.length >= 40 && !/NO_VERIFIED_DATA/i.test(gText) && isSnippetMatchingExactProduct(gText, targetBrand, exactModel)) {
+              const mergedLines = [];
+              const mergedSeen = new Set();
+              const addLine = (l) => {
+                const cleanLine = String(l || "").trim();
+                if (!cleanLine) return;
+                const k = cleanLine.replace(/^[•\-\*]\s*/, "").slice(0, 70).toLowerCase();
+                if (mergedSeen.has(k)) return;
+                mergedSeen.add(k);
+                mergedLines.push(cleanLine);
+              };
+              collected.forEach(addLine);
+              gText.split(/\r?\n/).forEach(addLine);
+              summary = mergedLines.join("\n").slice(0, 3200);
+              break;
+            }
+          }
+        } catch (_) {
+          // Rota a la siguiente clave si queda presupuesto
+        } finally {
+          if (gTimer) clearTimeout(gTimer);
+        }
       }
     }
 
@@ -273,10 +313,12 @@ export default async function handler(req, res) {
     ];
 
     const invokeProvider = async ({ url, apiKey, model, headers = {}, extra = {} }) => {
+      const attemptTimeoutMs = Math.min(15000, getRemainingBudgetMs());
+      if (attemptTimeoutMs < 1500) return null;
       const controller = typeof AbortController === "function" ? new AbortController() : null;
-      const timer = controller ? setTimeout(() => controller.abort(), 10000) : null;
+      const timer = controller ? setTimeout(() => controller.abort(), attemptTimeoutMs) : null;
       try {
-        const effectiveMaxTokens = extra.reasoning_effort === "low" ? Math.max(maxTokens, 1400) : maxTokens;
+        const effectiveMaxTokens = extra.reasoning_effort === "low" ? Math.max(maxTokens, 1600) : maxTokens;
         const body = { model, temperature, max_tokens: effectiveMaxTokens, messages, ...extra };
         const response = await fetch(url, {
           method: "POST",
@@ -312,6 +354,7 @@ export default async function handler(req, res) {
 
     for (const apiKey of GROQ_KEYS) {
       for (const { model, extra } of groqModels) {
+        if (getRemainingBudgetMs() < 1500) return null;
         const out = await invokeProvider({
           url: "https://api.groq.com/openai/v1/chat/completions",
           apiKey,
@@ -324,6 +367,7 @@ export default async function handler(req, res) {
 
     for (const apiKey of OPENROUTER_KEYS) {
       for (const model of openRouterModels) {
+        if (getRemainingBudgetMs() < 1500) return null;
         const out = await invokeProvider({
           url: "https://openrouter.ai/api/v1/chat/completions",
           apiKey,
@@ -337,7 +381,7 @@ export default async function handler(req, res) {
       }
     }
 
-    if (OMNIROUTE_KEY) {
+    if (OMNIROUTE_KEY && getRemainingBudgetMs() >= 1500) {
       const out = await invokeProvider({
         url: "https://omniroute-ai-gateway-u9zh.onrender.com/v1/chat/completions",
         apiKey: OMNIROUTE_KEY,
@@ -360,13 +404,53 @@ export default async function handler(req, res) {
       .trim() || title.trim();
 
     const extractBrandDeterministic = () => {
-      const cand = brand.replace(/^(?:tienda\s+oficial\s+de|official\s+store\s+(?:of|by)|marca\s*:|brand\s*:)\s*/i, "").trim();
-      if (cand && cand.length >= 2 && !/^(?:temu|aliexpress|amazon|ebay|shop\d+|store\d+)$/i.test(cand)) return cand;
-      const officialInTitle = title.match(/(?:tienda\s+oficial\s+de|official\s+store\s+(?:of|by))\s+([A-Za-z0-9À-ÿ&+\-._]{2,30})/i);
-      if (officialInTitle) return officialInTitle[1].trim();
-      const upperMatch = cleanInputTitle.match(/\b([A-Z]{3,16})\b/);
-      const stopUpper = new Set(["IPL", "LED", "USB", "RGB", "LCD", "HD", "FHD", "UHD", "PRO", "MAX", "MINI", "PLUS", "WIFI", "GPS", "SSD", "RAM", "CPU", "GPU"]);
-      if (upperMatch && !stopUpper.has(upperMatch[1])) return upperMatch[1];
+      const genericBrandRe = /^(?:temu|aliexpress|amazon|ebay|shein|wish|shop\d+|store\d+|seller\d*|gen[eé]ric[oa]?|generic|sin\s+marca|unbranded|oem|odm|no\s+brand|ningun[oa]?|velsa)$/i;
+      const uiSuffixRe = /(?:\s+(?:seguir|follow|ver\s+tienda|visit\s+store|official\s+store|tienda\s+oficial|store|shop|mall))+$/i;
+      const sanitizeCand = (val) => {
+        let s = String(val || "").replace(/^(?:tienda\s+oficial\s+de|official\s+store\s+(?:of|by)|visita\s+la\s+tienda\s+de|marca\s*:|brand(?:\s+name)?\s*:|fabricante\s*:)\s*/i, "").trim();
+        s = s.replace(uiSuffixRe, "").trim();
+        if (!s || s.length < 2 || s.length > 40 || genericBrandRe.test(s) || /^\d+$/.test(s)) return "";
+        return s;
+      };
+
+      const explicitCand = sanitizeCand(brand);
+      if (explicitCand) return explicitCand;
+
+      const officialMatch = `${title}\n${description}`.match(/(?:tienda\s+oficial\s+de|official\s+store\s+(?:of|by)|visita\s+la\s+tienda\s+de)\s+([A-Za-z0-9À-ÿ&+\-._]{2,30})/i);
+      if (officialMatch) {
+        const cleanOfficial = sanitizeCand(officialMatch[1]);
+        if (cleanOfficial) return cleanOfficial;
+      }
+
+      const descBrandMatch = String(description || "").match(/(?:^|\n)\s*(?:[•\-\*▸✓✔]\s*)?(?:marca|brand(?:\s+name)?|fabricante)\s*:\s*([^\n,|•]{2,40})/i);
+      if (descBrandMatch) {
+        const cleanDescBrand = sanitizeCand(descBrandMatch[1]);
+        if (cleanDescBrand) return cleanDescBrand;
+      }
+
+      // Eliminar frases de compatibilidad (ej. "para Nintendo Switch") antes de detectar marcas en el título
+      const titleNoCompat = cleanInputTitle.replace(
+        /\b(?:compatible\s+(?:con|with)|diseñad[oa]\s+para|designed\s+for|soporte\s+para|funda\s+para|estuche\s+para|para|for)\s+(?:nintendo\s+switch|switch|xbox(?:\s+(?:one|series\s*[xs]|360))?|playstation(?:\s*[345])?|ps[345]|iphone(?:\s*\d+)?|ipad|samsung\s+galaxy|android|ios|pc|laptop|mac(?:book)?|steam\s+deck|rog\s+ally|tel[eé]fono|celular|m[oó]vil|tv|tablet)(?:\s*(?:,|\/|y|and|&)\s*(?:nintendo\s+switch|switch|xbox(?:\s+(?:one|series\s*[xs]|360))?|playstation(?:\s*[345])?|ps[345]|iphone(?:\s*\d+)?|ipad|samsung\s+galaxy|android|ios|pc|laptop|mac(?:book)?|steam\s+deck|rog\s+ally|tel[eé]fono|celular|m[oó]vil|tv|tablet))*/gi,
+        " "
+      );
+
+      const upperMatches = titleNoCompat.match(/\b([A-Z]{3,16})\b/g) || [];
+      const stopUpper = new Set([
+        "IPL", "LED", "USB", "RGB", "LCD", "HD", "FHD", "UHD", "QHD", "OLED", "AMOLED", "IPS",
+        "PRO", "MAX", "MINI", "PLUS", "ULTRA", "LITE", "AIR", "NEO", "EVO", "WIFI", "GPS",
+        "SSD", "HDD", "NVME", "RAM", "CPU", "GPU", "NEW", "HOT", "DIY", "USA", "NIO", "USD",
+        "PCS", "SET", "KIT", "GAN", "ANC", "ENC", "TWS", "DPI", "FPS", "RPM", "MAH", "HDR",
+        "NFC", "OTG", "HDMI", "VGA", "DVI", "AUX", "RCA", "XLR", "PWM", "TMR", "HALL", "ABS",
+        "PVC", "TPU", "XXL", "XXXL", "OEM", "ODM", "SBC", "AAC", "LDAC", "APTX", "APP", "IOS",
+        "MAC", "WIN", "PS4", "PS5", "XBOX", "SWITCH", "BT5", "USB3"
+      ]);
+      for (const uTok of upperMatches) {
+        if (!stopUpper.has(uTok) && !genericBrandRe.test(uTok)) return uTok;
+      }
+
+      const knownBrandsRe = /\b(GameSir|BEITONG|8BitDo|Gulikit|Flydigi|Machenike|EasySMX|Thunderobot|Sony|Nintendo|Xbox|Microsoft|Logitech|Razer|SteelSeries|HyperX|Corsair|Redragon|Keychron|Aula|Ajazz|Akko|Attack\s+Shark|VGN|Mchose|Anker|Soundcore|UGREEN|Baseus|Essager|Toocki|Kuulaa|Rocoren|Belkin|Mophie|Sharge|Aukey|TP-Link|Mercusys|Tenda|Netgear|ASUS|MSI|Acer|Lenovo|Dell|HP|LG|Samsung|Xiaomi|Redmi|POCO|Realme|OnePlus|Huawei|Honor|Apple|Beats|JBL|Bose|Sennheiser|Audio-Technica|Marshall|Edifier|Moondrop|Truthear|KZ|QCY|Haylou|SoundPEATS|EarFun|Tozo|1MORE|Shokz|Jabra|DJI|Insta360|GoPro|Elgato|Rode|Fifine|Maono|Amazfit|Garmin|Fitbit|LEFINEE|Ulike|Braun|Philips|Panasonic|Wahl|Kemei|VGR|Enchen|Dyson|Dreame|Roborock|Eufy|Tapo|Ezviz|Kasa|SanDisk|Kingston|Crucial|WD|Seagate|Lexar|Sabrent|Orico|Hagibis|Vention|DeWalt|Makita|Bosch|Milwaukee|Ingco|Total|Stanley|Dremel|Nitecore|Fenix|Olight)\b/i;
+      const knownMatch = titleNoCompat.match(knownBrandsRe);
+      if (knownMatch) return knownMatch[1];
       return "";
     };
 
@@ -383,7 +467,7 @@ export default async function handler(req, res) {
       .split(/\r?\n/)
       .map(l => l.replace(/^[•\-\*▸✓✔]\s*/, "").trim())
       .filter(l => l.length >= 5 && !isIrrelevantSpecLine(l) && !/(sin\s+cargos?\s+por\s+importaci[oó]n|almac[eé]n\s+local|env[ií]o\s+gratis|free\s+shipping|cupon|oferta\s+rel[aá]mpago|whatsapp|inbox)/i.test(l))
-      .slice(0, 10);
+      .slice(0, 12);
 
     const fallbackBullets = cleanRawLines.length > 0
       ? cleanRawLines.map(l => (l.includes(":") ? `• ${l}` : `• Especificación: ${l}`)).join("\n")
@@ -407,11 +491,11 @@ export default async function handler(req, res) {
       : "";
 
     const specsInstruction = researchNotes
-      ? `   - Siguientes líneas: Entre 6 y 10 viñetas técnicas de alto valor con el formato exacto "• Categoría: Detalle técnico", combinando las especificaciones extraídas y los datos verificados de la investigación web estrictamente para "${exactLabel}". NO mezcles características de modelos hermanos u otras variantes.`
-      : `   - Siguientes líneas: Viñetas técnicas claras y bien redactadas en español con el formato exacto "• Categoría: Detalle técnico", utilizando ÚNICAMENTE los datos reales extraídos de la publicación (producto genérico o sin coincidencia exacta verificada).`;
+      ? `   - Siguientes líneas: Entre 8 y 12 viñetas técnicas de alto valor con el formato exacto "• Nombre del atributo: Detalle técnico" (ej. "• Joysticks: TMR Hall Effect", nunca uses la palabra literal "Categoría"), combinando las especificaciones extraídas y los datos verificados de la investigación web estrictamente para "${exactLabel}". NO mezcles características de modelos hermanos u otras variantes (por ejemplo, si el modelo es KP20, NO atribuyas funciones exclusivas de KP40 ni viceversa).`
+      : `   - Siguientes líneas: Viñetas técnicas claras y bien redactadas en español con el formato exacto "• Nombre del atributo: Detalle técnico" (nunca escribas la palabra literal "Categoría"), utilizando ÚNICAMENTE los datos reales extraídos de la publicación (producto genérico o sin coincidencia exacta verificada).`;
 
     const cleanSystemPrompt = `Eres el catalogador técnico oficial de "MeltyDeays · The Wired Club".
-Tu tarea es normalizar productos de cualquier categoría (gaming, audio, belleza, periféricos, hogar, accesorios, herramientas) para nuestro catálogo web en español.
+Tu tarea es normalizar productos de cualquier categoría (gaming, audio, energía/cargadores, redes, belleza, hogar, accesorios, herramientas) para nuestro catálogo web en español.
 
 DEVUELVE ÚNICAMENTE UN OBJETO JSON VÁLIDO con estas 3 claves exactas:
 1. "suggestedTitle": Título comercial, conciso y profesional en español (máx. 80 caracteres) que incluya la marca real si existe (ej: "Mando Inalámbrico BEITONG KP20"). PROHIBIDO incluir badges de envío, importación, almacén local, días hábiles o promociones.
@@ -419,14 +503,19 @@ DEVUELVE ÚNICAMENTE UN OBJETO JSON VÁLIDO con estas 3 claves exactas:
 3. "catalogDescription": Ficha técnica en español con la siguiente estructura exacta:
    - Primera línea: Resumen breve, profesional y atractivo del producto.
 ${specsInstruction}
-   - Prioriza siempre los atributos relevantes de la categoría (ej. en audio: potencia, batería, Bluetooth, controles, resistencia; en gaming/mandos: joysticks, gatillos, cruceta/botones, tasa de sondeo, conectividad, macros/giroscopio y batería/base si están confirmados; en otros equipos: potencia, tecnología, niveles, autonomía, conectividad y compatibilidad).
+   - Prioriza siempre cubrir detalles técnicos clave de la categoría que las publicaciones suelen omitir cuando estén confirmados:
+     • Mandos/Gamepads: joysticks (Hall Effect/TMR/ALPS), tipo de botones y cruceta (mecánicos/membrana/táctiles), gatillos y bloqueo físico (trigger locks), botones traseros programables (ej. 2 botones traseros) y soporte de macros/mapeo, tasa de sondeo (Hz), batería (mAh), estado real de base de carga/accesorios según variante (si ni "Variante seleccionada" ni "Título crudo"/"Especificaciones y texto extraído" mencionan explícitamente "con base", "with dock", "charging dock", "torre de carga" o "bundle", NO afirmes que incluye base/torre de carga; indica "Compatible con base de carga (opcional / según variante)"), giroscopio, conectividad y compatibilidad.
+     • Audio: drivers, cancelación ANC/ENC, códecs, versión Bluetooth/multipunto, autonomía/carga rápida, resistencia IPX.
+     • Cargadores/Energía: tecnología GaN, potencia total y por puerto (W), protocolos (PD/PPS/QC), protecciones, compatibilidad.
+     • Redes/Belleza/Hogar/Herramientas: estándar/tecnología principal, potencia/niveles/pulsos/RPM, capacidad/voltaje/batería, cabezales/accesorios y compatibilidad.
 
 REGLAS ESTRICTAS:
-- PROHIBIDO inventar marcas, cifras, capacidades, watts, mAh, accesorios o mezclar modelos distintos que no estén en los datos extraídos ni confirmados en la investigación web del modelo exacto.
-- PROHIBIDO incluir: "Origen", "País de origen", "Lugar de origen", "Guangdong", "China", "ID del artículo", "Químico de alta preocupación", "Certificación: CE/FCC", precios, monedas ($/C$/USD/NIO), teléfonos, enlaces, WhatsApp, lugares de entrega, "Sin cargos por importación", "Almacén local", "Entrega más rápida", "Envío gratis", cupones, ofertas relámpago o reseñas.`;
+- PROHIBIDO inventar marcas, cifras, capacidades, watts, mAh, accesorios (como afirmar "incluye base/torre de carga" cuando la variante/título/texto extraído no indica "con base", "with dock", "charging dock", "torre de carga" o "bundle") o mezclar modelos distintos que no estén en los datos extraídos ni confirmados en la investigación web del modelo exacto.
+- PROHIBIDO incluir: "Origen", "País de origen", "Lugar de origen", "Procedencia", "Guangdong", "China", "ID del artículo", "Item ID", "Químico de alta preocupación", "Certificación", precios, monedas ($/C$/USD/NIO), teléfonos, enlaces, WhatsApp, lugares de entrega, "Sin cargos por importación", "Almacén local", "Entrega más rápida", "Envío gratis", cupones, ofertas relámpago o reseñas.`;
 
     const userContext = [
       `Título crudo: ${cleanInputTitle || title}`,
+      category ? `Categoría reportada: ${category}` : "",
       brand ? `Marca detectada en tienda: ${brand}` : "",
       variant ? `Variante seleccionada: ${variant}` : "",
       `Especificaciones y texto extraído:\n${description || cleanInputTitle || title}`,
@@ -435,7 +524,7 @@ REGLAS ESTRICTAS:
 
     const aiRes = await callAiCascade({
       temperature: 0.2,
-      maxTokens: 1200,
+      maxTokens: 1500,
       expectJson: true,
       messages: [
         { role: "system", content: cleanSystemPrompt },
