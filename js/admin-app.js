@@ -439,9 +439,9 @@ export function switchAdminTab(tabName) {
     }
   });
 
-  // Refrescar datos en vivo cada vez que se conmuta de pestaña
+  // Refrescar datos en segundo plano solo si el caché local es mayor a 15s
   if (vm && vm.isAuthenticated) {
-    vm.refreshData();
+    vm.refreshData({ minIntervalMs: 15000 });
   }
 
   if (tabName === "invoices") {
@@ -458,11 +458,34 @@ export function switchAdminTab(tabName) {
   }
 }
 
+let adminCommentsUnsubscribe = null;
+function ensureAdminCommentsSubscription(isAuthenticated) {
+  if (!isAuthenticated) {
+    if (typeof adminCommentsUnsubscribe === "function") {
+      adminCommentsUnsubscribe();
+      adminCommentsUnsubscribe = null;
+    }
+    return;
+  }
+  if (adminCommentsUnsubscribe) return;
+  if (FirestoreService && typeof FirestoreService.subscribeAllProductComments === "function") {
+    adminCommentsUnsubscribe = FirestoreService.subscribeAllProductComments(() => {
+      const commTab = document.getElementById("sec-community");
+      if ((commTab && commTab.style.display !== "none") || currentTab === "community") {
+        renderAdminCommentsList();
+      } else {
+        updateAdminPendingCommentsBadge();
+      }
+    });
+  }
+}
+
 function renderAdmin(model) {
   const lockEl = document.getElementById("admin-auth-lock");
   const mainEl = document.getElementById("admin-main-panel");
 
   if (!model.isAuthenticated) {
+    ensureAdminCommentsSubscription(false);
     if (lockEl) lockEl.style.display = "flex";
     if (mainEl) mainEl.style.display = "none";
     const pinInput = document.getElementById("input-admin-pin");
@@ -470,6 +493,7 @@ function renderAdmin(model) {
     return;
   }
 
+  ensureAdminCommentsSubscription(true);
   if (lockEl) lockEl.style.display = "none";
   if (mainEl) mainEl.style.display = "block";
   if (typeof window !== "undefined" && typeof window.scrollTo === "function") {
@@ -704,6 +728,27 @@ function renderCatalogTable(catalog) {
   });
 
   if (filtered.length === 0) {
+    if (vm && vm.isLoading && allItems.length === 0) {
+      tbody.innerHTML = `
+        <tr>
+          <td colspan="5" style="text-align: center; padding: 2rem; color: #0369a1; font-family: var(--font-mono); font-weight: 700;">
+            ⏳ Cargando catálogo y borradores desde Firestore...
+          </td>
+        </tr>
+      `;
+      return;
+    }
+    if (vm && vm.lastError && allItems.length === 0) {
+      tbody.innerHTML = `
+        <tr>
+          <td colspan="5" style="text-align: center; padding: 2rem; color: #b91c1c; font-family: var(--font-mono);">
+            <div>⚠️ No se pudo sincronizar con Firestore: ${String(vm.lastError).replace(/</g, "&lt;")}</div>
+            <button type="button" class="btn-secondary" style="margin-top: 0.75rem;" onclick="window.adminViewModel && window.adminViewModel.refreshData({ force: true })">↻ Reintentar</button>
+          </td>
+        </tr>
+      `;
+      return;
+    }
     tbody.innerHTML = `
       <tr>
         <td colspan="5" style="text-align: center; padding: 2rem; color: var(--gray-500);">
@@ -716,11 +761,6 @@ function renderCatalogTable(catalog) {
 
   const selectedDraftIdsForCombo = getSelectedDraftIdsForCombo();
   tbody.innerHTML = filtered.map(p => {
-    if (typeof p.checkIncomingTransition === "function" && p.checkIncomingTransition()) {
-      if (typeof FirestoreService !== "undefined" && FirestoreService.saveReward) {
-        FirestoreService.saveReward(p.toJSON ? p.toJSON() : p).catch(console.warn);
-      }
-    }
     const isPendingStatus = p.status === "PENDING_APPROVAL" || p.status === "PENDING_IMAGE";
     const isDraftItem = Boolean(p.isDraft || (isPendingStatus && (p.draftSource || p.syncSource === "extension_store_draft" || p.syncSource === "admin_quick_paste")));
     const isPending = isDraftItem || isPendingStatus;
@@ -1903,21 +1943,9 @@ document.addEventListener("DOMContentLoaded", () => {
   // Sincronización entre pestañas del navegador en tiempo real
   window.addEventListener("storage", (e) => {
     if (e.key === getStorageKey("wired_club_mvvm_db_v2") && vm && vm.isAuthenticated) {
-      vm.refreshData();
+      vm.refreshData({ force: true });
     }
   });
-
-  // Suscripción reactiva en tiempo real a preguntas y comentarios de la comunidad
-  if (FirestoreService && typeof FirestoreService.subscribeAllProductComments === "function") {
-    FirestoreService.subscribeAllProductComments(() => {
-      const commTab = document.getElementById("sec-community");
-      if ((commTab && commTab.style.display !== "none") || currentTab === "community") {
-        renderAdminCommentsList();
-      } else {
-        updateAdminPendingCommentsBadge();
-      }
-    });
-  }
 
   vm.init();
   renderLainTemplateGrid();

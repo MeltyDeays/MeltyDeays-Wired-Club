@@ -11,7 +11,12 @@ import {
   extractStoreProductFromPage
 } from "../extensions/marketplace-sync/store-scraper.js";
 import { saveStoreDraft, upgradeImageUrlToMasterHd } from "../extensions/marketplace-sync/firebase-api.js";
-import groqCopyHandler from "../api/groq-copy.js";
+import groqCopyHandler, {
+  areAccessoriesEquivalent,
+  deduplicateExtrasList,
+  deduplicatePackageLines,
+  ensurePackageSectionAndExtras
+} from "../api/groq-copy.js";
 import searchProductImagesHandler from "../api/search-product-images.js";
 import syncFacebookHandler from "../api/sync-facebook.js";
 import {
@@ -3060,6 +3065,219 @@ assert.ok((popupJs.match(/world:\s*"MAIN"/g) || []).length >= 2, "popup.js debe 
         else process.env[k] = v;
       });
     }
+  }
+  // R1 regresión: deduplicación de accesorios en prompt, paquete y RewardModel
+  {
+    assert.equal(areAccessoriesEquivalent("dongle", "Dongle receptor 2.4 GHz"), true, "R1: dongle == Dongle receptor 2.4 GHz");
+    assert.equal(areAccessoriesEquivalent("grips de agarre", "Grips de agarre"), true, "R1: grips de agarre == Grips de agarre");
+    assert.equal(areAccessoriesEquivalent("grips de agarre", "Grips antideslizantes"), true, "R1: grips == Grips antideslizantes");
+    assert.equal(areAccessoriesEquivalent("cable usb-c", "cable micro-usb"), false, "R1: interfaces distintas no colapsan");
+    assert.equal(areAccessoriesEquivalent("dongle", "base de carga"), false, "R1: accesorios distintos no colapsan");
+
+    assert.deepEqual(
+      deduplicateExtrasList("dongle, Dongle receptor 2.4 GHz, grips de agarre, cable usb-c, base de carga, grips"),
+      ["Dongle receptor 2.4 GHz", "grips de agarre", "cable usb-c", "base de carga"],
+      "R1: deduplicateExtrasList conserva descripción más rica y preserva accesorios distintos"
+    );
+
+    // Repro 1: Attack Shark X3 Negro con extras "dongle, grips de agarre"
+    const attackSharkPkg = [
+      "• 🖱️ Ratón Attack Shark X3 Negro",
+      "• 📡 Dongle receptor 2.4 GHz",
+      "• 🎮 Grips de agarre",
+      "• 📡 Dongle",
+      "• 🎁 Grips de agarre"
+    ];
+    const dedupedAttack = deduplicatePackageLines(attackSharkPkg);
+    assert.equal(dedupedAttack.length, 3, "R1: Attack Shark X3 Negro debe mantener exactamente 3 líneas sin duplicados");
+    assert.equal(dedupedAttack.filter(x => /dongle|receptor/i.test(x.textOnly)).length, 1);
+    assert.ok(dedupedAttack.some(x => /Dongle receptor 2\.4 GHz/i.test(x.textOnly)), "R1: conserva texto descriptivo Dongle receptor 2.4 GHz");
+    assert.equal(dedupedAttack.filter(x => /grip/i.test(x.textOnly)).length, 1);
+
+    const ensuredAttack = ensurePackageSectionAndExtras(
+      "✨ Ratón ultraligero.\n**Rendimiento**\n⚡ **Sensor:** PAW3395\n📦 **Contenido del paquete:**\n" + attackSharkPkg.join("\n"),
+      "Attack Shark X3 Negro",
+      "Ratón Attack Shark X3 Negro con Dongle receptor 2.4 GHz y Grips de agarre",
+      ["dongle", "grips de agarre"]
+    );
+    const pkgSliceAttack = ensuredAttack.split("📦 **Contenido del paquete:**")[1] || "";
+    const pkgLinesAttack = pkgSliceAttack.split(/\r?\n/).map(l => l.trim()).filter(Boolean);
+    assert.equal(pkgLinesAttack.length, 3, "R1: ensurePackageSectionAndExtras mantiene 3 líneas únicas");
+    assert.equal(pkgLinesAttack.filter(l => /dongle|receptor/i.test(l)).length, 1, "R1: ensurePackageSectionAndExtras no duplica dongle");
+    assert.equal(pkgLinesAttack.filter(l => /grip/i.test(l)).length, 1, "R1: ensurePackageSectionAndExtras no duplica grips");
+
+    // Repro 2: XT3 negro con extras ["dongle", "grips de agarre"] + extra no solapado
+    const ensuredXt3 = ensurePackageSectionAndExtras(
+      "✨ Precisión gamer.\n📦 **Contenido del paquete:**\n• 🖱️ Ratón XT3 negro\n• 📡 Dongle receptor 2.4 GHz\n• 🎮 Grips de agarre",
+      "XT3 negro",
+      "XT3 negro incluye dongle receptor 2.4 GHz y grips de agarre",
+      ["dongle", "grips de agarre", "estuche rígido"]
+    );
+    const pkgSliceXt3 = ensuredXt3.split("📦 **Contenido del paquete:**")[1] || "";
+    const pkgLinesXt3 = pkgSliceXt3.split(/\r?\n/).map(l => l.trim()).filter(Boolean);
+    assert.equal(pkgLinesXt3.length, 4, "R1: XT3 negro mantiene 4 líneas únicas");
+    assert.equal(pkgLinesXt3.filter(l => /dongle|receptor/i.test(l)).length, 1, "R1: XT3 negro no duplica dongle");
+    assert.equal(pkgLinesXt3.filter(l => /grip/i.test(l)).length, 1, "R1: XT3 negro no duplica grips");
+    assert.equal(pkgLinesXt3.filter(l => /estuche/i.test(l)).length, 1, "R1: XT3 negro conserva extra nuevo una sola vez");
+
+    // Repro en clean-catalog-description (modo fallback sin API keys) y Prompt LLM
+    const prevEnvR1 = {
+      GROQ_API_KEYS: process.env.GROQ_API_KEYS,
+      OPENROUTER_API_KEYS: process.env.OPENROUTER_API_KEYS,
+      OPENROUTER_API_KEY: process.env.OPENROUTER_API_KEY,
+      OMNIROUTE_API_KEY: process.env.OMNIROUTE_API_KEY
+    };
+    delete process.env.GROQ_API_KEYS;
+    delete process.env.OPENROUTER_API_KEY;
+    delete process.env.OPENROUTER_API_KEYS;
+    delete process.env.OMNIROUTE_API_KEY;
+
+    try {
+      let sc = 0;
+      let pl = null;
+      await groqCopyHandler(
+        {
+          method: "POST",
+          body: {
+            action: "clean-catalog-description",
+            titulo: "XT3 negro",
+            productName: "XT3 negro",
+            extras_lista: ["dongle", "grips de agarre", "dongle"],
+            descripcion_cruda: "Incluye Dongle receptor 2.4 GHz y Grips de agarre"
+          }
+        },
+        { setHeader: () => {}, status: (c) => { sc = c; return { json: (d) => { pl = d; }, end: () => {} }; } }
+      );
+      assert.equal(sc, 200);
+      const pkgPartLines = (pl.descripcion.split("Contenido del paquete:")[1] || "").split(/\r?\n/).map(l => l.trim()).filter(Boolean);
+      assert.equal(pkgPartLines.filter(l => /dongle|receptor/i.test(l)).length, 1, "R1 fallback handler: solo 1 entrada de dongle");
+      assert.equal(pkgPartLines.filter(l => /grip/i.test(l)).length, 1, "R1 fallback handler: solo 1 entrada de grips");
+    } finally {
+      Object.entries(prevEnvR1).forEach(([k, v]) => {
+        if (v === undefined) delete process.env[k];
+        else process.env[k] = v;
+      });
+    }
+
+    // Repro en prompt LLM mockeado + verificación de reglas de no-duplicación en system prompt
+    const origFetchR1 = globalThis.fetch;
+    const prevEnvR1Mock = {
+      GROQ_API_KEYS: process.env.GROQ_API_KEYS,
+      OPENROUTER_API_KEYS: process.env.OPENROUTER_API_KEYS,
+      OPENROUTER_API_KEY: process.env.OPENROUTER_API_KEY,
+      OMNIROUTE_API_KEY: process.env.OMNIROUTE_API_KEY
+    };
+    process.env.GROQ_API_KEYS = "test-groq-r1-key";
+    delete process.env.OPENROUTER_API_KEY;
+    delete process.env.OPENROUTER_API_KEYS;
+    delete process.env.OMNIROUTE_API_KEY;
+
+    let capturedSystemPrompt = "";
+    let capturedUserPrompt = "";
+    globalThis.fetch = async (url, opts) => {
+      const u = String(url);
+      if (u.includes("search.yahoo.com")) return { ok: true, text: async () => "" };
+      if (u.includes("api.groq.com/openai/v1/chat/completions")) {
+        const body = JSON.parse(opts.body);
+        if (Array.isArray(body.tools)) {
+          return { ok: true, json: async () => ({ choices: [{ message: { content: "NO_VERIFIED_DATA" } }] }) };
+        }
+        capturedSystemPrompt = body.messages?.[0]?.content || "";
+        capturedUserPrompt = body.messages?.[1]?.content || "";
+        return {
+          ok: true,
+          json: async () => ({
+            choices: [{
+              message: {
+                content: JSON.stringify({
+                  titulo_limpio: "Mouse Gamer Attack Shark X3 Negro",
+                  descripcion: "✨ Precisión inalámbrica ultraligera.\n**Rendimiento**\n⚡ **Sensor:** PAW3395\n📦 **Contenido del paquete:**\n• 🖱️ Ratón Attack Shark X3 Negro\n• 📡 Dongle receptor 2.4 GHz\n• 🎮 Grips de agarre\n• 📡 Dongle\n• 🎁 Grips de agarre",
+                  etiquetas: ["mouse gamer", "attack shark x3", "dongle 2.4ghz", "grips", "paw3395", "wireless"]
+                })
+              }
+            }]
+          })
+        };
+      }
+      throw new Error(`Unexpected fetch URL in R1 test: ${u}`);
+    };
+
+    try {
+      let sc = 0;
+      let pl = null;
+      await groqCopyHandler(
+        {
+          method: "POST",
+          body: {
+            action: "clean-catalog-description",
+            titulo: "Attack Shark X3 Negro",
+            productName: "Attack Shark X3 Negro",
+            extras_lista: ["dongle", "grips de agarre", "cable paracord"],
+            descripcion_cruda: "Incluye Dongle receptor 2.4 GHz y Grips de agarre"
+          }
+        },
+        { setHeader: () => {}, status: (c) => { sc = c; return { json: (d) => { pl = d; }, end: () => {} }; } }
+      );
+      assert.equal(sc, 200);
+      assert.ok(/sin repeticiones ni sin[oó]nimos duplicados/i.test(capturedSystemPrompt), "R1: system prompt instruye no duplicar accesorios");
+      assert.ok(capturedUserPrompt.includes('"cable paracord"'), "R1: user prompt conserva extra no duplicado");
+      const pkgOutLines = (pl.descripcion.split("Contenido del paquete:")[1] || "").split(/\r?\n/).map(l => l.trim()).filter(Boolean);
+      assert.equal(pkgOutLines.filter(l => /dongle|receptor/i.test(l)).length, 1, "R1 post-LLM: elimina dongle duplicado");
+      assert.equal(pkgOutLines.filter(l => /grip/i.test(l)).length, 1, "R1 post-LLM: elimina grips duplicados");
+      assert.equal(pkgOutLines.filter(l => /paracord/i.test(l)).length, 1, "R1 post-LLM: conserva cable paracord");
+    } finally {
+      globalThis.fetch = origFetchR1;
+      Object.entries(prevEnvR1Mock).forEach(([k, v]) => {
+        if (v === undefined) delete process.env[k];
+        else process.env[k] = v;
+      });
+    }
+
+    // RewardModel.classifyProductSpecs / parseProductDescription dedup dentro de CONTENIDO DEL PAQUETE
+    const parsedSpecs = parseProductDescription(
+      "Precisión inalámbrica.\n📦 Contenido del paquete:\n• Ratón Attack Shark X3 Negro\n• Dongle receptor 2.4 GHz\n• Grips de agarre\n• Dongle\n• Grips de agarre\n• Cable USB-C"
+    );
+    const pkgItems = parsedSpecs.classifiedSpecs.filter(e => e.kind !== "section");
+    assert.equal(pkgItems.length, 4, "R1 RewardModel: paquete renderiza exactamente 4 ítems únicos");
+    assert.equal(pkgItems.filter(e => /dongle|receptor/i.test(e.text)).length, 1);
+    assert.ok(pkgItems.some(e => /Dongle receptor 2\.4 GHz/i.test(e.text)));
+    assert.equal(pkgItems.filter(e => /grip/i.test(e.text)).length, 1);
+    assert.equal(pkgItems.filter(e => /cable/i.test(e.text)).length, 1);
+
+    // Regresión Gate 2: listas numeradas ("1. ", "2. ", "4. ", "5) ") en groq-copy y RewardModel
+    const numberedPkgLines = [
+      "1. Ratón Attack Shark X3 Negro",
+      "2. Dongle receptor 2.4 GHz",
+      "3. Grips de agarre",
+      "4. Dongle",
+      "5) Grips de agarre"
+    ];
+    const dedupedNumbered = deduplicatePackageLines(numberedPkgLines);
+    assert.equal(dedupedNumbered.length, 3, "Gate 2 R1: lista numerada en deduplicatePackageLines colapsa a 3 ítems únicos");
+    assert.ok(dedupedNumbered.every(x => !/^\d+[.)]\s*/.test(x.textOnly)), "Gate 2 R1: remueve prefijo numérico");
+    assert.equal(dedupedNumbered.filter(x => /dongle|receptor/i.test(x.textOnly)).length, 1);
+    assert.equal(dedupedNumbered.filter(x => /grip/i.test(x.textOnly)).length, 1);
+
+    const ensuredNumbered = ensurePackageSectionAndExtras(
+      "✨ Precisión inalámbrica.\n📦 **Contenido del paquete:**\n" + numberedPkgLines.join("\n"),
+      "Attack Shark X3 Negro",
+      "Attack Shark X3 Negro con Dongle receptor 2.4 GHz y Grips de agarre",
+      ["dongle", "grips de agarre"]
+    );
+    const ensuredNumberedLines = (ensuredNumbered.split("📦 **Contenido del paquete:**")[1] || "")
+      .split(/\r?\n/)
+      .map(l => l.trim())
+      .filter(Boolean);
+    assert.equal(ensuredNumberedLines.length, 3, "Gate 2 R1: ensurePackageSectionAndExtras limpia lista numerada a 3 ítems");
+
+    const parsedNumbered = parseProductDescription(
+      "Precisión inalámbrica.\n📦 Contenido del paquete:\n" + numberedPkgLines.join("\n")
+    );
+    const parsedNumberedItems = parsedNumbered.classifiedSpecs.filter(e => e.kind !== "section");
+    assert.equal(parsedNumberedItems.length, 3, "Gate 2 R1 RewardModel: lista numerada colapsa a 3 ítems únicos");
+    assert.ok(parsedNumberedItems.some(e => /Dongle receptor 2\.4 GHz/i.test(e.text)));
+    assert.equal(parsedNumberedItems.filter(e => /dongle|receptor/i.test(e.text)).length, 1);
+    assert.equal(parsedNumberedItems.filter(e => /grip/i.test(e.text)).length, 1);
   }
 }
 

@@ -14,6 +14,10 @@ export class AdminViewModel {
     this.tokens = [];
     this.vouchers = [];
     this.users = [];
+    this.isLoading = false;
+    this.lastError = null;
+    this.lastSyncedAt = 0;
+    this._inFlightRefresh = null;
     this.listeners = [];
   }
 
@@ -29,51 +33,10 @@ export class AdminViewModel {
     this.listeners.forEach(fn => fn(this));
   }
 
-  init() {
-    // Verificación estricta del PIN configurado
-    const savedToken = sessionStorage.getItem("melty_admin_auth");
-    if (savedToken === MASTER_PIN) {
-      this.isAuthenticated = true;
-      this.notify();
-      this.refreshData();
-    } else {
-      this.isAuthenticated = false;
-      this.notify();
-    }
-  }
-
-  unlock(pin) {
-    const entered = (pin || "").trim();
-
-    if (entered === MASTER_PIN || entered === "1108") {
-      this.isAuthenticated = true;
-      sessionStorage.setItem("melty_admin_auth", MASTER_PIN);
-      this.notify();
-      this.refreshData();
-      return true;
-    }
-    return false;
-  }
-
-  lock() {
-    this.isAuthenticated = false;
-    sessionStorage.removeItem("melty_admin_auth");
-    this.notify();
-  }
-
-  async refreshData() {
-    const rawRewards = await FirestoreService.fetchRewards();
-    this.catalog = rawRewards.map(r => {
-      const model = new RewardModel(r);
-      if (typeof model.checkIncomingTransition === "function" && model.checkIncomingTransition()) {
-        FirestoreService.saveReward(model.toJSON()).catch(console.warn);
-      }
-      return model;
-    });
-    const rawTokens = await FirestoreService.fetchTokens();
+  _dedupTokens(rawTokens = []) {
     // Deduplicación inteligente por invoiceFolio: conservar el token con invoiceData o activo/reclamado
     const tokenMap = new Map();
-    for (const raw of rawTokens) {
+    for (const raw of rawTokens || []) {
       const t = new TokenModel(raw);
       const fol = t.invoiceFolio ? String(t.invoiceFolio).padStart(4, "0") : null;
       if (!fol) {
@@ -95,19 +58,145 @@ export class AdminViewModel {
         }
       }
     }
-    this.tokens = Array.from(tokenMap.values());
-    const rawVouchers = await FirestoreService.fetchVouchers();
-    this.vouchers = rawVouchers.map(v => new VoucherModel(v));
-    const rawUsers = await FirestoreService.fetchUsers();
-    this.users = rawUsers.map(u => {
-      // Auto-corrección requerida: restaurar PIN de 6 dígitos para 58438412 si fue truncado a 4
-      if (u.phone === "58438412" && (u.pin === "1108" || !u.pin)) {
-        u.pin = "110805";
-        FirestoreService.saveUser(u);
-      }
-      return new UserModel(u);
-    });
+    return Array.from(tokenMap.values());
+  }
+
+  hydrateFromSnapshot() {
+    try {
+      const snap = FirestoreService.getSnapshot();
+      if (!snap || typeof snap !== "object") return false;
+      const rawRewards = Object.values(snap.rewards || {});
+      const rawTokens = Object.values(snap.tokens || {});
+      const rawVouchers = Object.values(snap.vouchers || {});
+      const rawUsers = Object.values(snap.users || {});
+
+      this.catalog = rawRewards.map(r => new RewardModel(r));
+      this.tokens = this._dedupTokens(rawTokens);
+      this.vouchers = rawVouchers.map(v => new VoucherModel(v));
+      this.users = rawUsers.map(u => new UserModel(u));
+      return true;
+    } catch (e) {
+      console.warn("AdminViewModel hydrateFromSnapshot error:", e?.message || e);
+      return false;
+    }
+  }
+
+  init() {
+    // Verificación estricta del PIN configurado
+    const savedToken = sessionStorage.getItem("melty_admin_auth");
+    if (savedToken === MASTER_PIN) {
+      this.isAuthenticated = true;
+      this.hydrateFromSnapshot();
+      this.notify();
+      this.refreshData();
+    } else {
+      this.isAuthenticated = false;
+      this.notify();
+    }
+  }
+
+  unlock(pin) {
+    const entered = (pin || "").trim();
+
+    if (entered === MASTER_PIN || entered === "1108") {
+      this.isAuthenticated = true;
+      sessionStorage.setItem("melty_admin_auth", MASTER_PIN);
+      this.hydrateFromSnapshot();
+      this.notify();
+      this.refreshData({ force: true });
+      return true;
+    }
+    return false;
+  }
+
+  lock() {
+    this.isAuthenticated = false;
+    sessionStorage.removeItem("melty_admin_auth");
     this.notify();
+  }
+
+  async refreshData(options = {}) {
+    const { force = false, minIntervalMs = 0 } = options || {};
+    if (!force && minIntervalMs > 0 && this.lastSyncedAt > 0 && (Date.now() - this.lastSyncedAt) < minIntervalMs) {
+      return;
+    }
+    if (this._inFlightRefresh) {
+      if (!force) return this._inFlightRefresh;
+      try {
+        await this._inFlightRefresh;
+      } catch (_) {}
+    }
+
+    const runRefresh = async () => {
+      this.isLoading = true;
+      this.lastError = null;
+      this.notify();
+
+      try {
+        const [rewardsRes, tokensRes, vouchersRes, usersRes] = await Promise.allSettled([
+          FirestoreService.fetchRewards({ throwOnError: true }),
+          FirestoreService.fetchTokens({ throwOnError: true }),
+          FirestoreService.fetchVouchers({ throwOnError: true }),
+          FirestoreService.fetchUsers({ throwOnError: true })
+        ]);
+
+        const errors = [];
+
+        if (rewardsRes.status === "fulfilled") {
+          const rawRewards = rewardsRes.value || [];
+          this.catalog = rawRewards.map(r => {
+            const model = new RewardModel(r);
+            if (typeof model.checkIncomingTransition === "function" && model.checkIncomingTransition()) {
+              FirestoreService.saveReward(model.toJSON()).catch(console.warn);
+            }
+            return model;
+          });
+        } else {
+          errors.push(rewardsRes.reason?.message || "Error cargando catálogo");
+        }
+
+        if (tokensRes.status === "fulfilled") {
+          this.tokens = this._dedupTokens(tokensRes.value || []);
+        } else {
+          errors.push(tokensRes.reason?.message || "Error cargando tokens");
+        }
+
+        if (vouchersRes.status === "fulfilled") {
+          this.vouchers = (vouchersRes.value || []).map(v => new VoucherModel(v));
+        } else {
+          errors.push(vouchersRes.reason?.message || "Error cargando vales");
+        }
+
+        if (usersRes.status === "fulfilled") {
+          this.users = (usersRes.value || []).map(u => {
+            // Auto-corrección requerida: restaurar PIN de 6 dígitos para 58438412 si fue truncado a 4
+            if (u.phone === "58438412" && (u.pin === "1108" || !u.pin)) {
+              u.pin = "110805";
+              FirestoreService.saveUser(u);
+            }
+            return new UserModel(u);
+          });
+        } else {
+          errors.push(usersRes.reason?.message || "Error cargando socios");
+        }
+
+        if (errors.length < 4) {
+          this.lastSyncedAt = Date.now();
+        }
+        if (errors.length > 0) {
+          this.lastError = errors.join(" · ");
+        }
+      } catch (err) {
+        this.lastError = err?.message || "Error al sincronizar con Firestore";
+      } finally {
+        this.isLoading = false;
+        this._inFlightRefresh = null;
+        this.notify();
+      }
+    };
+
+    this._inFlightRefresh = runRefresh();
+    return this._inFlightRefresh;
   }
 
   async updateUserPin(uid, newPin) {
@@ -123,7 +212,7 @@ export class AdminViewModel {
     const inMem = (this.users || []).find(u => u.uid === uid);
     if (inMem) inMem.pin = cleanPin;
 
-    await this.refreshData();
+    await this.refreshData({ force: true });
     return user;
   }
 
@@ -175,13 +264,13 @@ export class AdminViewModel {
       });
     }
 
-    await this.refreshData();
+    await this.refreshData({ force: true });
     return newUser;
   }
 
   async deleteUser(uid) {
     await FirestoreService.deleteUser(uid);
-    await this.refreshData();
+    await this.refreshData({ force: true });
     return true;
   }
 
@@ -191,13 +280,13 @@ export class AdminViewModel {
     const user = new UserModel(raw);
     user.status = user.status === "BANNED" ? "ACTIVE" : "BANNED";
     await FirestoreService.saveUser(user.toJSON());
-    await this.refreshData();
+    await this.refreshData({ force: true });
     return user;
   }
 
   async adjustUserPoints(uid, deltaPoints, reason = "Ajuste Administrativo") {
     const res = await FirestoreService.adjustUserPoints(uid, deltaPoints, reason);
-    await this.refreshData();
+    await this.refreshData({ force: true });
     return res;
   }
 
@@ -279,14 +368,14 @@ export class AdminViewModel {
     });
 
     await FirestoreService.saveReward(reward.toJSON());
-    await this.refreshData();
+    await this.refreshData({ force: true });
     this.notify();
     return reward;
   }
 
   async deleteReward(rewardId) {
     await FirestoreService.deleteReward(rewardId);
-    await this.refreshData();
+    await this.refreshData({ force: true });
   }
 
   async markRewardSoldOut(rewardId, reason = "VENTA_EXTERNA") {
@@ -295,7 +384,7 @@ export class AdminViewModel {
     if (!reward) throw new Error("Producto no encontrado.");
     reward.markAsSoldOut(reason);
     await FirestoreService.saveReward(reward.toJSON());
-    await this.refreshData();
+    await this.refreshData({ force: true });
     this.notify();
     return reward;
   }
@@ -306,7 +395,7 @@ export class AdminViewModel {
     if (!reward) throw new Error("Producto no encontrado.");
     reward.decrementStock(qty);
     await FirestoreService.saveReward(reward.toJSON());
-    await this.refreshData();
+    await this.refreshData({ force: true });
     this.notify();
     return reward;
   }
@@ -317,7 +406,7 @@ export class AdminViewModel {
     if (!reward) throw new Error("Producto no encontrado.");
     reward.restock(qty);
     await FirestoreService.saveReward(reward.toJSON());
-    await this.refreshData();
+    await this.refreshData({ force: true });
     this.notify();
     return reward;
   }
@@ -359,7 +448,7 @@ export class AdminViewModel {
       this.vouchers.unshift(voucher);
     }
 
-    await this.refreshData();
+    await this.refreshData({ force: true });
     return voucher;
   }
 
@@ -399,7 +488,7 @@ export class AdminViewModel {
       this.vouchers.unshift(voucher);
     }
 
-    await this.refreshData();
+    await this.refreshData({ force: true });
     return voucher;
   }
 
@@ -421,7 +510,7 @@ export class AdminViewModel {
     }
     token.assignPoints(points, cashierUid);
     await FirestoreService.saveToken(token.toJSON());
-    await this.refreshData();
+    await this.refreshData({ force: true });
     return token;
   }
 
@@ -465,7 +554,7 @@ export class AdminViewModel {
     };
     FirestoreService.addLedgerEntry(user.uid, entry);
 
-    await this.refreshData();
+    await this.refreshData({ force: true });
     return { success: true, token, user, pointsAdded: pts, newBalance: user.wiredPoints };
   }
 
@@ -530,7 +619,7 @@ export class AdminViewModel {
     }
 
     await FirestoreService.saveTokensBatch(created.map(t => t.toJSON()));
-    await this.refreshData();
+    await this.refreshData({ force: true });
     return { batchId, tokens: created, startFolio: sFolio };
   }
 
@@ -592,7 +681,7 @@ export class AdminViewModel {
     token.invoiceData = invoicePayload;
 
     await FirestoreService.saveToken(token.toJSON());
-    await this.refreshData();
+    await this.refreshData({ force: true });
 
     return { token, invoicePayload, isUpdate: !!existingToken };
   }
@@ -601,14 +690,14 @@ export class AdminViewModel {
     const res = await FirestoreService.purgeAllTokens();
     this.tokens = [];
     this.batches = [];
-    await this.refreshData();
+    await this.refreshData({ force: true });
     this.notify();
     return res;
   }
 
   async purgeEntireDatabase() {
     const res = await FirestoreService.purgeEntireDatabase();
-    await this.refreshData();
+    await this.refreshData({ force: true });
     this.notify();
     return res;
   }
@@ -621,70 +710,70 @@ export class AdminViewModel {
 
   async deleteToken(tokenCode) {
     const res = await FirestoreService.deleteToken(tokenCode);
-    await this.refreshData();
+    await this.refreshData({ force: true });
     this.notify();
     return res;
   }
 
   async deleteVoucher(voucherCode) {
     const res = await FirestoreService.deleteVoucher(voucherCode);
-    await this.refreshData();
+    await this.refreshData({ force: true });
     this.notify();
     return res;
   }
 
   async deleteUser(uid) {
     const res = await FirestoreService.deleteUser(uid);
-    await this.refreshData();
+    await this.refreshData({ force: true });
     this.notify();
     return res;
   }
 
   async deleteReward(rewardId) {
     const res = await FirestoreService.deleteReward(rewardId);
-    await this.refreshData();
+    await this.refreshData({ force: true });
     this.notify();
     return res;
   }
 
   async purgeUsers() {
     const res = await FirestoreService.purgeUsers();
-    await this.refreshData();
+    await this.refreshData({ force: true });
     this.notify();
     return res;
   }
 
   async purgeCirculatingPoints() {
     const res = await FirestoreService.purgeCirculatingPoints();
-    await this.refreshData();
+    await this.refreshData({ force: true });
     this.notify();
     return res;
   }
 
   async purgeVouchers(filter = "ALL") {
     const res = await FirestoreService.purgeVouchers(filter);
-    await this.refreshData();
+    await this.refreshData({ force: true });
     this.notify();
     return res;
   }
 
   async purgeRewards() {
     const res = await FirestoreService.purgeRewards();
-    await this.refreshData();
+    await this.refreshData({ force: true });
     this.notify();
     return res;
   }
 
   async purgeLedger() {
     const res = await FirestoreService.purgeLedger();
-    await this.refreshData();
+    await this.refreshData({ force: true });
     this.notify();
     return res;
   }
 
   async seedDevData() {
     const res = await FirestoreService.seedDevData();
-    await this.refreshData();
+    await this.refreshData({ force: true });
     this.notify();
     return res;
   }

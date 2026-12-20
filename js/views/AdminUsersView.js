@@ -24,7 +24,7 @@ let usersSortOrder = "newest";
 export async function refreshAdminUsers() {
   if (vm && vm.isAuthenticated) {
     showToast("Sincronizando socios con la base de datos...", "info");
-    await vm.refreshData();
+    await vm.refreshData({ force: true });
     renderUsersTable(vm.users);
     showToast(`✓ Base de datos sincronizada: ${vm.users.length} socios registrados.`, "success");
   }

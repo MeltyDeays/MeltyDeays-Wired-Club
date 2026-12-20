@@ -1958,7 +1958,7 @@ export async function saveProductAdmin(options = {}) {
         }
       }
       if (vm && typeof vm.refreshData === "function") {
-        await vm.refreshData();
+        await vm.refreshData({ force: true });
         if (typeof vm.notify === "function") vm.notify();
       }
       if (!keepAsDraft && editId) {
@@ -2078,7 +2078,7 @@ export async function saveProductAdmin(options = {}) {
       await FirestoreService.saveReward(reward.toJSON());
       currentEditingDraftMeta = null;
       if (vm && typeof vm.refreshData === "function") {
-        await vm.refreshData();
+        await vm.refreshData({ force: true });
         if (typeof vm.notify === "function") vm.notify();
       }
       if (!keepAsDraft && editId) {
@@ -2381,7 +2381,7 @@ export async function executeConfirmReleaseIncoming() {
 
     await FirestoreService.saveReward(reward.toJSON());
     if (vm && typeof vm.refreshData === "function") {
-      await vm.refreshData();
+      await vm.refreshData({ force: true });
     }
     if (typeof closeModal === "function") {
       closeModal("modal-release-incoming");
@@ -2422,7 +2422,7 @@ export function handleAdminReleaseIncoming(rewardId) {
     reward.pointsCost = 0;
     reward.updatedAt = new Date().toISOString();
     await FirestoreService.saveReward(reward.toJSON());
-    if (vm && typeof vm.refreshData === "function") await vm.refreshData();
+    if (vm && typeof vm.refreshData === "function") await vm.refreshData({ force: true });
     showToast(`✓ "${title}" ha sido desembarcado y ya está disponible en venta general.`, "success");
   }).catch(err => {
     showToast("❌ Error al desembarcar producto: " + err.message, "error");
@@ -3899,7 +3899,7 @@ export async function importSelectedFacebookListings() {
       }
 
       if (vm && typeof vm.refreshData === "function") {
-        await vm.refreshData();
+        await vm.refreshData({ force: true });
       }
       if (typeof window.filterCatalogByType === "function") {
         window.filterCatalogByType('PENDING');
@@ -3977,7 +3977,7 @@ export async function triggerFacebookCloudSync() {
       showToast(`✓ Sincronización FB (${totalFb} analizados)${detailStr}.`, "success");
       
       if (vm && typeof vm.refreshData === "function") {
-        await vm.refreshData();
+        await vm.refreshData({ force: true });
       }
       if (typeof window.filterCatalogAdmin === "function") {
         window.filterCatalogAdmin();
@@ -5698,7 +5698,7 @@ export async function approveAndPublishProduct(productId) {
     }
 
     if (vm && typeof vm.refreshData === "function") {
-      await vm.refreshData();
+      await vm.refreshData({ force: true });
     }
     if (!updates.isDraft && updates.status !== "PENDING_APPROVAL" && updates.status !== "PENDING_IMAGE" && productId) {
       selectedDraftIdsForCombo.delete(String(productId));
@@ -5774,7 +5774,7 @@ export async function approveAllBrandVerifiedProducts() {
     showToast(`✓ ¡Luz verde masiva concedida! ${verifiedPending.length} producto(s) de marca verificada ahora están activos en el catálogo.${skippedNote}`, "success");
 
     if (vm && typeof vm.refreshData === "function") {
-      await vm.refreshData();
+      await vm.refreshData({ force: true });
     }
     syncDraftComboSelectionWithCatalog(vm?.catalog || []);
     if (typeof window.filterCatalogAdmin === "function") {

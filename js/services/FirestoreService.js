@@ -5,6 +5,19 @@ import { INITIAL_TOKENS } from "../data/initialTokens.js";
 import { cleanProfanity, hasProfanity } from "../utils/ProfanityFilter.js";
 
 const LOCAL_STORAGE_KEY = getStorageKey("wired_club_mvvm_db_v2");
+const FIRESTORE_READ_TIMEOUT_MS = 8000;
+
+function withTimeout(promise, ms = FIRESTORE_READ_TIMEOUT_MS, label = "Firestore") {
+  let timer = null;
+  const timeoutPromise = new Promise((_, reject) => {
+    timer = setTimeout(() => {
+      reject(new Error(`${label} timeout (${ms}ms)`));
+    }, ms);
+  });
+  return Promise.race([promise, timeoutPromise]).finally(() => {
+    if (timer) clearTimeout(timer);
+  });
+}
 
 /**
  * Sanitizador recursivo para Firestore: convierte undefined a null o cadenas seguras
@@ -33,12 +46,15 @@ export function sanitizeForFirestore(val) {
 
 class StorageEngine {
   constructor() {
+    this._memSnap = null;
+    this._lastRaw = null;
+    this._quotaFallback = false;
     this.init();
   }
 
   init() {
     if (typeof localStorage === "undefined") {
-      this._mem = this.getBlank();
+      this._memSnap = this.getBlank();
       return;
     }
     // Purgar agresivamente cualquier residuo de versiones anteriores para que NUNCA queden datos fantasma
@@ -61,12 +77,16 @@ class StorageEngine {
       keysToPurge.forEach(k => localStorage.removeItem(k));
     } catch (e) {}
 
-    const raw = localStorage.getItem(LOCAL_STORAGE_KEY);
-    if (!raw) {
-      localStorage.setItem(LOCAL_STORAGE_KEY, JSON.stringify(this.getBlank()));
-    } else {
-      try {
-        const snap = JSON.parse(raw);
+    let snap = null;
+    try {
+      const raw = localStorage.getItem(LOCAL_STORAGE_KEY);
+      if (!raw) {
+        snap = this.getBlank();
+        const serialized = JSON.stringify(snap);
+        localStorage.setItem(LOCAL_STORAGE_KEY, serialized);
+        this._lastRaw = serialized;
+      } else {
+        snap = JSON.parse(raw) || this.getBlank();
         if (!snap.tokens) snap.tokens = {};
         if (!snap.users) snap.users = {};
         if (!snap.rewards) snap.rewards = {};
@@ -74,21 +94,51 @@ class StorageEngine {
         if (!snap.batches) snap.batches = [];
         if (!snap.ledger) snap.ledger = {};
         if (!snap.comments) snap.comments = {};
-        localStorage.setItem(LOCAL_STORAGE_KEY, JSON.stringify(snap));
-      } catch (e) {
-        localStorage.setItem(LOCAL_STORAGE_KEY, JSON.stringify(this.getBlank()));
+        const serialized = JSON.stringify(snap);
+        localStorage.setItem(LOCAL_STORAGE_KEY, serialized);
+        this._lastRaw = serialized;
       }
+    } catch (e) {
+      snap = snap || this.getBlank();
+    }
+    this._memSnap = snap;
+
+    if (typeof window !== "undefined" && typeof window.addEventListener === "function") {
+      window.addEventListener("storage", (e) => {
+        if (e && e.key === LOCAL_STORAGE_KEY) {
+          this._memSnap = null;
+          this._lastRaw = null;
+          this._quotaFallback = false;
+        }
+      });
     }
   }
 
   getSnapshot() {
     if (typeof localStorage === "undefined") {
-      return this._mem || this.getBlank();
+      if (!this._memSnap) this._memSnap = this.getBlank();
+      return this._memSnap;
+    }
+    if (this._quotaFallback && this._memSnap) {
+      return this._memSnap;
     }
     try {
-      return JSON.parse(localStorage.getItem(LOCAL_STORAGE_KEY)) || this.getBlank();
+      const raw = localStorage.getItem(LOCAL_STORAGE_KEY);
+      if (!raw) {
+        this._lastRaw = null;
+        this._memSnap = this.getBlank();
+        return this._memSnap;
+      }
+      if (this._memSnap && raw === this._lastRaw) {
+        return this._memSnap;
+      }
+      const parsed = JSON.parse(raw);
+      this._lastRaw = raw;
+      this._memSnap = parsed || this.getBlank();
+      return this._memSnap;
     } catch (e) {
-      return this.getBlank();
+      if (!this._memSnap) this._memSnap = this.getBlank();
+      return this._memSnap;
     }
   }
 
@@ -97,19 +147,29 @@ class StorageEngine {
   }
 
   saveSnapshot(data) {
+    this._memSnap = data;
     if (typeof localStorage === "undefined") {
-      this._mem = data;
       return;
     }
     try {
-      localStorage.setItem(LOCAL_STORAGE_KEY, JSON.stringify(data));
-    } catch (e) {}
+      const serialized = JSON.stringify(data);
+      localStorage.setItem(LOCAL_STORAGE_KEY, serialized);
+      this._lastRaw = serialized;
+      this._quotaFallback = false;
+    } catch (e) {
+      this._quotaFallback = true;
+      console.warn("StorageEngine saveSnapshot error (caché en memoria preservada):", e?.message || e);
+    }
   }
 }
 
 const engine = new StorageEngine();
 
 export class FirestoreService {
+  static hasLiveDb() {
+    return Boolean(db);
+  }
+
   // Sincronización en tiempo real del Catálogo (Cloud Firestore)
   static subscribeRewards(callback) {
     if (!db || typeof callback !== "function") return () => {};
@@ -134,10 +194,14 @@ export class FirestoreService {
   }
 
   // Sincronización de Catálogo desde Firestore
-  static async fetchRewards() {
+  static async fetchRewards({ throwOnError = false } = {}) {
     if (db) {
       try {
-        const snap = await db.collection(getCollectionName("rewards_catalog")).get();
+        const snap = await withTimeout(
+          db.collection(getCollectionName("rewards_catalog")).get(),
+          FIRESTORE_READ_TIMEOUT_MS,
+          "fetchRewards"
+        );
         const local = engine.getSnapshot();
         // Reemplazar COMPLETAMENTE el catálogo local — evita productos "fantasma"
         local.rewards = {};
@@ -164,6 +228,7 @@ export class FirestoreService {
         return Object.values(local.rewards);
       } catch (e) {
         console.warn("Firestore fetchRewards fallback a local:", e.message);
+        if (throwOnError) throw e;
       }
     }
     const snap = engine.getSnapshot();
@@ -186,7 +251,11 @@ export class FirestoreService {
     if (!rewardId) return null;
     if (db) {
       try {
-        const doc = await db.collection(getCollectionName("rewards_catalog")).doc(rewardId).get();
+        const doc = await withTimeout(
+          db.collection(getCollectionName("rewards_catalog")).doc(rewardId).get(),
+          FIRESTORE_READ_TIMEOUT_MS,
+          "getReward"
+        );
         if (doc.exists) {
           const r = { id: doc.id, ...doc.data() };
           const snap = engine.getSnapshot();
@@ -368,7 +437,11 @@ export class FirestoreService {
   static async getUser(uid) {
     if (db) {
       try {
-        const doc = await db.collection(getCollectionName("users")).doc(uid).get();
+        const doc = await withTimeout(
+          db.collection(getCollectionName("users")).doc(uid).get(),
+          FIRESTORE_READ_TIMEOUT_MS,
+          "getUser"
+        );
         if (doc.exists) {
           const u = doc.data();
           const snap = engine.getSnapshot();
@@ -384,10 +457,14 @@ export class FirestoreService {
     return snap.users[uid] || null;
   }
 
-  static async fetchUsers() {
+  static async fetchUsers({ throwOnError = false } = {}) {
     if (db) {
       try {
-        const snap = await db.collection(getCollectionName("users")).get();
+        const snap = await withTimeout(
+          db.collection(getCollectionName("users")).get(),
+          FIRESTORE_READ_TIMEOUT_MS,
+          "fetchUsers"
+        );
         const local = engine.getSnapshot();
         // Overwrite completo — elimina usuarios fantasma que ya no existen en Firestore
         local.users = {};
@@ -398,6 +475,7 @@ export class FirestoreService {
         return Object.values(local.users);
       } catch (e) {
         console.warn("Firestore fetchUsers fallback:", e.message);
+        if (throwOnError) throw e;
       }
     }
     const snap = engine.getSnapshot();
@@ -480,7 +558,11 @@ export class FirestoreService {
     const clean = String(tokenCode).trim();
     if (db) {
       try {
-        const doc = await db.collection(getCollectionName("qr_tokens")).doc(clean).get();
+        const doc = await withTimeout(
+          db.collection(getCollectionName("qr_tokens")).doc(clean).get(),
+          FIRESTORE_READ_TIMEOUT_MS,
+          "getToken"
+        );
         if (doc.exists) return doc.data();
       } catch (e) {
         console.warn("Firestore getToken fallback:", e.message);
@@ -562,10 +644,14 @@ export class FirestoreService {
     return null;
   }
 
-  static async fetchTokens() {
+  static async fetchTokens({ throwOnError = false } = {}) {
     if (db) {
       try {
-        const snap = await db.collection(getCollectionName("qr_tokens")).get();
+        const snap = await withTimeout(
+          db.collection(getCollectionName("qr_tokens")).get(),
+          FIRESTORE_READ_TIMEOUT_MS,
+          "fetchTokens"
+        );
         const local = engine.getSnapshot();
         // Overwrite completo — elimina tokens fantasma
         local.tokens = {};
@@ -576,6 +662,7 @@ export class FirestoreService {
         return Object.values(local.tokens);
       } catch (e) {
         console.warn("Firestore fetchTokens fallback a local:", e.message);
+        if (throwOnError) throw e;
       }
     }
     const snap = engine.getSnapshot();
@@ -644,10 +731,14 @@ export class FirestoreService {
   }
 
   // Vales de Canje
-  static async fetchVouchers() {
+  static async fetchVouchers({ throwOnError = false } = {}) {
     if (db) {
       try {
-        const snap = await db.collection(getCollectionName("redemptions")).get();
+        const snap = await withTimeout(
+          db.collection(getCollectionName("redemptions")).get(),
+          FIRESTORE_READ_TIMEOUT_MS,
+          "fetchVouchers"
+        );
         const local = engine.getSnapshot();
         if (!local.vouchers) local.vouchers = {};
         snap.forEach(doc => {
@@ -673,6 +764,7 @@ export class FirestoreService {
         return Object.values(local.vouchers);
       } catch (e) {
         console.warn("Firestore fetchVouchers fallback:", e.message);
+        if (throwOnError) throw e;
       }
     }
     const snap = engine.getSnapshot();
@@ -684,7 +776,11 @@ export class FirestoreService {
     if (!clean) return null;
     if (db) {
       try {
-        const doc = await db.collection(getCollectionName("redemptions")).doc(clean).get();
+        const doc = await withTimeout(
+          db.collection(getCollectionName("redemptions")).doc(clean).get(),
+          FIRESTORE_READ_TIMEOUT_MS,
+          "getVoucher"
+        );
         if (doc.exists) return doc.data();
       } catch (e) {
         console.warn("Firestore getVoucher fallback:", e.message);
@@ -1814,9 +1910,13 @@ export class FirestoreService {
     if (!rewardId) return [];
     if (db) {
       try {
-        const snap = await db.collection(getCollectionName("product_comments"))
-          .where("rewardId", "==", rewardId)
-          .get();
+        const snap = await withTimeout(
+          db.collection(getCollectionName("product_comments"))
+            .where("rewardId", "==", rewardId)
+            .get(),
+          FIRESTORE_READ_TIMEOUT_MS,
+          "fetchProductComments"
+        );
         const local = engine.getSnapshot();
         if (!local.comments) local.comments = {};
         const list = [];
@@ -1873,6 +1973,7 @@ export class FirestoreService {
     if (!rewardId || typeof callback !== "function") return () => {};
 
     let unsubFirestore = null;
+    let hasFirestoreSub = false;
     if (db) {
       try {
         unsubFirestore = db.collection(getCollectionName("product_comments"))
@@ -1894,6 +1995,7 @@ export class FirestoreService {
             console.warn("subscribeProductComments error:", err.message);
             this.fetchProductComments(rewardId).then(callback);
           });
+        hasFirestoreSub = typeof unsubFirestore === "function";
       } catch (e) {
         this.fetchProductComments(rewardId).then(callback);
       }
@@ -1906,8 +2008,10 @@ export class FirestoreService {
     window.addEventListener("wired:comments_changed", handleLocal);
     window.addEventListener("storage", handleLocal);
 
-    // Ejecución inicial inmediata
-    this.fetchProductComments(rewardId).then(callback);
+    // Solo hacer fetch inicial inmediato si no hay listener en vivo de Firestore
+    if (!hasFirestoreSub) {
+      this.fetchProductComments(rewardId).then(callback);
+    }
 
     return () => {
       if (typeof unsubFirestore === "function") unsubFirestore();
@@ -1920,6 +2024,7 @@ export class FirestoreService {
     if (typeof callback !== "function") return () => {};
 
     let unsubFirestore = null;
+    let hasFirestoreSub = false;
     if (db) {
       try {
         unsubFirestore = db.collection(getCollectionName("product_comments"))
@@ -1940,6 +2045,7 @@ export class FirestoreService {
             console.warn("subscribeAllProductComments error:", err.message);
             this.fetchAllProductComments().then(callback);
           });
+        hasFirestoreSub = typeof unsubFirestore === "function";
       } catch (e) {
         this.fetchAllProductComments().then(callback);
       }
@@ -1952,7 +2058,9 @@ export class FirestoreService {
     window.addEventListener("wired:comments_changed", handleLocal);
     window.addEventListener("storage", handleLocal);
 
-    this.fetchAllProductComments().then(callback);
+    if (!hasFirestoreSub) {
+      this.fetchAllProductComments().then(callback);
+    }
 
     return () => {
       if (typeof unsubFirestore === "function") unsubFirestore();
@@ -1964,7 +2072,11 @@ export class FirestoreService {
   static async fetchAllProductComments() {
     if (db) {
       try {
-        const snap = await db.collection(getCollectionName("product_comments")).get();
+        const snap = await withTimeout(
+          db.collection(getCollectionName("product_comments")).get(),
+          FIRESTORE_READ_TIMEOUT_MS,
+          "fetchAllProductComments"
+        );
         const local = engine.getSnapshot();
         if (!local.comments) local.comments = {};
         const list = [];

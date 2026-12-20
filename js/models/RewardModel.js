@@ -15,7 +15,7 @@ export function isExpiredFbUrl(url) {
 }
 
 const SPEC_LEADING_EMOJI_RE = /^((?:\p{Extended_Pictographic}|\uFE0F|\u200D|[\u2600-\u27BF])+)\s*/u;
-const LEADING_BULLET_RE = /^(?:[•▸►✓✔]\s*|[-\*]\s+)/;
+const LEADING_BULLET_RE = /^(?:[•▸►✓✔]\s*|[-\*]\s+|\d+[.)]\s+)/;
 
 export function stripSpecMarkdown(str = "") {
   return String(str || "")
@@ -117,16 +117,183 @@ export function classifySpecLine(rawSpec, context = {}) {
   };
 }
 
+const PKG_STOPWORDS = new Set([
+  "de", "del", "para", "con", "en", "la", "el", "los", "las",
+  "un", "una", "unos", "unas", "y", "o", "por", "sin", "al",
+  "incluye", "adicional", "gratis", "extra"
+]);
+
+const PKG_SYNONYMS = new Map([
+  ["dongle", "canon:dongle"],
+  ["receptor", "canon:dongle"],
+  ["receiver", "canon:dongle"],
+  ["transceptor", "canon:dongle"],
+  ["grip", "canon:grip"],
+  ["grips", "canon:grip"],
+  ["agarre", "canon:grip"],
+  ["agarres", "canon:grip"],
+  ["antideslizante", "canon:grip"],
+  ["antideslizantes", "canon:grip"],
+  ["cable", "canon:cable"],
+  ["cables", "canon:cable"],
+  ["paracord", "canon:cable"],
+  ["trenzado", "canon:cable"],
+  ["trenzada", "canon:cable"],
+  ["base", "canon:dock"],
+  ["bases", "canon:dock"],
+  ["dock", "canon:dock"],
+  ["docks", "canon:dock"],
+  ["soporte", "canon:dock"],
+  ["soportes", "canon:dock"],
+  ["estacion", "canon:dock"],
+  ["cargador", "canon:charger"],
+  ["cargadores", "canon:charger"],
+  ["charger", "canon:charger"],
+  ["funda", "canon:case"],
+  ["fundas", "canon:case"],
+  ["carcasa", "canon:case"],
+  ["carcasas", "canon:case"],
+  ["estuche", "canon:case"],
+  ["estuches", "canon:case"],
+  ["case", "canon:case"],
+  ["skate", "canon:skates"],
+  ["skates", "canon:skates"],
+  ["glide", "canon:skates"],
+  ["glides", "canon:skates"],
+  ["patin", "canon:skates"],
+  ["patines", "canon:skates"],
+  ["pies", "canon:skates"],
+  ["teflon", "canon:skates"],
+  ["ptfe", "canon:skates"],
+  ["manual", "canon:manual"],
+  ["manuales", "canon:manual"],
+  ["guia", "canon:manual"],
+  ["guias", "canon:manual"],
+  ["instructivo", "canon:manual"],
+  ["sticker", "canon:sticker"],
+  ["stickers", "canon:sticker"],
+  ["calcomania", "canon:sticker"],
+  ["calcomanias", "canon:sticker"],
+  ["pegatina", "canon:sticker"],
+  ["pegatinas", "canon:sticker"],
+  ["bateria", "canon:battery"],
+  ["baterias", "canon:battery"],
+  ["pila", "canon:battery"],
+  ["pilas", "canon:battery"],
+  ["bolsa", "canon:pouch"],
+  ["bolso", "canon:pouch"],
+  ["bolsita", "canon:pouch"],
+  ["pouch", "canon:pouch"]
+]);
+
+const PKG_QUALIFIERS = new Set([
+  "2.4", "2.4g", "24", "ghz", "hz", "usb", "usbc", "inalambrico", "inalambrica",
+  "wireless", "negro", "negra", "blanco", "blanca", "rojo", "roja", "azul",
+  "original", "protector", "protectora", "protectores", "gaming", "gamer", "carga"
+]);
+
+const PKG_IFACES = new Set([
+  "usbc", "hdmi", "vga", "displayport", "aux", "lightning", "microusb", "ethernet", "xlr", "rca"
+]);
+
+function normalizePackageItemTokens(rawText = "") {
+  const strippedPrefix = String(rawText || "").replace(/^\s*(?:[•▸►✓✔]\s*|[-\*]\s+|\d+[.)]\s+)+/, "").trim();
+  const norm = stripSpecMarkdown(strippedPrefix)
+    .toLowerCase()
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .replace(/^\s*\d+[.)]\s+/, "")
+    .replace(/\b(?:usb[\s\-]*c|type[\s\-]*c|tipo[\s\-]*c)\b/g, "usbc")
+    .replace(/\bmicro[\s\-]*usb\b/g, "microusb")
+    .replace(/\b2\.4\s*g(?:hz)?\b/g, "2.4ghz")
+    .replace(/[^a-z0-9.\s]/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+
+  const canonSet = new Set();
+  const coreSet = new Set();
+  const numSet = new Set();
+  const ifaceSet = new Set();
+
+  for (const tok of norm.split(/\s+/).filter(Boolean)) {
+    if (PKG_STOPWORDS.has(tok)) continue;
+    if (tok === "2.4ghz") {
+      canonSet.add("2.4");
+      canonSet.add("ghz");
+      continue;
+    }
+    const cleanTok = tok.replace(/^\.+|\.+$/g, "");
+    if (!cleanTok) continue;
+    const mapped = PKG_SYNONYMS.get(cleanTok) || cleanTok;
+    canonSet.add(mapped);
+    if (!PKG_QUALIFIERS.has(cleanTok) && !PKG_QUALIFIERS.has(mapped)) {
+      coreSet.add(mapped);
+    }
+    if (PKG_IFACES.has(cleanTok)) ifaceSet.add(cleanTok);
+    if (/^\d+(?:[a-z]+)?$/.test(cleanTok) && !/^(?:2\.4|24|5|5\.0|5\.3|5\.4|3\.0|2\.0)$/.test(cleanTok)) {
+      numSet.add(cleanTok);
+    }
+  }
+  return { norm, canonSet, coreSet: coreSet.size > 0 ? coreSet : canonSet, numSet, ifaceSet };
+}
+
+function arePackageEntriesEquivalent(aText = "", bText = "") {
+  const a = normalizePackageItemTokens(aText);
+  const b = normalizePackageItemTokens(bText);
+  if (!a.norm || !b.norm) return false;
+  if (a.norm === b.norm) return true;
+
+  if (a.numSet.size > 0 && b.numSet.size > 0) {
+    const sameNums = a.numSet.size === b.numSet.size && [...a.numSet].every(n => b.numSet.has(n));
+    if (!sameNums) return false;
+  }
+  if (a.ifaceSet.size > 0 && b.ifaceSet.size > 0) {
+    if (![...a.ifaceSet].some(i => b.ifaceSet.has(i))) return false;
+  }
+  if (a.coreSet.size === 0 || b.coreSet.size === 0) return false;
+  const [smallCore, largeCore] = a.coreSet.size <= b.coreSet.size ? [a.coreSet, b.coreSet] : [b.coreSet, a.coreSet];
+  if ([...smallCore].every(t => largeCore.has(t)) && smallCore.size >= 1) {
+    if (smallCore.size === largeCore.size) return true;
+    const [smallCanon, largeCanon] = a.canonSet.size <= b.canonSet.size ? [a.canonSet, b.canonSet] : [b.canonSet, a.canonSet];
+    if ([...smallCanon].every(t => largeCanon.has(t))) return true;
+  }
+  return false;
+}
+
+function scorePackageEntryText(text = "") {
+  const norm = normalizePackageItemTokens(text).norm;
+  if (!norm) return 0;
+  return norm.split(/\s+/).filter(Boolean).length * 100 + norm.length;
+}
+
 export function classifyProductSpecs(specs = []) {
   const out = [];
   let inPackageSection = false;
   let sectionIndex = 0;
+  let packageOutIndices = [];
   for (const rawSpec of Array.isArray(specs) ? specs : []) {
     const entry = classifySpecLine(rawSpec, { inPackageSection, sectionIndex });
     if (entry.kind === "empty") continue;
     if (entry.kind === "section") {
       inPackageSection = entry.theme === "package";
+      packageOutIndices = [];
       sectionIndex++;
+      out.push(entry);
+      continue;
+    }
+    if (inPackageSection && entry.kind !== "alert") {
+      const dupOutIdx = packageOutIndices.find(idx => arePackageEntriesEquivalent(out[idx]?.text, entry.text));
+      if (dupOutIdx !== undefined) {
+        if (scorePackageEntryText(entry.text) > scorePackageEntryText(out[dupOutIdx].text)) {
+          const prevIcon = out[dupOutIdx].icon;
+          out[dupOutIdx] = {
+            ...entry,
+            icon: entry.icon && entry.icon !== "▸" && entry.icon !== "🎁" ? entry.icon : (prevIcon || entry.icon)
+          };
+        }
+        continue;
+      }
+      packageOutIndices.push(out.length);
     }
     out.push(entry);
   }
@@ -452,7 +619,20 @@ export class RewardModel {
     const rawExtras = Array.isArray(data.extrasList)
       ? data.extrasList
       : (Array.isArray(data.extras_list) ? data.extras_list : []);
-    this.extrasList = rawExtras.map(x => String(x || "").trim()).filter(Boolean).slice(0, 25);
+    this.extrasList = [];
+    for (const rawExtra of rawExtras) {
+      const cleanExtra = String(rawExtra || "").trim().replace(/\.+$/g, "").trim();
+      if (!cleanExtra) continue;
+      const dupIdx = this.extrasList.findIndex(prev => arePackageEntriesEquivalent(prev, cleanExtra));
+      if (dupIdx >= 0) {
+        if (scorePackageEntryText(cleanExtra) > scorePackageEntryText(this.extrasList[dupIdx])) {
+          this.extrasList[dupIdx] = cleanExtra;
+        }
+        continue;
+      }
+      this.extrasList.push(cleanExtra);
+      if (this.extrasList.length >= 25) break;
+    }
     this.category = data.category || "Gaming Hardware";
     this.isDraft = Boolean(data.isDraft || data.is_draft || false);
     this.hasSelectedMold = Boolean(data.hasSelectedMold || data.has_selected_mold || false);

@@ -1644,9 +1644,20 @@ Responde ÚNICAMENTE un objeto JSON válido con las claves: "marketTitle", "comb
         const col = rawCol === "dev_rewards_catalog" ? "dev_rewards_catalog" : "rewards_catalog";
         const env = stored?.haibaneSyncEnv || (col.startsWith("dev_") ? "DEV" : "PROD");
         const productName = String(request.productName || request.rawProduct?.optionalProductName || request.rawProduct?.productName || "").trim();
-        const extrasList = Array.isArray(request.extras_lista)
+        const rawExtrasList = Array.isArray(request.extras_lista)
           ? request.extras_lista.map(x => String(x || "").trim().replace(/\.+$/g, "").trim()).filter(Boolean)
           : (Array.isArray(request.rawProduct?.extrasList) ? request.rawProduct.extrasList : []);
+        const seenExtras = new Set();
+        const extrasList = [];
+        for (const ext of rawExtrasList) {
+          const clean = String(ext || "").trim().replace(/\.+$/g, "").trim();
+          if (!clean) continue;
+          const key = clean.toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/\s+/g, " ").trim();
+          if (seenExtras.has(key)) continue;
+          seenExtras.add(key);
+          extrasList.push(clean);
+          if (extrasList.length >= 25) break;
+        }
         const draft = normalizeStoreDraftPayload({
           ...(request.rawProduct || {}),
           ...(productName ? { optionalProductName: productName } : {}),

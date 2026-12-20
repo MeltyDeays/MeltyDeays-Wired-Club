@@ -1,5 +1,355 @@
 /* Vercel Serverless Function: Generación de Copy y Fichas Facebook Marketplace con Groq LLM */
 
+const ACCESSORY_STOPWORDS = new Set([
+  "de", "del", "para", "con", "en", "la", "el", "los", "las",
+  "un", "una", "unos", "unas", "y", "o", "por", "sin", "al",
+  "incluye", "adicional", "gratis", "extra"
+]);
+
+const ACCESSORY_SYNONYM_MAP = new Map([
+  ["dongle", "canon:dongle"],
+  ["receptor", "canon:dongle"],
+  ["receiver", "canon:dongle"],
+  ["transceptor", "canon:dongle"],
+  ["grip", "canon:grip"],
+  ["grips", "canon:grip"],
+  ["agarre", "canon:grip"],
+  ["agarres", "canon:grip"],
+  ["antideslizante", "canon:grip"],
+  ["antideslizantes", "canon:grip"],
+  ["cable", "canon:cable"],
+  ["cables", "canon:cable"],
+  ["paracord", "canon:cable"],
+  ["trenzado", "canon:cable"],
+  ["trenzada", "canon:cable"],
+  ["base", "canon:dock"],
+  ["bases", "canon:dock"],
+  ["dock", "canon:dock"],
+  ["docks", "canon:dock"],
+  ["soporte", "canon:dock"],
+  ["soportes", "canon:dock"],
+  ["estacion", "canon:dock"],
+  ["cargador", "canon:charger"],
+  ["cargadores", "canon:charger"],
+  ["charger", "canon:charger"],
+  ["funda", "canon:case"],
+  ["fundas", "canon:case"],
+  ["carcasa", "canon:case"],
+  ["carcasas", "canon:case"],
+  ["estuche", "canon:case"],
+  ["estuches", "canon:case"],
+  ["case", "canon:case"],
+  ["skate", "canon:skates"],
+  ["skates", "canon:skates"],
+  ["glide", "canon:skates"],
+  ["glides", "canon:skates"],
+  ["patin", "canon:skates"],
+  ["patines", "canon:skates"],
+  ["pies", "canon:skates"],
+  ["teflon", "canon:skates"],
+  ["ptfe", "canon:skates"],
+  ["manual", "canon:manual"],
+  ["manuales", "canon:manual"],
+  ["guia", "canon:manual"],
+  ["guias", "canon:manual"],
+  ["instructivo", "canon:manual"],
+  ["sticker", "canon:sticker"],
+  ["stickers", "canon:sticker"],
+  ["calcomania", "canon:sticker"],
+  ["calcomanias", "canon:sticker"],
+  ["pegatina", "canon:sticker"],
+  ["pegatinas", "canon:sticker"],
+  ["bateria", "canon:battery"],
+  ["baterias", "canon:battery"],
+  ["pila", "canon:battery"],
+  ["pilas", "canon:battery"],
+  ["bolsa", "canon:pouch"],
+  ["bolso", "canon:pouch"],
+  ["bolsita", "canon:pouch"],
+  ["pouch", "canon:pouch"]
+]);
+
+const ACCESSORY_QUALIFIER_TOKENS = new Set([
+  "2.4", "2.4g", "24", "ghz", "hz", "usb", "usbc", "inalambrico", "inalambrica",
+  "wireless", "negro", "negra", "blanco", "blanca", "rojo", "roja", "azul",
+  "original", "protector", "protectora", "protectores", "gaming", "gamer", "carga"
+]);
+
+const INTERFACE_QUALIFIER_TOKENS = new Set([
+  "usbc", "hdmi", "vga", "displayport", "aux", "lightning", "microusb", "ethernet", "xlr", "rca"
+]);
+
+export function normalizeAccessoryText(rawText = "") {
+  return String(rawText || "")
+    .replace(/^\s*(?:[•\-\*▸►✓✔]\s*|\d+[.)]\s*)+/g, "")
+    .replace(/[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}\uFE0F\u200D]/gu, " ")
+    .replace(/^\s*(?:\d+[.)]\s*)+/g, "")
+    .replace(/\*\*([^*]+)\*\*/g, "$1")
+    .replace(/__([^_]+)__/g, "$1")
+    .toLowerCase()
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .replace(/\b(?:usb[\s\-]*c|type[\s\-]*c|tipo[\s\-]*c)\b/g, "usbc")
+    .replace(/\bmicro[\s\-]*usb\b/g, "microusb")
+    .replace(/\b2\.4\s*g(?:hz)?\b/g, "2.4ghz")
+    .replace(/[^a-z0-9.\s]/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+function tokenizeAccessoryInfo(rawText = "") {
+  const norm = normalizeAccessoryText(rawText);
+  if (!norm) {
+    return { norm: "", canonSet: new Set(), coreSet: new Set(), numSet: new Set(), ifaceSet: new Set() };
+  }
+  const rawTokens = norm.split(/\s+/).filter(Boolean);
+  const canonSet = new Set();
+  const coreSet = new Set();
+  const numSet = new Set();
+  const ifaceSet = new Set();
+
+  for (const tok of rawTokens) {
+    if (ACCESSORY_STOPWORDS.has(tok)) continue;
+    if (tok === "2.4ghz") {
+      canonSet.add("2.4");
+      canonSet.add("ghz");
+      continue;
+    }
+    const cleanTok = tok.replace(/^\.+|\.+$/g, "");
+    if (!cleanTok) continue;
+    const mapped = ACCESSORY_SYNONYM_MAP.get(cleanTok) || cleanTok;
+    canonSet.add(mapped);
+    if (!ACCESSORY_QUALIFIER_TOKENS.has(cleanTok) && !ACCESSORY_QUALIFIER_TOKENS.has(mapped)) {
+      coreSet.add(mapped);
+    }
+    if (INTERFACE_QUALIFIER_TOKENS.has(cleanTok)) {
+      ifaceSet.add(cleanTok);
+    }
+    if (/^\d+(?:[a-z]+)?$/.test(cleanTok) && !/^(?:2\.4|24|5|5\.0|5\.3|5\.4|3\.0|2\.0)$/.test(cleanTok)) {
+      numSet.add(cleanTok);
+    }
+  }
+
+  return {
+    norm,
+    canonSet,
+    coreSet: coreSet.size > 0 ? coreSet : canonSet,
+    numSet,
+    ifaceSet
+  };
+}
+
+export function areAccessoriesEquivalent(aText = "", bText = "") {
+  const a = tokenizeAccessoryInfo(aText);
+  const b = tokenizeAccessoryInfo(bText);
+  if (!a.norm || !b.norm) return false;
+  if (a.norm === b.norm) return true;
+
+  if (a.numSet.size > 0 && b.numSet.size > 0) {
+    const sameNums = a.numSet.size === b.numSet.size && [...a.numSet].every(n => b.numSet.has(n));
+    if (!sameNums) return false;
+  }
+
+  if (a.ifaceSet.size > 0 && b.ifaceSet.size > 0) {
+    const ifaceMatch = [...a.ifaceSet].some(i => b.ifaceSet.has(i));
+    if (!ifaceMatch) return false;
+  }
+
+  if (a.coreSet.size === 0 || b.coreSet.size === 0) return false;
+  const [smallCore, largeCore] = a.coreSet.size <= b.coreSet.size ? [a.coreSet, b.coreSet] : [b.coreSet, a.coreSet];
+  const coreSubset = [...smallCore].every(t => largeCore.has(t));
+  if (coreSubset && smallCore.size >= 1) {
+    if (smallCore.size === largeCore.size) return true;
+    const [smallCanon, largeCanon] = a.canonSet.size <= b.canonSet.size ? [a.canonSet, b.canonSet] : [b.canonSet, a.canonSet];
+    if ([...smallCanon].every(t => largeCanon.has(t))) return true;
+  }
+
+  return false;
+}
+
+function scoreAccessoryDescriptiveness(rawText = "") {
+  const norm = normalizeAccessoryText(rawText);
+  if (!norm) return 0;
+  const tokenCount = norm.split(/\s+/).filter(Boolean).length;
+  return tokenCount * 100 + norm.length;
+}
+
+export function deduplicateExtrasList(rawExtras) {
+  const items = Array.isArray(rawExtras)
+    ? rawExtras.map(x => String(x || "").trim().replace(/\.+$/g, "").trim()).filter(Boolean)
+    : (typeof rawExtras === "string" && rawExtras.trim()
+      ? rawExtras.split(",").map(x => x.trim().replace(/\.+$/g, "").trim()).filter(Boolean)
+      : []);
+
+  const out = [];
+  for (const item of items) {
+    const existingIdx = out.findIndex(prev => areAccessoriesEquivalent(prev, item));
+    if (existingIdx >= 0) {
+      if (scoreAccessoryDescriptiveness(item) > scoreAccessoryDescriptiveness(out[existingIdx])) {
+        out[existingIdx] = item;
+      }
+      continue;
+    }
+    out.push(item);
+    if (out.length >= 25) break;
+  }
+  return out;
+}
+
+const PKG_EXTRA_EMOJI_RE = /^(?:[•\-\*▸►✓✔]\s*)?((?:\p{Extended_Pictographic}|\uFE0F|\u200D|[\u2600-\u27BF])+)\s*/u;
+
+function getExtraItemEmojiShared(itemText = "") {
+  const t = String(itemText || "").toLowerCase();
+  if (/base|dock|soporte|stand|torre/i.test(t)) return "🔌";
+  if (/carcasa|funda|estuche|case|protector|mica/i.test(t)) return "🛡️";
+  if (/dongle|receptor|adaptador|usb|bluetooth|antena/i.test(t)) return "📡";
+  if (/cable|cargador|bater[ií]a|pila|fuente/i.test(t)) return "🔋";
+  if (/manual|gu[ií]a|tarjeta|sticker/i.test(t)) return "📄";
+  return "🎁";
+}
+
+function formatExtraBulletShared(itemText = "") {
+  const clean = String(itemText || "").trim().replace(/\.+$/g, "").trim();
+  if (!clean) return "";
+  const cap = clean.charAt(0).toUpperCase() + clean.slice(1);
+  return `• ${getExtraItemEmojiShared(clean)} ${cap}`;
+}
+
+export function deduplicatePackageLines(lines = []) {
+  const out = [];
+  for (const rawLine of Array.isArray(lines) ? lines : []) {
+    const trimmed = String(rawLine || "").trim();
+    if (!trimmed) continue;
+    const withoutBullet = trimmed.replace(/^(?:[•\-\*▸►✓✔]\s*|\d+[.)]\s*)+/, "").trim();
+    const emojiMatch = withoutBullet.match(PKG_EXTRA_EMOJI_RE);
+    const emoji = emojiMatch ? emojiMatch[1].trim() : "";
+    const textOnly = (emojiMatch ? withoutBullet.slice(emojiMatch[0].length) : withoutBullet)
+      .replace(/^(?:\d+[.)]\s*)+/, "")
+      .trim();
+    if (!textOnly) continue;
+
+    const existingIdx = out.findIndex(prev => areAccessoriesEquivalent(prev.textOnly, textOnly));
+    if (existingIdx >= 0) {
+      const prev = out[existingIdx];
+      const nextScore = scoreAccessoryDescriptiveness(textOnly);
+      const prevScore = scoreAccessoryDescriptiveness(prev.textOnly);
+      if (nextScore > prevScore) {
+        const chosenEmoji = emoji && emoji !== "🎁" ? emoji : (prev.emoji || getExtraItemEmojiShared(textOnly));
+        out[existingIdx] = {
+          textOnly,
+          emoji: chosenEmoji,
+          formatted: `• ${chosenEmoji} ${textOnly.charAt(0).toUpperCase() + textOnly.slice(1)}`
+        };
+      }
+      continue;
+    }
+
+    const chosenEmoji = emoji || getExtraItemEmojiShared(textOnly);
+    out.push({
+      textOnly,
+      emoji: chosenEmoji,
+      formatted: `• ${chosenEmoji} ${textOnly}`
+    });
+  }
+  return out;
+}
+
+const PKG_HEADER_LINE_RE = /^(?:[•\-\*▸✓✔]\s*)?(?:📦\s*)?(?:\*\*)?Contenido\s+del\s+paquete\s*:?(?:\*\*)?$/i;
+const SUBGROUP_BOLD_LINE_RE = /^(?:\*\*[^*]+\*\*(?:\s+y\s+\*\*[^*]+\*\*)?:?|__[^_]+__:?)$/i;
+const HAS_PKG_HINT_RE = /\b(?:incluye|contenido\s+del\s+paquete|en\s+la\s+caja|paquete\s+incluye|package\s+includes?|in\s+the\s+box|viene\s+con|trae)\b/i;
+
+export function ensurePackageSectionAndExtras(descText, prodTitle, sourceText, extras = []) {
+  const irrelRe = /^(?:[•\-\*▸✓✔]\s*)?(?:origen|pa[ií]s\s+de\s+origen|lugar\s+de\s+origen|procedencia|origin|place\s+of\s+origin|country(?:\s*\/\s*region)?\s+of\s+origin|qu[ií]mic[oa]\s+de\s+alta\s+preocupaci[oó]n|high[- ]concerned\s+chemical|sustancia\s+qu[ií]mica|certificaci[oó]n|certification|cn\s*\(origen\)|mainland\s+china|china\s+continental|env[ií]o\s+desde|ship\s+from|id\s+del\s+art[ií]culo|item\s+id|sku\s+id|ver\s+todos\s+los\s+detalles|manuales\s+del\s+usuario|informaci[oó]n\s+de\s+la\s+tienda|reportar\s+problema|guardar|copiar|(?:fabricado|hecho|manufacturado)\s+en\s+china)\b/i;
+  const chinaValRe = /(?:^|:\s*)(?:guangdong|zhejiang|shenzhen|fujian|jiangsu|mainland\s+china|china\s+continental|china)(?:,\s*china)?$/i;
+
+  let out = String(descText || "")
+    .split(/\r?\n/)
+    .filter(line => {
+      const c = line.replace(/^[•\-\*▸✓✔]\s*/, "").trim();
+      return !c || (!irrelRe.test(c) && !chinaValRe.test(c));
+    })
+    .join("\n")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
+
+  const dedupedExtras = deduplicateExtrasList(extras);
+  const lines = out ? out.split(/\r?\n/) : [];
+  const pkgHeaderIdx = lines.findIndex(l => PKG_HEADER_LINE_RE.test(l.trim()));
+
+  if (pkgHeaderIdx >= 0) {
+    const beforeLines = lines.slice(0, pkgHeaderIdx);
+    const pkgSectionLines = [];
+    const afterLines = [];
+    let inAfter = false;
+    let hasAlertLine = false;
+
+    for (let i = pkgHeaderIdx + 1; i < lines.length; i++) {
+      const rawL = lines[i];
+      const trimmed = rawL.trim();
+      if (!inAfter && trimmed && !/^[•\-\*▸✓✔]/.test(trimmed) && SUBGROUP_BOLD_LINE_RE.test(trimmed)) {
+        inAfter = true;
+      }
+      if (inAfter) {
+        afterLines.push(rawL);
+      } else if (/^⚠️\s*Revisar\s+en\s+im[aá]genes\s*:/i.test(trimmed)) {
+        hasAlertLine = true;
+      } else if (trimmed) {
+        pkgSectionLines.push(trimmed);
+      }
+    }
+
+    const dedupedPkg = deduplicatePackageLines(pkgSectionLines);
+    for (const ext of dedupedExtras) {
+      const alreadyIncluded = dedupedPkg.some(entry => areAccessoriesEquivalent(entry.textOnly, ext));
+      if (!alreadyIncluded) {
+        const formatted = formatExtraBulletShared(ext);
+        if (formatted) {
+          dedupedPkg.push({
+            textOnly: ext,
+            emoji: getExtraItemEmojiShared(ext),
+            formatted
+          });
+        }
+      }
+    }
+
+    if (dedupedPkg.length === 0 && dedupedExtras.length === 0 && !HAS_PKG_HINT_RE.test(String(sourceText || ""))) {
+      dedupedPkg.push({
+        textOnly: "",
+        emoji: "⚠️",
+        formatted: "⚠️ Revisar en imágenes: [Confirmar accesorios incluidos en la caja]"
+      });
+    } else if (hasAlertLine && dedupedExtras.length === 0 && !HAS_PKG_HINT_RE.test(String(sourceText || ""))) {
+      dedupedPkg.push({
+        textOnly: "",
+        emoji: "⚠️",
+        formatted: "⚠️ Revisar en imágenes: [Confirmar accesorios incluidos en la caja]"
+      });
+    }
+
+    const rebuilt = [
+      ...beforeLines,
+      "📦 **Contenido del paquete:**",
+      ...dedupedPkg.map(p => p.formatted),
+      ...afterLines
+    ];
+    return rebuilt.join("\n").replace(/\n{3,}/g, "\n\n").trim();
+  }
+
+  const hasReviewAlert = /⚠️\s*Revisar\s+en\s+im[aá]genes\s*:/i.test(out);
+  if (dedupedExtras.length > 0) {
+    const pkgLines = [
+      `📦 **Contenido del paquete:**`,
+      `• 📦 ${prodTitle || "Producto principal"}`,
+      ...dedupedExtras.map(formatExtraBulletShared).filter(Boolean)
+    ];
+    out = `${out}\n\n${pkgLines.join("\n")}`.trim();
+  } else if (!HAS_PKG_HINT_RE.test(String(sourceText || "")) && !hasReviewAlert) {
+    out = `${out}\n\n📦 **Contenido del paquete:**\n⚠️ Revisar en imágenes: [Confirmar accesorios incluidos en la caja]`.trim();
+  }
+  return out;
+}
+
 export default async function handler(req, res) {
   res.setHeader("Access-Control-Allow-Origin", "*");
   res.setHeader("Access-Control-Allow-Methods", "POST, OPTIONS");
@@ -28,11 +378,7 @@ export default async function handler(req, res) {
   const optionalProductName = String(safeBody.productName || safeBody.optionalProductName || "").replace(/\s+/g, " ").trim().slice(0, 200);
   const scrapedTitleInput = String(safeBody.scrapedTitle || "").replace(/\s+/g, " ").trim().slice(0, 200);
   const rawExtrasInput = safeBody.extras_lista !== undefined ? safeBody.extras_lista : safeBody.extrasList;
-  const extrasList = Array.isArray(rawExtrasInput)
-    ? rawExtrasInput.map(x => String(x || "").trim().replace(/\.+$/g, "").trim()).filter(Boolean).slice(0, 25)
-    : (typeof rawExtrasInput === "string" && rawExtrasInput.trim()
-      ? rawExtrasInput.split(",").map(x => x.trim().replace(/\.+$/g, "").trim()).filter(Boolean).slice(0, 25)
-      : []);
+  const extrasList = deduplicateExtrasList(rawExtrasInput);
   const title = optionalProductName || String(rawInputTitle || "");
   const description = String(rawInputDesc || "");
   const category = String(safeBody.category || "");
@@ -536,56 +882,7 @@ export default async function handler(req, res) {
       return out.slice(0, 10);
     };
 
-    const getExtraItemEmoji = (itemText = "") => {
-      const t = String(itemText || "").toLowerCase();
-      if (/base|dock|soporte|stand|torre/i.test(t)) return "🔌";
-      if (/carcasa|funda|estuche|case|protector|mica/i.test(t)) return "🛡️";
-      if (/dongle|receptor|adaptador|usb|bluetooth|antena/i.test(t)) return "📡";
-      if (/cable|cargador|bater[ií]a|pila|fuente/i.test(t)) return "🔋";
-      if (/manual|gu[ií]a|tarjeta|sticker/i.test(t)) return "📄";
-      return "🎁";
-    };
-
-    const formatExtraBullet = (itemText = "") => {
-      const clean = String(itemText || "").trim().replace(/\.+$/g, "").trim();
-      if (!clean) return "";
-      const cap = clean.charAt(0).toUpperCase() + clean.slice(1);
-      return `• ${getExtraItemEmoji(clean)} ${cap}`;
-    };
-
-    const hasPackageHintInSource = (srcText = "") =>
-      /\b(?:incluye|contenido\s+del\s+paquete|en\s+la\s+caja|paquete\s+incluye|package\s+includes?|in\s+the\s+box|viene\s+con|trae)\b/i.test(String(srcText || ""));
-
-    const ensurePackageSectionAndExtras = (descText, prodTitle, sourceText, extras) => {
-      let out = stripIrrelevantSpecLines(descText);
-      const hasReviewAlert = /⚠️\s*Revisar\s+en\s+im[aá]genes\s*:/i.test(out);
-      const hasPkgHeader = /(?:📦\s*)?(?:\*\*)?Contenido\s+del\s+paquete\s*:?(?:\*\*)?/i.test(out);
-
-      if (Array.isArray(extras) && extras.length > 0) {
-        const missingExtras = extras.filter(ext => {
-          const normExt = cleanTagString(ext);
-          if (!normExt) return false;
-          return !cleanTagString(out).includes(normExt);
-        });
-        if (!hasPkgHeader) {
-          const pkgLines = [
-            `📦 **Contenido del paquete:**`,
-            `• 📦 ${prodTitle || "Producto principal"}`,
-            ...extras.map(formatExtraBullet).filter(Boolean)
-          ];
-          out = `${out}\n\n${pkgLines.join("\n")}`.trim();
-        } else if (missingExtras.length > 0) {
-          out = `${out}\n${missingExtras.map(formatExtraBullet).filter(Boolean).join("\n")}`.trim();
-        }
-      } else if (!hasPackageHintInSource(sourceText) && !hasReviewAlert) {
-        if (!hasPkgHeader) {
-          out = `${out}\n\n📦 **Contenido del paquete:**\n⚠️ Revisar en imágenes: [Confirmar accesorios incluidos en la caja]`.trim();
-        } else {
-          out = `${out}\n⚠️ Revisar en imágenes: [Confirmar accesorios incluidos en la caja]`.trim();
-        }
-      }
-      return out;
-    };
+    // Helpers de paquete delegados a implementaciones exportadas del módulo (deduplicación exacta/parcial/semántica)
 
     const cleanRawLines = (description || "")
       .split(/\r?\n/)
@@ -666,7 +963,7 @@ REGLAS UNIVERSALES POR CAMPO:
 ### 2. REGLAS PARA \`descripcion\` (Adaptativa, Visual con Emojis y Cero Tecnicismos Confusos):
 - **A. Gancho Inicial (Máx. 2 líneas):**
   * Abre con 1 emoji llamativo (ej. ✨, 🚀 o 🔥) seguido de una frase directa enfocada en **el beneficio principal y quién lo va a disfrutar o aprovechar**. No repitas especificaciones aquí.
-  * **Prioridad de \`extras_lista\`:** Si \`extras_lista\` contiene elementos (ej. \`["base de carga", "carcasa", "dongle"]\`), menciónalos de forma atractiva aquí mismo como un gran valor agregado incluido por el mismo precio (ej. *"Incluye base de carga, carcasa protectora y dongle receptor sin costo adicional"*).
+  * **Prioridad de \`extras_lista\`:** Si \`extras_lista\` contiene elementos (ej. \`["base de carga", "carcasa", "dongle"]\`), menciónalos de forma natural y sin repetir accesorios equivalentes como un valor agregado incluido por el mismo precio (ej. *"Incluye base de carga, carcasa protectora y dongle receptor sin costo adicional"*).
 - **B. Limpieza y Corrección de Traducciones (Adaptable a cualquier rubro):**
   * Elimina relleno SEO y corrige traducciones literales del inglés/chino al español natural de Latinoamérica.
   * Ejemplos de referencia: "tapas de llaves" -> **Keycaps**, "intercambio en caliente" -> **Switches hot-swappable**, "botón giratorio" -> **Perilla multifunción**, "orejeras" -> **Almohadillas**, "sin conductor" -> **Plug and play (sin drivers)**, "sin escobillas" -> **Motor Brushless (sin escobillas)**, "grado alimenticio" -> **Material libre de BPA / grado alimenticio**.
@@ -691,9 +988,9 @@ REGLAS UNIVERSALES POR CAMPO:
 - **E. Sinceridad y Variantes:**
   * Si el texto menciona opciones distintas (colores, tallas, capacidades, tipos de switch), aclara \`(según variante)\`.
   * Diferencia estrictamente entre luces **Multicolor / Rainbow** y **RGB** según el texto.
-- **F. Sección Final "📦 Contenido del paquete:" (Integración de \`extras_lista\`):**
+- **F. Sección Final "📦 Contenido del paquete:" (Integración sin duplicados de \`extras_lista\`):**
   * Emite el encabezado exactamente en su propia línea como \`📦 **Contenido del paquete:**\`.
-  * Incluye primero el producto principal, luego lo que mencione el texto crudo y agrega **cada elemento de \`extras_lista\` como una viñeta individual limpia**, capitalizada, sin puntos finales innecesarios y con su propio emoji acorde (por ejemplo, si \`extras_lista\` trae \`["base de carga", "carcasa", "dongle"]\`, genera viñetas separadas como: \`🔌 Base de carga\`, \`🛡️ Carcasa protectora\`, \`📡 Dongle receptor\`).
+  * Incluye primero el producto principal y luego fusiona lo que mencione el texto crudo con \`extras_lista\` **en una lista única sin repeticiones ni sinónimos duplicados**. Si un accesorio de \`extras_lista\` (ej. \`"dongle"\` o \`"grips de agarre"\`) ya está cubierto por un ítem del texto crudo (ej. \`"Dongle receptor 2.4 GHz"\` o \`"Grips de agarre"\`), emite **UNA SOLA viñeta** usando la descripción más clara y completa; si es un accesorio nuevo no mencionado en el texto crudo, agrégalo como una viñeta individual limpia, capitalizada, sin puntos finales innecesarios y con su propio emoji acorde (por ejemplo: \`🔌 Base de carga\`, \`🛡️ Carcasa protectora\`, \`📡 Dongle receptor 2.4 GHz\`).
   * Si hay conflicto entre el texto crudo y \`extras_lista\`, \`extras_lista\` tiene prioridad absoluta.
   * Si ni el texto original ni \`extras_lista\` mencionan qué incluye la caja, añade al final esta alerta exacta para revisión rápida:
     \`⚠️ Revisar en imágenes: [Confirmar accesorios incluidos en la caja]\`

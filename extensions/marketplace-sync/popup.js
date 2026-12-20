@@ -1899,10 +1899,18 @@ export function parseExtrasList(rawValue, isOpen = true) {
   if (!isOpen) return [];
   const raw = String(rawValue || "");
   if (!raw.trim()) return [];
-  return raw
-    .split(",")
-    .map(item => item.trim().replace(/\.+$/g, "").trim())
-    .filter(Boolean);
+  const seen = new Set();
+  const out = [];
+  for (const part of raw.split(",")) {
+    const clean = part.trim().replace(/\.+$/g, "").trim();
+    if (!clean) continue;
+    const key = clean.toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/\s+/g, " ").trim();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(clean);
+    if (out.length >= 25) break;
+  }
+  return out;
 }
 
 function getActiveStoreOptionalProductName() {

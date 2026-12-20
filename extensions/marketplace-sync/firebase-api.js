@@ -492,10 +492,17 @@ export async function saveStoreDraft(draftData, targetCollection = "rewards_cata
   const rawExtras = Array.isArray(draftData?.extrasList)
     ? draftData.extrasList
     : (Array.isArray(draftData?.extras_lista) ? draftData.extras_lista : []);
-  const extrasList = rawExtras
-    .map(x => String(x || "").trim())
-    .filter(Boolean)
-    .slice(0, 25);
+  const seenExtrasFb = new Set();
+  const extrasList = [];
+  for (const x of rawExtras) {
+    const clean = String(x || "").trim().replace(/\.+$/g, "").trim();
+    if (!clean) continue;
+    const key = clean.toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/\s+/g, " ").trim();
+    if (seenExtrasFb.has(key)) continue;
+    seenExtrasFb.add(key);
+    extrasList.push(clean);
+    if (extrasList.length >= 25) break;
+  }
 
   const rawComboItems = Array.isArray(draftData?.comboData?.items) ? draftData.comboData.items : [];
   const isCombo = draftData?.rewardType === "COMBO" && rawComboItems.length >= 2;

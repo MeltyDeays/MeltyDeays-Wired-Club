@@ -83,9 +83,16 @@ export class CustomerViewModel {
       }
     } catch (e) {}
 
-    // 1. Cargar catálogo desde Firestore/Cache y activar sync en tiempo real
-    await this.refreshCatalog();
+    // 1 y 2. Cargar catálogo en vivo (evitando doble .get() cuando Firestore onSnapshot está activo) en paralelo con la sesión de usuario
+    let receivedLiveCatalog = false;
+    let fallbackCatalogTimer = null;
+
     FirestoreService.subscribeRewards(rawRewards => {
+      receivedLiveCatalog = true;
+      if (fallbackCatalogTimer) {
+        clearTimeout(fallbackCatalogTimer);
+        fallbackCatalogTimer = null;
+      }
       this.catalog = (rawRewards || []).map(r => {
         const model = new RewardModel(r);
         if (typeof model.checkIncomingTransition === "function" && model.checkIncomingTransition()) {
@@ -96,19 +103,37 @@ export class CustomerViewModel {
       this.notify();
     });
 
-    // 2. Cargar sesión de usuario si existe
-    const savedUid = localStorage.getItem(getStorageKey("melty_client_uid"));
-    if (savedUid) {
-      const u = await FirestoreService.getUser(savedUid);
-      if (u) {
-        this.currentUser = new UserModel(u);
-        if (this.currentUser.currency) {
-          this.preferredCurrency = this.currentUser.currency;
-          localStorage.setItem(getStorageKey("melty_preferred_currency"), this.preferredCurrency);
-        }
-        await this.refreshUserData();
+    const loadCatalogIfNeeded = async () => {
+      if (!FirestoreService.hasLiveDb || !FirestoreService.hasLiveDb()) {
+        await this.refreshCatalog();
+        return;
       }
-    }
+      if (!receivedLiveCatalog) {
+        fallbackCatalogTimer = setTimeout(() => {
+          fallbackCatalogTimer = null;
+          if (!receivedLiveCatalog) {
+            this.refreshCatalog().catch(console.warn);
+          }
+        }, 4000);
+      }
+    };
+
+    const loadUserSession = async () => {
+      const savedUid = localStorage.getItem(getStorageKey("melty_client_uid"));
+      if (savedUid) {
+        const u = await FirestoreService.getUser(savedUid);
+        if (u) {
+          this.currentUser = new UserModel(u);
+          if (this.currentUser.currency) {
+            this.preferredCurrency = this.currentUser.currency;
+            localStorage.setItem(getStorageKey("melty_preferred_currency"), this.preferredCurrency);
+          }
+          await this.refreshUserData();
+        }
+      }
+    };
+
+    await Promise.all([loadCatalogIfNeeded(), loadUserSession()]);
 
     // 3. Revisar si hay un token de reclamo en la URL (?claim=WP-XXXX, ?folio=4, &pin=6608)
     const urlParams = new URLSearchParams(window.location.search);

@@ -143,6 +143,8 @@ let formatDualPrice = (usd, explicitNio = null) => {
 let selectedComboOption = "FULL_COMBO";
 let currentlyOpenSpecsId = null;
 let activeCommentsUnsubscribe = null;
+let activeCommentsRafId = null;
+let activeSpecsCountdown = null;
 let deepLinkRetryTimer = null;
 let deepLinkAttempts = 0;
 
@@ -403,8 +405,49 @@ export function handleComingSoonTransition(item) {
   }
 }
 
+function formatCountdownParts(remainingMs) {
+  const safeMs = Math.max(0, Number(remainingMs) || 0);
+  const totalSeconds = Math.floor(safeMs / 1000);
+  const d = Math.floor(totalSeconds / 86400);
+  const h = Math.floor((totalSeconds % 86400) / 3600);
+  const m = Math.floor((totalSeconds % 3600) / 60);
+  const s = totalSeconds % 60;
+  return {
+    dStr: String(d).padStart(2, "0"),
+    hStr: String(h).padStart(2, "0"),
+    mStr: String(m).padStart(2, "0"),
+    sStr: String(s).padStart(2, "0")
+  };
+}
+
+function isSpecsModalOpen() {
+  if (typeof document === "undefined") return false;
+  const modal = document.getElementById("modal-product-specs");
+  return Boolean(modal && modal.style && modal.style.display && modal.style.display !== "none");
+}
+
+function resolveConnectedEl(cachedEl, id) {
+  if (cachedEl && cachedEl.isConnected) return cachedEl;
+  return typeof document !== "undefined" ? document.getElementById(id) : null;
+}
+
+function cacheActiveSpecsCountdownRefs(itemId) {
+  if (!itemId || typeof document === "undefined") {
+    activeSpecsCountdown = null;
+    return;
+  }
+  activeSpecsCountdown = {
+    itemId,
+    elD: document.getElementById(`specs-cd-days-${itemId}`),
+    elH: document.getElementById(`specs-cd-hours-${itemId}`),
+    elM: document.getElementById(`specs-cd-mins-${itemId}`),
+    elS: document.getElementById(`specs-cd-secs-${itemId}`)
+  };
+}
+
 export function tickCatalogCountdowns() {
   const now = Date.now();
+  const specsOpen = isSpecsModalOpen();
 
   registeredCatalogCountdowns.forEach((data, itemId) => {
     const { targetTime, item, expired } = data;
@@ -418,36 +461,36 @@ export function tickCatalogCountdowns() {
       return;
     }
 
-    const totalSeconds = Math.floor(remainingMs / 1000);
-    const d = Math.floor(totalSeconds / 86400);
-    const h = Math.floor((totalSeconds % 86400) / 3600);
-    const m = Math.floor((totalSeconds % 3600) / 60);
-    const s = totalSeconds % 60;
+    const isActiveModalItem = specsOpen && activeSpecsCountdown && activeSpecsCountdown.itemId === itemId;
+    if (specsOpen && !isActiveModalItem) {
+      return;
+    }
 
-    const dStr = String(d).padStart(2, "0");
-    const hStr = String(h).padStart(2, "0");
-    const mStr = String(m).padStart(2, "0");
-    const sStr = String(s).padStart(2, "0");
+    const { dStr, hStr, mStr, sStr } = formatCountdownParts(remainingMs);
 
-    const elD = document.getElementById(`cd-days-${itemId}`);
-    const elH = document.getElementById(`cd-hours-${itemId}`);
-    const elM = document.getElementById(`cd-mins-${itemId}`);
-    const elS = document.getElementById(`cd-secs-${itemId}`);
+    if (!specsOpen) {
+      data.elD = resolveConnectedEl(data.elD, `cd-days-${itemId}`);
+      data.elH = resolveConnectedEl(data.elH, `cd-hours-${itemId}`);
+      data.elM = resolveConnectedEl(data.elM, `cd-mins-${itemId}`);
+      data.elS = resolveConnectedEl(data.elS, `cd-secs-${itemId}`);
 
-    if (elD && elD.textContent !== dStr) elD.textContent = dStr;
-    if (elH && elH.textContent !== hStr) elH.textContent = hStr;
-    if (elM && elM.textContent !== mStr) elM.textContent = mStr;
-    if (elS && elS.textContent !== sStr) elS.textContent = sStr;
+      if (data.elD && data.elD.textContent !== dStr) data.elD.textContent = dStr;
+      if (data.elH && data.elH.textContent !== hStr) data.elH.textContent = hStr;
+      if (data.elM && data.elM.textContent !== mStr) data.elM.textContent = mStr;
+      if (data.elS && data.elS.textContent !== sStr) data.elS.textContent = sStr;
+    }
 
-    const specD = document.getElementById(`specs-cd-days-${itemId}`);
-    const specH = document.getElementById(`specs-cd-hours-${itemId}`);
-    const specM = document.getElementById(`specs-cd-mins-${itemId}`);
-    const specS = document.getElementById(`specs-cd-secs-${itemId}`);
+    if (isActiveModalItem) {
+      activeSpecsCountdown.elD = resolveConnectedEl(activeSpecsCountdown.elD, `specs-cd-days-${itemId}`);
+      activeSpecsCountdown.elH = resolveConnectedEl(activeSpecsCountdown.elH, `specs-cd-hours-${itemId}`);
+      activeSpecsCountdown.elM = resolveConnectedEl(activeSpecsCountdown.elM, `specs-cd-mins-${itemId}`);
+      activeSpecsCountdown.elS = resolveConnectedEl(activeSpecsCountdown.elS, `specs-cd-secs-${itemId}`);
 
-    if (specD && specD.textContent !== dStr) specD.textContent = dStr;
-    if (specH && specH.textContent !== hStr) specH.textContent = hStr;
-    if (specM && specM.textContent !== mStr) specM.textContent = mStr;
-    if (specS && specS.textContent !== sStr) specS.textContent = sStr;
+      if (activeSpecsCountdown.elD && activeSpecsCountdown.elD.textContent !== dStr) activeSpecsCountdown.elD.textContent = dStr;
+      if (activeSpecsCountdown.elH && activeSpecsCountdown.elH.textContent !== hStr) activeSpecsCountdown.elH.textContent = hStr;
+      if (activeSpecsCountdown.elM && activeSpecsCountdown.elM.textContent !== mStr) activeSpecsCountdown.elM.textContent = mStr;
+      if (activeSpecsCountdown.elS && activeSpecsCountdown.elS.textContent !== sStr) activeSpecsCountdown.elS.textContent = sStr;
+    }
   });
 }
 
@@ -476,7 +519,11 @@ export function setupCatalogCountdowns(catalogItems) {
         registeredCatalogCountdowns.set(item.id, {
           targetTime,
           item,
-          expired: targetTime <= now
+          expired: targetTime <= now,
+          elD: null,
+          elH: null,
+          elM: null,
+          elS: null
         });
       }
     }
@@ -984,6 +1031,12 @@ export function openProductSpecsModal(rewardId, imgIdx = 0, options = {}) {
         </div>
 
         <!-- Relicario Cronómetro Glie (D/H/M/S) -->
+        ${(() => {
+          const targetTs = item.estimatedArrival ? new Date(item.estimatedArrival).getTime() : 0;
+          const initParts = (!isNaN(targetTs) && targetTs > Date.now())
+            ? formatCountdownParts(targetTs - Date.now())
+            : { dStr: "00", hStr: "00", mStr: "00", sStr: "00" };
+          return `
         <div class="haibane-specs-relic-box" id="specs-countdown-modal-${item.id}">
           <div class="haibane-specs-relic-header">
             <div class="relic-header-left">
@@ -994,26 +1047,27 @@ export function openProductSpecsModal(rewardId, imgIdx = 0, options = {}) {
           </div>
           <div class="haibane-specs-relic-grid">
             <div class="specs-relic-seg">
-              <span class="specs-relic-num" id="specs-cd-days-${item.id}">00</span>
+              <span class="specs-relic-num" id="specs-cd-days-${item.id}">${initParts.dStr}</span>
               <span class="specs-relic-lbl">DÍAS</span>
             </div>
             <span class="specs-relic-divider">:</span>
             <div class="specs-relic-seg">
-              <span class="specs-relic-num" id="specs-cd-hours-${item.id}">00</span>
+              <span class="specs-relic-num" id="specs-cd-hours-${item.id}">${initParts.hStr}</span>
               <span class="specs-relic-lbl">HRS</span>
             </div>
             <span class="specs-relic-divider">:</span>
             <div class="specs-relic-seg">
-              <span class="specs-relic-num" id="specs-cd-mins-${item.id}">00</span>
+              <span class="specs-relic-num" id="specs-cd-mins-${item.id}">${initParts.mStr}</span>
               <span class="specs-relic-lbl">MIN</span>
             </div>
             <span class="specs-relic-divider">:</span>
             <div class="specs-relic-seg">
-              <span class="specs-relic-num" id="specs-cd-secs-${item.id}">00</span>
+              <span class="specs-relic-num" id="specs-cd-secs-${item.id}">${initParts.sStr}</span>
               <span class="specs-relic-lbl">SEG</span>
             </div>
           </div>
-        </div>
+        </div>`;
+        })()}
       </div>
     `;
   } else if (isCombo) {
@@ -1474,18 +1528,34 @@ export function openProductSpecsModal(rewardId, imgIdx = 0, options = {}) {
   if (currentDialog) currentDialog.scrollTop = 0;
 
   if (isIncoming) {
+    cacheActiveSpecsCountdownRefs(item.id);
     tickCatalogCountdowns();
+  } else {
+    activeSpecsCountdown = null;
   }
 
-  // Cargar comentarios y suscribir en tiempo real reactivo
+  // Cargar comentarios y suscribir en tiempo real post-paint para no bloquear el frame de apertura
+  if (activeCommentsRafId !== null && typeof cancelAnimationFrame === "function") {
+    cancelAnimationFrame(activeCommentsRafId);
+    activeCommentsRafId = null;
+  }
   if (typeof activeCommentsUnsubscribe === "function") {
     activeCommentsUnsubscribe();
     activeCommentsUnsubscribe = null;
   }
-  loadProductComments(item.id);
-  activeCommentsUnsubscribe = FirestoreService.subscribeProductComments(item.id, (comments) => {
-    renderProductCommentsDom(item.id, comments);
-  });
+  const targetCommentItemId = item.id;
+  const attachCommentsSub = () => {
+    activeCommentsRafId = null;
+    if (!currentSpecsItem || currentSpecsItem.id !== targetCommentItemId) return;
+    activeCommentsUnsubscribe = FirestoreService.subscribeProductComments(targetCommentItemId, (comments) => {
+      renderProductCommentsDom(targetCommentItemId, comments);
+    });
+  };
+  if (typeof requestAnimationFrame === "function") {
+    activeCommentsRafId = requestAnimationFrame(attachCommentsSub);
+  } else {
+    setTimeout(attachCommentsSub, 0);
+  }
 }
 
 export function closeProductSpecsModal(options = {}) {
@@ -1494,6 +1564,11 @@ export function closeProductSpecsModal(options = {}) {
   if (typeof window !== "undefined") {
     window._pendingSpecsModalProductId = null;
     clearDeepLinkWatcher();
+  }
+  activeSpecsCountdown = null;
+  if (activeCommentsRafId !== null && typeof cancelAnimationFrame === "function") {
+    cancelAnimationFrame(activeCommentsRafId);
+    activeCommentsRafId = null;
   }
   if (typeof activeCommentsUnsubscribe === "function") {
     activeCommentsUnsubscribe();
@@ -1511,6 +1586,9 @@ export function closeProductSpecsModal(options = {}) {
     if (dialog) dialog.scrollTop = 0;
     modal.scrollTop = 0;
     modal.style.display = "none";
+  }
+  if (registeredCatalogCountdowns.size > 0) {
+    tickCatalogCountdowns();
   }
 
   const lightboxModal = document.getElementById("modal-image-lightbox");
@@ -1885,7 +1963,7 @@ export function renderCatalog(catalog, user) {
     return;
   }
 
-  container.innerHTML = visibleCatalog.map(item => {
+  container.innerHTML = visibleCatalog.map((item, cardIdx) => {
     const isCombo = (typeof item.isCombo === "function" ? item.isCombo() : (item.rewardType === "COMBO"));
     const comboItems = isCombo ? (typeof item.getComboItems === "function" ? item.getComboItems() : (item.comboData?.items || [])) : [];
     const comboSavings = isCombo && typeof item.getComboSavings === "function" ? item.getComboSavings() : { sumUsd: item.priceUsd || 0, savingsUsd: 0, savingsPct: 0 };
@@ -2372,7 +2450,7 @@ export function renderCatalog(catalog, user) {
               ${comboItems.map((cItem, idx) => `
                 ${idx > 0 ? '<div class="combo-split-divider"><span class="combo-split-plus">+</span></div>' : ''}
                 <div class="combo-split-item" title="${cItem.title}">
-                  <img src="${cItem.imageUrl || itemImages[idx] || mainCover}" alt="${(cItem.title || '').replace(/"/g, '&quot;')}" width="160" height="160" class="combo-split-img" referrerpolicy="no-referrer" loading="lazy" decoding="async" onerror="this.onerror=null; this.style.display='none'; this.parentElement.style.background='#0d131f';">
+                  <img src="${cItem.imageUrl || itemImages[idx] || mainCover}" alt="${(cItem.title || '').replace(/"/g, '&quot;')}" width="160" height="160" class="combo-split-img" referrerpolicy="no-referrer" ${cardIdx < 2 ? 'loading="eager" fetchpriority="high"' : 'loading="lazy"'} decoding="async" onerror="this.onerror=null; this.style.display='none'; this.parentElement.style.background='#0d131f';">
                   <div class="combo-split-item-label">${cItem.title}</div>
                 </div>
               `).join('')}
@@ -2394,7 +2472,7 @@ export function renderCatalog(catalog, user) {
             ` : ''}
             ${mainCover
               ? `
-                <img src="${mainCover}" alt="${(item.title || '').replace(/"/g, '&quot;')}" width="320" height="320" class="reward-img" referrerpolicy="no-referrer" loading="lazy" decoding="async" onclick="event.stopPropagation(); openProductSpecsModal('${item.id}')" title="Clic para ver detalles y fotos" onerror="handleCatalogImgError(this, '${item.id}', '${isIncoming ? '🕊️' : (isPartial ? '🏷️' : '🎁')}', '${isIncoming ? 'PREORDER_ITEM' : (isPartial ? 'SALE_DISCOUNT' : 'TECH_REWARD')}');">
+                <img src="${mainCover}" alt="${(item.title || '').replace(/"/g, '&quot;')}" width="320" height="320" class="reward-img" referrerpolicy="no-referrer" ${cardIdx < 2 ? 'loading="eager" fetchpriority="high"' : 'loading="lazy"'} decoding="async" onclick="event.stopPropagation(); openProductSpecsModal('${item.id}')" title="Clic para ver detalles y fotos" onerror="handleCatalogImgError(this, '${item.id}', '${isIncoming ? '🕊️' : (isPartial ? '🏷️' : '🎁')}', '${isIncoming ? 'PREORDER_ITEM' : (isPartial ? 'SALE_DISCOUNT' : 'TECH_REWARD')}');">
                 ${!isOut ? `
                   <div class="reward-img-action-overlay" onclick="event.stopPropagation(); openProductSpecsModal('${item.id}')">
                     <div class="reward-img-expand-badge">

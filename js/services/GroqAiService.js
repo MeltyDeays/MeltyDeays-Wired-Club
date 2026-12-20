@@ -77,11 +77,20 @@ export async function cleanCatalogDescriptionWithMeta(title, rawDescription = ""
   const controller = typeof AbortController === "function" ? new AbortController() : null;
   const timer = controller ? setTimeout(() => controller.abort(), 55000) : null;
   const rawExtras = meta?.extras_lista !== undefined ? meta.extras_lista : meta?.extrasList;
-  const extrasLista = Array.isArray(rawExtras)
-    ? rawExtras.map(x => String(x || "").trim()).filter(Boolean)
+  const rawExtrasArr = Array.isArray(rawExtras)
+    ? rawExtras.map(x => String(x || "").trim().replace(/\.+$/g, "").trim()).filter(Boolean)
     : (typeof rawExtras === "string" && rawExtras.trim()
       ? rawExtras.split(",").map(x => x.trim().replace(/\.+$/g, "").trim()).filter(Boolean)
       : []);
+  const seenExtrasKeys = new Set();
+  const extrasLista = [];
+  for (const item of rawExtrasArr) {
+    const key = item.toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/\s+/g, " ").trim();
+    if (!key || seenExtrasKeys.has(key)) continue;
+    seenExtrasKeys.add(key);
+    extrasLista.push(item);
+    if (extrasLista.length >= 25) break;
+  }
   const productName = String(meta?.productName || meta?.optionalProductName || "").trim();
 
   try {

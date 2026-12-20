@@ -335,8 +335,25 @@ export function renderSandboxDbView() {
       </div>
     `;
 
+  const syncBannerHtml = vm.isLoading
+    ? `
+      <div style="background: #eff6ff; border: 1.5px solid #3b82f6; border-radius: 6px; padding: 10px 14px; margin-bottom: 1rem; font-family: var(--font-mono); font-size: 0.78rem; color: #1d4ed8; display: flex; align-items: center; gap: 8px;">
+        <span>⏳</span>
+        <span>Sincronizando datos con Firestore en segundo plano...</span>
+      </div>
+    `
+    : (vm.lastError
+      ? `
+        <div style="background: #fef2f2; border: 1.5px solid #ef4444; border-radius: 6px; padding: 10px 14px; margin-bottom: 1rem; font-family: var(--font-mono); font-size: 0.78rem; color: #991b1b; display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;">
+          <span>⚠️ Error de sincronización: ${String(vm.lastError).replace(/</g, "&lt;")}</span>
+          <button type="button" class="btn-secondary" style="padding: 3px 10px; font-size: 0.74rem;" onclick="window.adminViewModel && window.adminViewModel.refreshData({ force: true })">↻ Reintentar</button>
+        </div>
+      `
+      : "");
+
   root.innerHTML = `
     ${envBannerHtml}
+    ${syncBannerHtml}
 
     <!-- METRICS TELEMETRY GRID -->
     <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: 0.75rem; margin-bottom: 1.5rem;">

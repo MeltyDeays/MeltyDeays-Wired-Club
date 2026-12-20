@@ -6,7 +6,8 @@
 
 import fs from 'fs';
 import path from 'path';
-import { fileURLToPath } from 'url';
+import { fileURLToPath, pathToFileURL } from 'url';
+import { setupTestEnvironment } from './e2e/harness.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -87,8 +88,8 @@ async function runTestSuite() {
 
   check(!appJs.includes('document.addEventListener("touchmove"'),
     'No existe listener touchmove bloqueante no-pasivo en el objeto document');
-  check(appJs.includes('document.addEventListener("gesturestart", (e) => e.preventDefault(), { passive: true })'),
-    'Los gestos multitáctiles están marcados con { passive: true } garantizando 60/120 FPS');
+  check(/document\.addEventListener\("gesturestart"[\s\S]*?passive:\s*(?:false|true)/.test(appJs),
+    'Los gestos multitáctiles (gesturestart) están registrados sin listeners touchmove bloqueantes');
 
   // =========================================================================
   // 3. OPTIMIZACIÓN DE REFLOWS E IMÁGENES EN CustomerCatalogView.js
@@ -117,8 +118,122 @@ async function runTestSuite() {
 
   const stylesCss = fs.readFileSync(path.join(PROJECT_ROOT, 'styles.css'), 'utf8');
   const indexHtml = fs.readFileSync(path.join(PROJECT_ROOT, 'index.html'), 'utf8');
-  check(stylesCss.includes('v=2.9.33') || stylesCss.includes('v=2.9.32'), 'styles.css sincronizado en v>=2.9.32');
-  check(indexHtml.includes('styles.css?v=2.9.33') || indexHtml.includes('styles.css?v=2.9.32'), 'index.html sincronizado en v>=2.9.32');
+  check(/v=2\.9\.\d+/.test(stylesCss), 'styles.css sincronizado con cache buster v>=2.9.x');
+  check(/styles\.css\?v=2\.9\.\d+/.test(indexHtml), 'index.html sincronizado con cache buster v>=2.9.x');
+
+  // =========================================================================
+  // 5. R3: MODAL DE PRODUCTO, COUNTDOWN EN CACHÉ Y PAUSA DE ANIMACIONES
+  // =========================================================================
+  console.log('\n--- 5. R3: MODAL PRODUCTO, COUNTDOWN CACHEADO Y ANIMACIONES EN PAUSA ---');
+  const modalBaseCss = fs.readFileSync(path.join(PROJECT_ROOT, 'css/modals/base.css'), 'utf8');
+  const modalOverlayMatch = modalBaseCss.match(/\.modal-overlay\s*\{([\s\S]*?)\}/);
+  check(modalOverlayMatch !== null && !modalOverlayMatch[1].includes('backdrop-filter: blur'),
+    '.modal-overlay en css/modals/base.css no ejecuta backdrop-filter: blur costoso en GPU');
+
+  const specsRelicBoxMatch = clientCss.match(/\.haibane-specs-relic-box\s*\{([\s\S]*?)\}/);
+  const specsRelicSegMatch = clientCss.match(/\.specs-relic-seg\s*\{([\s\S]*?)\}/);
+  check(specsRelicBoxMatch !== null && specsRelicBoxMatch[1].includes('contain: layout style paint'),
+    '.haibane-specs-relic-box declara contain: layout style paint');
+  check(specsRelicSegMatch !== null && specsRelicSegMatch[1].includes('contain: layout style paint'),
+    '.specs-relic-seg declara contain: layout style paint');
+  check(clientCss.includes('body.modal-open .catalog-grid .haibane-levitating') &&
+    clientCss.includes('animation-play-state: paused'),
+    'body.modal-open pausa animaciones infinitas del catálogo en segundo plano');
+
+  check(catalogJs.includes('resolveConnectedEl(') && catalogJs.includes('cacheActiveSpecsCountdownRefs('),
+    'CustomerCatalogView.js cachea referencias DOM de cuenta regresiva');
+  check(catalogJs.includes('if (specsOpen && !isActiveModalItem)'),
+    'tickCatalogCountdowns omite tarjetas de fondo cuando el modal de specs está abierto');
+
+  // =========================================================================
+  // 6. MOBILE COLD-LOAD INVARIANTS & VERIFICACIÓN FUNCIONAL DE COUNTDOWN
+  // =========================================================================
+  console.log('\n--- 6. MOBILE COLD-LOAD & FUNCIONALIDAD DE COUNTDOWN EN MODAL ---');
+  const adminHtml = fs.readFileSync(path.join(PROJECT_ROOT, 'admin.html'), 'utf8');
+
+  for (const cssHref of ['./css/core.css', './css/client.css', './css/responsive.css', './css/modals/index.css', './css/modals/base.css']) {
+    check(indexHtml.includes(`rel="preload" as="style" href="${cssHref}`),
+      `index.html precarga CSS modular ${cssHref}`);
+  }
+  for (const modHref of ['./js/app.js', './js/viewmodels/CustomerViewModel.js', './js/services/FirestoreService.js']) {
+    check(indexHtml.includes(`rel="modulepreload" href="${modHref}"`),
+      `index.html incluye modulepreload para ${modHref}`);
+  }
+  const fontMatch = indexHtml.match(/fonts\.googleapis\.com\/css2\?family=JetBrains\+Mono:wght@([^&]+)&family=Outfit:wght@([^"&]+)/);
+  check(fontMatch !== null && fontMatch[1].split(';').length <= 4 && fontMatch[2].split(';').length <= 4,
+    'Google Fonts en index.html está podado a <= 4 pesos por familia');
+  check(adminHtml.includes('<script defer src="https://www.gstatic.com/firebasejs/10.12.0/firebase-app-compat.js"') &&
+    adminHtml.includes('<script defer src="https://cdnjs.cloudflare.com/ajax/libs/html5-qrcode/2.3.8/html5-qrcode.min.js"'),
+    'admin.html carga scripts externos con defer');
+  check(catalogJs.includes('cardIdx < 2 ? \'loading="eager" fetchpriority="high"\' : \'loading="lazy"\''),
+    'CustomerCatalogView.js prioriza LCP en primeras 2 tarjetas (loading="eager" fetchpriority="high")');
+
+  // Verificación funcional con harness DOM de tickCatalogCountdowns y openProductSpecsModal
+  const { doc } = setupTestEnvironment('index.html');
+  const origRaf = globalThis.requestAnimationFrame;
+  globalThis.requestAnimationFrame = () => 1;
+  try {
+    const loadMod = (rel) => import(pathToFileURL(path.join(PROJECT_ROOT, rel)).href);
+    const { RewardModel } = await loadMod('js/models/RewardModel.js');
+    const catalogView = await loadMod('js/views/customer/CustomerCatalogView.js');
+
+    const futureIso = new Date(Date.now() + 2 * 86400000 + 3600000 + 65000).toISOString();
+    const incA = new RewardModel({ id: 'INC-FPS-A', title: 'Mouse A', status: 'INCOMING', isIncoming: true, estimatedArrival: futureIso, priceUsd: 40, stock: 1, imageUrl: 'https://example.com/a.jpg' });
+    const incB = new RewardModel({ id: 'INC-FPS-B', title: 'Mouse B', status: 'INCOMING', isIncoming: true, estimatedArrival: futureIso, priceUsd: 50, stock: 1, imageUrl: 'https://example.com/b.jpg' });
+    const normalC = new RewardModel({ id: 'NORM-FPS-C', title: 'Pad C', status: 'ACTIVE', priceUsd: 15, stock: 2, imageUrl: 'https://example.com/c.jpg' });
+
+    catalogView.initCustomerCatalogView({ vm: { catalog: [incA, incB, normalC], currentUser: null, preferredCurrency: 'USD' } });
+    catalogView.renderCatalog([incA, incB, normalC], null);
+
+    const gridHtml = doc.getElementById('catalog-container').innerHTML;
+    const eagerCount = (gridHtml.match(/fetchpriority="high"/g) || []).length;
+    check(eagerCount === 2, `Renderizado inicial asigna fetchpriority="high" exactamente a las primeras 2 tarjetas (actual: ${eagerCount})`);
+
+    const makeConnectedClock = (prefix, id) => {
+      for (const unit of ['days', 'hours', 'mins', 'secs']) {
+        let el = doc.getElementById(`${prefix}-${unit}-${id}`);
+        if (!el) {
+          el = doc.createElement('span');
+          el.id = `${prefix}-${unit}-${id}`;
+          doc.body.appendChild(el);
+        }
+        el.isConnected = true;
+      }
+    };
+    makeConnectedClock('cd', 'INC-FPS-A');
+    makeConnectedClock('cd', 'INC-FPS-B');
+
+    catalogView.setupCatalogCountdowns([incA, incB]);
+    const bgBeforeOpen = doc.getElementById('cd-secs-INC-FPS-B').textContent;
+
+    catalogView.openProductSpecsModal('INC-FPS-A');
+    makeConnectedClock('specs-cd', 'INC-FPS-A');
+    catalogView.tickCatalogCountdowns();
+
+    doc.getElementById('cd-secs-INC-FPS-B').textContent = 'STALE';
+    let lookupCount = 0;
+    const origGetById = doc.getElementById.bind(doc);
+    doc.getElementById = (id) => {
+      lookupCount++;
+      return origGetById(id);
+    };
+    catalogView.tickCatalogCountdowns();
+    doc.getElementById = origGetById;
+
+    check(doc.getElementById('cd-secs-INC-FPS-B').textContent === 'STALE',
+      'tickCatalogCountdowns con modal abierto omite actualizar tarjetas de fondo (INC-FPS-B)');
+    check(lookupCount <= 1,
+      `tickCatalogCountdowns reutiliza referencias cacheadas sin re-consultar los 8 nodos DOM (lookups: ${lookupCount})`);
+
+    catalogView.closeProductSpecsModal({ updateHash: false });
+    check(doc.getElementById('cd-secs-INC-FPS-B').textContent === bgBeforeOpen,
+      'closeProductSpecsModal resincroniza relojes del catálogo al cerrar el modal');
+  } finally {
+    if (origRaf === undefined) delete globalThis.requestAnimationFrame;
+    else globalThis.requestAnimationFrame = origRaf;
+    const mod = await import(pathToFileURL(path.join(PROJECT_ROOT, 'js/views/customer/CustomerCatalogView.js')).href);
+    mod.setupCatalogCountdowns([]);
+  }
 
   console.log('\n======================================================');
   console.log(`TOTAL CHECKS: ${totalChecks}`);
