@@ -208,6 +208,26 @@ export class AdminViewModel {
   async addReward(productData) {
     const title = (productData.title || "").trim();
     if (!title) throw new Error("El título del producto es obligatorio.");
+    const numericFields = [
+      ["pointsCost", "El costo en puntos"],
+      ["stock", "El stock"],
+      ["priceUsd", "El precio USD"],
+      ["priceNio", "El precio NIO"],
+      ["maxDiscountPct", "El porcentaje máximo de descuento"],
+      ["maxDiscountUsd", "El descuento máximo USD"],
+      ["cashToPayUsd", "El efectivo a pagar USD"],
+      ["purchasePriceUsd", "El costo final por unidad"],
+      ["sourcePriceUsd", "El precio de referencia USD"],
+      ["sourcePriceNio", "El precio de referencia NIO"]
+    ];
+    for (const [key, label] of numericFields) {
+      if (productData[key] !== undefined && productData[key] !== null && productData[key] !== "") {
+        const val = Number(productData[key]);
+        if (!Number.isFinite(val) || val < 0) {
+          throw new Error(`${label} no puede ser negativo.`);
+        }
+      }
+    }
     const isPartial = productData.rewardType === "PARTIAL_DISCOUNT";
     const cost = Number(productData.pointsCost);
     const maxPct = isPartial ? (Number(productData.maxDiscountPct) || 0) : 0;

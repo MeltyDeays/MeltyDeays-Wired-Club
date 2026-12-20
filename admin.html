@@ -2195,7 +2195,7 @@
               </div>
 
               <div style="display: flex; gap: 0.45rem; align-items: center; margin-bottom: 0.45rem;">
-                <input type="number" id="calc-incoming-discount-val" class="form-input" value="15" min="1" step="1"
+                <input type="number" id="calc-incoming-discount-val" class="form-input" value="15" min="0" step="1"
                        style="height: 32px; width: 85px; font-family: var(--font-mono); font-weight: 900; font-size: 0.95rem; text-align: center; color: #7e22ce;"
                        oninput="recalculateIncomingPresale()">
                 <span id="incoming-discount-unit-label" style="font-family: var(--font-mono); font-weight: 900; color: #581c87; font-size: 0.88rem;">%</span>
@@ -2283,12 +2283,14 @@
         <div class="prod-cost-stock-grid" style="display: grid; grid-template-columns: 1fr 1fr; gap: 0.55rem; width: 100%; box-sizing: border-box; margin-top: 0.1rem; margin-bottom: 0.15rem;">
           <div id="wrap-prod-cost" class="form-group" style="margin-bottom: 0; width: 100%; min-width: 0; box-sizing: border-box;">
             <label id="lbl-prod-cost" class="form-label" style="line-height: 1.3; margin-bottom: 4px; font-size: 0.68rem; display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">⚡ COSTO (WP)</label>
-            <input type="number" id="prod-cost" class="form-input lain-number-input" placeholder="820"
+            <input type="number" id="prod-cost" class="form-input lain-number-input" placeholder="820" min="0" step="1"
+                   oninput="if(typeof onProdCostInput==='function') onProdCostInput(this)"
                    style="height: 36px; font-size: 0.95rem; color: #4338ca; text-align: center; font-weight: 800; width: 100%; min-width: 0; box-sizing: border-box;">
+            <div id="prod-cost-helper" style="font-size: 0.65rem; line-height: 1.3; color: #475569; margin-top: 4px;">Puntos requeridos para canje 100% con Wired Points (debe ser &gt; 0 al publicar).</div>
           </div>
           <div class="form-group" style="margin-bottom: 0; width: 100%; min-width: 0; box-sizing: border-box;">
             <label id="lbl-prod-stock" class="form-label" style="line-height: 1.3; margin-bottom: 4px; font-size: 0.68rem; display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">📦 STOCK FÍSICO</label>
-            <input type="number" id="prod-stock" class="form-input lain-number-input" placeholder="1" value="1" min="0" style="height: 36px; font-size: 0.95rem; text-align: center; font-weight: 800; width: 100%; min-width: 0; box-sizing: border-box;">
+            <input type="number" id="prod-stock" class="form-input lain-number-input" placeholder="1" value="1" min="0" step="1" style="height: 36px; font-size: 0.95rem; text-align: center; font-weight: 800; width: 100%; min-width: 0; box-sizing: border-box;">
           </div>
         </div>
 
@@ -2453,7 +2455,7 @@
             <span style="font-size: 0.72rem; font-weight: 900; color: #0f172a; text-transform: uppercase;">⚙️ Modalidad y Precios antes de Publicar</span>
             <select id="approval-reward-type" class="form-input" onchange="setApprovalPublicationMode(this.value)" style="padding: 3px 8px; font-size: 0.74rem; font-weight: 800; width: auto; height: 28px;">
               <option value="PARTIAL_DISCOUNT">🏷️ Venta / Descuento WP (0% Plano o Tope)</option>
-              <option value="INCOMING">⏳ EN CAMINO (Preventa 0 WP)</option>
+              <option value="INCOMING">⏳ EN CAMINO (Preventa)</option>
               <option value="FREE_REWARD">🎁 CANJEABLE (100% Wired Points)</option>
               <option value="COMBO">✨ COMBO (Multi-producto)</option>
             </select>
@@ -2507,6 +2509,13 @@
                 <label for="approval-incoming-arrival" style="display:block; font-size:0.68rem; font-weight:800; color:#7e22ce; margin-bottom:2px;">Fecha Estimada de Llegada</label>
                 <input type="datetime-local" id="approval-incoming-arrival" oninput="syncApprovalCommercialSummary()" class="form-control" style="width:100%; padding:4px 7px; font-size:0.78rem;">
               </div>
+              <div>
+                <label for="approval-incoming-points-cost" style="display:block; font-size:0.68rem; font-weight:800; color:#7e22ce; margin-bottom:2px;">Dcto. extra en puntos (WP)</label>
+                <input type="number" id="approval-incoming-points-cost" step="1" min="0" value="0" oninput="syncApprovalCommercialSummary()" class="form-control" style="width:100%; padding:4px 7px; font-size:0.8rem; font-weight:700;">
+              </div>
+            </div>
+            <div style="font-size:0.64rem; color:#475569; margin-top:4px; line-height:1.3;">
+              Opcional sobre precio apartado (50 WP = $1 USD). 0 = sin descuento extra con puntos (no gratis).
             </div>
           </div>
 

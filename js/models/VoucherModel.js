@@ -22,7 +22,7 @@ export class VoucherModel {
       return Number.isFinite(n) ? n : def;
     };
     const rawSpent = data.pointsSpent !== undefined ? data.pointsSpent : (data.points_spent !== undefined ? data.points_spent : (data.pointsCost !== undefined ? data.pointsCost : (data.points_cost || 0)));
-    this.pointsSpent = isPreOrder ? 0 : Math.max(0, Math.floor(toNum(rawSpent, 0)));
+    this.pointsSpent = Math.max(0, Math.floor(toNum(rawSpent, 0)));
     this.pointsCost = this.pointsSpent;
     this.priceUsd = Math.max(0, toNum(data.priceUsd !== undefined ? data.priceUsd : data.price_usd, 0));
     this.discountUsd = Math.max(0, toNum(data.discountUsd !== undefined ? data.discountUsd : data.discount_usd, 0));

@@ -1404,11 +1404,32 @@ export class CustomerViewModel {
       const clampedFixed = Math.max(0, discVal);
       discountUsd = Math.min(regularPrice, Math.round(clampedFixed * 100) / 100);
     }
-    const cashToPayUsd = Math.max(0, Math.round((regularPrice - discountUsd) * 100) / 100);
+    const basePresaleCash = Math.max(0, Math.round((regularPrice - discountUsd) * 100) / 100);
 
-    // 5. INVARIANTE ESTRICTO DE PUNTOS WIRED: 0 WP DEDUCIDOS
-    // El balance de puntos del usuario permanece 100% inalterado
-    const pointsSpent = 0;
+    // 5. Descuento extra opcional con Wired Points (si reward.pointsCost > 0 y el cliente decide aplicar puntos)
+    const rawRequestedWp = customerData.pointsToUse !== undefined ? Number(customerData.pointsToUse) : 0;
+    if (!Number.isFinite(rawRequestedWp) || rawRequestedWp < 0) {
+      throw new Error("Los puntos a aplicar no pueden ser negativos.");
+    }
+    const itemExtraWpCap = Math.max(0, Math.floor(Number(reward.pointsCost || 0)));
+    let pointsSpent = 0;
+    let extraWpDiscountUsd = 0;
+    if (itemExtraWpCap > 0 && rawRequestedWp > 0 && this.currentUser) {
+      const userPts = Math.max(0, Math.floor(Number(this.currentUser.wiredPoints || 0)));
+      const maxAllowedWp = Math.min(itemExtraWpCap, userPts, Math.floor(basePresaleCash * 50));
+      pointsSpent = Math.min(Math.floor(rawRequestedWp), maxAllowedWp);
+      if (pointsSpent > 0) {
+        extraWpDiscountUsd = Math.min(basePresaleCash, Number((pointsSpent / 50).toFixed(2)));
+        if (typeof this.currentUser.deductPoints === "function") {
+          this.currentUser.deductPoints(pointsSpent);
+        } else {
+          this.currentUser.wiredPoints = Math.max(0, userPts - pointsSpent);
+        }
+        await FirestoreService.saveUser(this.currentUser.toJSON());
+      }
+    }
+    const cashToPayUsd = Math.max(0, Number((basePresaleCash - extraWpDiscountUsd).toFixed(2)));
+    const totalDiscountUsd = Number((discountUsd + extraWpDiscountUsd).toFixed(2));
 
     // 6. Generación de Voucher de Preventa RES-XXXX
     let voucherCode = null;
@@ -1438,10 +1459,10 @@ export class CustomerViewModel {
       rewardTitle: reward.title,
       rewardType: "PREORDER_RESERVATION",
       imageUrl: reward.imageUrl || (Array.isArray(reward.images) && reward.images[0]) || "",
-      pointsSpent: 0,
-      pointsCost: 0,
+      pointsSpent,
+      pointsCost: pointsSpent,
       priceUsd: regularPrice,
-      discountUsd,
+      discountUsd: totalDiscountUsd,
       cashToPayUsd,
       status: "RESERVED_UPCOMING",
       isPaid: false,
@@ -1453,15 +1474,15 @@ export class CustomerViewModel {
     // 7. Persistir en Firestore / LocalStorage
     await FirestoreService.saveVoucher(voucher.toJSON());
 
-    // 8. Registro en Ledger Contable si hay sesión de usuario activa (0 puntos delta)
+    // 8. Registro en Ledger Contable si hay sesión de usuario activa
     if (this.currentUser) {
       const entry = {
         id: "TX-" + Date.now(),
         type: "PREORDER_RESERVATION",
-        delta: 0,
+        delta: -pointsSpent,
         balance_after: this.currentUser.wiredPoints,
         ref_id: voucher.voucherCode,
-        note: `🔮 Reserva Preventa de ${reward.title}: Descuento -$${discountUsd.toFixed(2)} USD aplicado (0 WP gastados). Saldo a liquidar al llegar: $${cashToPayUsd.toFixed(2)} USD`,
+        note: `🔮 Reserva Preventa de ${reward.title}: Descuento -$${totalDiscountUsd.toFixed(2)} USD aplicado (${pointsSpent} WP gastados). Saldo a liquidar al llegar: $${cashToPayUsd.toFixed(2)} USD`,
         created_at: new Date().toISOString()
       };
       FirestoreService.addLedgerEntry(this.currentUser.uid, entry);
@@ -1474,7 +1495,7 @@ export class CustomerViewModel {
     voucher.voucher = voucher;
     voucher.success = true;
     voucher.newBalance = this.currentUser ? this.currentUser.wiredPoints : 0;
-    voucher.cost = 0;
+    voucher.cost = pointsSpent;
 
     return voucher;
   }

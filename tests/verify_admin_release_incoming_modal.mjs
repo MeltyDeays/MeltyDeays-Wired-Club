@@ -51,7 +51,7 @@ const incomingProduct = new RewardModel({
   title: "Micrófono Condensador USB-C Broadcast con Brazo Articulado",
   status: "INCOMING",
   isIncoming: true,
-  estimatedArrival: "2026-10-27T00:00:00Z",
+  estimatedArrival: new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toISOString(),
   priceUsd: 75.0,
   presaleDiscountType: "FIXED_USD",
   presaleDiscountValue: 15.0,

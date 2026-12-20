@@ -43,6 +43,7 @@ export function initCustomerPreOrderModalView(injectedDeps = {}) {
   const nameInput = document.getElementById("preorder-name");
   const phoneInput = document.getElementById("preorder-phone");
   const emailInput = document.getElementById("preorder-email");
+  const extraWpInput = document.getElementById("preorder-extra-wp-input");
 
   if (cedulaInput) {
     cedulaInput.addEventListener("input", (e) => {
@@ -80,6 +81,61 @@ export function initCustomerPreOrderModalView(injectedDeps = {}) {
   if (emailInput) {
     emailInput.addEventListener("input", () => validatePreOrderForm());
     emailInput.addEventListener("blur", () => validatePreOrderForm(true));
+  }
+
+  if (extraWpInput) {
+    extraWpInput.addEventListener("keydown", (e) => {
+      if (e && (e.key === "-" || e.key === "Subtract" || e.key === "e" || e.key === "E")) {
+        if (typeof e.preventDefault === "function") e.preventDefault();
+      }
+    });
+    extraWpInput.addEventListener("input", () => onPreOrderExtraWpInput());
+  }
+}
+
+function getPreOrderMaxAllowedWp(item, user, baseCashUsd) {
+  const itemCap = Math.max(0, Math.floor(Number(item?.pointsCost || 0)));
+  const userPts = user ? Math.max(0, Math.floor(Number(user.wiredPoints || 0))) : 0;
+  const priceCap = Math.max(0, Math.floor(Number(baseCashUsd || 0) * 50));
+  if (itemCap <= 0 || !user || userPts <= 0 || priceCap <= 0) return 0;
+  return Math.min(itemCap, userPts, priceCap);
+}
+
+export function onPreOrderExtraWpInput() {
+  if (typeof document === "undefined" || !currentPreOrderItem) return;
+  const inputEl = document.getElementById("preorder-extra-wp-input");
+  const previewEl = document.getElementById("preorder-extra-wp-discount-preview");
+  const cashFinalEl = document.getElementById("preorder-cash-final");
+  const noteEl = document.getElementById("preorder-points-invariant-note");
+
+  const discType = currentPreOrderItem.presaleDiscountType || "PERCENTAGE";
+  const discVal = currentPreOrderItem.presaleDiscountValue ?? currentPreOrderItem.preOrderDiscountVal ?? 15;
+  const pricing = calculatePresalePricing(currentPreOrderItem.priceUsd, discType, discVal);
+  const maxAllowedWp = getPreOrderMaxAllowedWp(currentPreOrderItem, deps.vm?.currentUser, pricing.cashToPayUsd);
+
+  let rawVal = String(inputEl?.value ?? "0").trim();
+  let parsed = parseInt(rawVal, 10);
+  if (rawVal.startsWith("-") || (Number.isFinite(parsed) && parsed < 0)) {
+    parsed = 0;
+    if (inputEl) inputEl.value = "0";
+    if (typeof deps.showToast === "function") {
+      deps.showToast("⚠️ No se permiten puntos negativos.", "error");
+    }
+  }
+  const appliedWp = Math.max(0, Math.min(maxAllowedWp, Number.isFinite(parsed) ? parsed : 0));
+  if (inputEl && Number.isFinite(parsed) && parsed > maxAllowedWp) {
+    inputEl.value = String(maxAllowedWp);
+  }
+  const extraDiscUsd = appliedWp > 0 ? Math.min(pricing.cashToPayUsd, Number((appliedWp / 50).toFixed(2))) : 0;
+  const finalCashUsd = Math.max(0, Number((pricing.cashToPayUsd - extraDiscUsd).toFixed(2)));
+  const formatFn = typeof deps.formatPrice === "function" ? deps.formatPrice : (v => `$${Number(v).toFixed(2)} USD`);
+
+  if (previewEl) previewEl.textContent = `-${formatFn(extraDiscUsd)} extra`;
+  if (cashFinalEl) cashFinalEl.textContent = formatFn(finalCashUsd);
+  if (noteEl) {
+    noteEl.innerHTML = appliedWp > 0
+      ? `⚡ <span class="fw-bold">Dcto. extra aplicado:</span> Usarás <strong>${appliedWp.toLocaleString()} WP</strong> (-${formatFn(extraDiscUsd)} adicionales sobre preventa).`
+      : `🛡️ <span class="fw-bold">Sin consumo de puntos:</span> Tu saldo de Wired Points permanece 100% intacto (0 WP = sin dcto. extra, no es gratis).`;
   }
 }
 
@@ -128,6 +184,7 @@ export function validatePreOrderForm(isBlur = false) {
   const phoneInput = document.getElementById("preorder-phone");
   const phoneGroup = document.getElementById("preorder-phone-group");
   const emailInput = document.getElementById("preorder-email");
+  const extraWpInput = document.getElementById("preorder-extra-wp-input");
   const submitBtn = document.getElementById("btn-submit-preorder");
 
   const cedulaFeedback = document.getElementById("preorder-cedula-feedback");
@@ -348,8 +405,20 @@ export function openPreOrderModal(rewardId) {
   const nameInput = document.getElementById("preorder-name");
   const phoneInput = document.getElementById("preorder-phone");
   const emailInput = document.getElementById("preorder-email");
+  const extraWpInput = document.getElementById("preorder-extra-wp-input");
 
   const currentUser = deps.vm?.currentUser;
+  const optBox = document.getElementById("preorder-optional-wp-box");
+  const optInput = document.getElementById("preorder-extra-wp-input");
+  const optHint = document.getElementById("preorder-extra-wp-max-hint");
+  const maxAllowedWp = getPreOrderMaxAllowedWp(item, currentUser, pricing.cashToPayUsd);
+  if (optInput) optInput.value = "0";
+  if (optInput && typeof optInput.setAttribute === "function") {
+    optInput.setAttribute("max", String(maxAllowedWp));
+  }
+  if (optHint) optHint.textContent = `Máx. ${maxAllowedWp.toLocaleString()} WP`;
+  if (optBox) optBox.style.display = maxAllowedWp > 0 ? "block" : "none";
+  onPreOrderExtraWpInput();
   if (currentUser) {
     if (nameInput && !nameInput.value) {
       nameInput.value = currentUser.displayName || "";
@@ -491,9 +560,22 @@ export async function submitPreOrderReservation() {
   try {
     let voucher = null;
 
+    const optWpInput = document.getElementById("preorder-extra-wp-input");
+    const rawExtraWp = parseInt(optWpInput?.value, 10);
+    if (optWpInput && (String(optWpInput.value ?? "").trim().startsWith("-") || (Number.isFinite(rawExtraWp) && rawExtraWp < 0))) {
+      if (typeof deps.showToast === "function") {
+        deps.showToast("⚠️ Los puntos a aplicar no pueden ser negativos.", "error");
+      }
+      return;
+    }
+    const payload = {
+      ...data,
+      pointsToUse: Number.isFinite(rawExtraWp) && rawExtraWp > 0 ? rawExtraWp : 0
+    };
+
     // Si el ViewModel dispone del método reservePreOrder (M4), delegar en él
     if (deps.vm && typeof deps.vm.reservePreOrder === "function") {
-      voucher = await deps.vm.reservePreOrder(currentPreOrderItem.id, data);
+      voucher = await deps.vm.reservePreOrder(currentPreOrderItem.id, payload);
     } else {
       // Implementación canónica autónoma (Fallback robusto para garantizar funcionamiento)
       const discType = currentPreOrderItem.presaleDiscountType || "PERCENTAGE";
@@ -502,6 +584,11 @@ export async function submitPreOrderReservation() {
 
       const voucherCode = "RES-" + Math.floor(1000 + Math.random() * 9000);
       const user = deps.vm?.currentUser;
+      const maxAllowedWp = getPreOrderMaxAllowedWp(currentPreOrderItem, user, pricing.cashToPayUsd);
+      const pointsSpent = Math.min(payload.pointsToUse, maxAllowedWp);
+      const extraDiscUsd = pointsSpent > 0 ? Math.min(pricing.cashToPayUsd, Number((pointsSpent / 50).toFixed(2))) : 0;
+      const finalCashUsd = Math.max(0, Number((pricing.cashToPayUsd - extraDiscUsd).toFixed(2)));
+      const totalDiscUsd = Number((pricing.discountUsd + extraDiscUsd).toFixed(2));
 
       voucher = {
         voucherCode,
@@ -518,10 +605,10 @@ export async function submitPreOrderReservation() {
         rewardTitle: currentPreOrderItem.title,
         rewardType: "PREORDER_RESERVATION",
         imageUrl: currentPreOrderItem.imageUrl || (Array.isArray(currentPreOrderItem.images) && currentPreOrderItem.images[0]) || "",
-        pointsSpent: 0, // Invariante estricto: 0 WP consumidos
+        pointsSpent,
         priceUsd: pricing.priceUsd,
-        discountUsd: pricing.discountUsd,
-        cashToPayUsd: pricing.cashToPayUsd,
+        discountUsd: totalDiscUsd,
+        cashToPayUsd: finalCashUsd,
         status: "RESERVED_UPCOMING",
         isPaid: false,
         estimatedArrival: currentPreOrderItem.estimatedArrival || null,

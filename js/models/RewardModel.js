@@ -161,8 +161,8 @@ export class RewardModel {
       this.cashToPayUsd = 0;
     }
 
-    this.pointsCost = Number(data.pointsCost !== undefined ? data.pointsCost : (data.points_cost !== undefined ? data.points_cost : 0));
-    this.stock = Number(data.stock != null ? data.stock : 0);
+    this.pointsCost = parseNum(data.pointsCost !== undefined ? data.pointsCost : (data.points_cost !== undefined ? data.points_cost : 0), 0);
+    this.stock = parseNum(data.stock != null ? data.stock : 0, 0);
     this.initialStock = Number(data.initialStock || data.initial_stock || this.stock || 1);
     this.isUnique = Boolean(data.isUnique || data.is_unique || (this.initialStock === 1));
 
@@ -223,7 +223,7 @@ export class RewardModel {
     this.isIncomingFlag = isIncomingData;
     this.estimatedArrival = data.estimatedArrival || data.estimated_arrival || null;
     this.presaleDiscountType = data.presaleDiscountType || data.presale_discount_type || "PERCENTAGE";
-    this.presaleDiscountValue = Number(data.presaleDiscountValue ?? data.presale_discount_value ?? 0);
+    this.presaleDiscountValue = parseNum(data.presaleDiscountValue ?? data.presale_discount_value ?? 0, 0);
 
     let calcDiscUsd = 0;
     if (this.presaleDiscountType === "PERCENTAGE") {
@@ -231,9 +231,22 @@ export class RewardModel {
     } else {
       calcDiscUsd = Math.min(this.priceUsd, Number(this.presaleDiscountValue.toFixed(2)));
     }
-    this.presaleDiscountUsd = Number(data.presaleDiscountUsd ?? data.presale_discount_usd ?? calcDiscUsd);
+    this.presaleDiscountUsd = parseNum(data.presaleDiscountUsd ?? data.presale_discount_usd ?? calcDiscUsd, calcDiscUsd);
     const calcPresalePrice = Math.max(0, Number((this.priceUsd - this.presaleDiscountUsd).toFixed(2)));
-    this.presalePriceUsd = Number(data.presalePriceUsd ?? data.presale_price_usd ?? calcPresalePrice);
+    this.presalePriceUsd = parseNum(data.presalePriceUsd ?? data.presale_price_usd ?? calcPresalePrice, calcPresalePrice);
+
+    if (isIncomingData) {
+      const basePresale = this.presalePriceUsd;
+      if (this.pointsCost > 0) {
+        this.maxDiscountUsd = Math.min(basePresale, Number((this.pointsCost / 50).toFixed(2)));
+        this.cashToPayUsd = Math.max(0, Number((basePresale - this.maxDiscountUsd).toFixed(2)));
+        this.maxDiscountPct = basePresale > 0 ? Math.round((this.maxDiscountUsd / basePresale) * 100) : 0;
+      } else {
+        this.maxDiscountUsd = 0;
+        this.maxDiscountPct = 0;
+        this.cashToPayUsd = basePresale;
+      }
+    }
 
     const isDraftInput = Boolean(data.isDraft || data.is_draft || data.status === "PENDING_APPROVAL" || data.status === "PENDING_IMAGE");
     if (isIncomingData && data.status !== "SOLD_OUT" && !isDraftInput) {

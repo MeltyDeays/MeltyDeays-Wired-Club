@@ -900,6 +900,13 @@ export function openProductSpecsModal(rewardId, imgIdx = 0, options = {}) {
   // Banner de precios estilo Temu
   let saleBannerHtml = "";
   if (isIncoming) {
+    const incomingExtraWp = Math.max(0, Number(item.pointsCost || 0));
+    const presaleBase = Number(item.presalePriceUsd ?? presalePrice);
+    const incomingExtraDiscUsd = incomingExtraWp > 0 ? Math.min(presaleBase, Number((incomingExtraWp / 50).toFixed(2))) : 0;
+    const minCashWithExtraWp = Math.max(0, Number((presaleBase - incomingExtraDiscUsd).toFixed(2)));
+    const incomingWpNoteHtml = incomingExtraWp > 0
+      ? `Opcional con puntos: usa hasta <strong>${incomingExtraWp.toLocaleString()} WP</strong> para rebajar <strong>-${formatDualPrice(incomingExtraDiscUsd)}</strong> adicionales (Mín. ${formatDualPrice(minCashWithExtraWp)})`
+      : `Sin descuento extra con WP (0 WP) · Precio directo de preventa (no es gratis)`;
     saleBannerHtml = `
       <div class="haibane-specs-banner" id="haibane-specs-banner-${item.id}">
         <!-- Encabezado Sacro Haibane Renmei -->
@@ -933,7 +940,7 @@ export function openProductSpecsModal(rewardId, imgIdx = 0, options = {}) {
           </div>
           <div class="savings-secondary-line">
             <span class="savings-shield-icon">🛡️</span>
-            <span class="savings-note">0 WP requeridos · Saldo de puntos 100% intacto</span>
+            <span class="savings-note">${incomingWpNoteHtml}</span>
           </div>
         </div>
 
@@ -1133,8 +1140,9 @@ export function openProductSpecsModal(rewardId, imgIdx = 0, options = {}) {
       `;
     }
   } else {
-    const canAffordFreeBanner = user && userPts >= item.pointsCost;
-    saleBannerHtml = `
+    const hasValidFreePts = Number(item.pointsCost) > 0;
+    const canAffordFreeBanner = hasValidFreePts && user && userPts >= item.pointsCost;
+    saleBannerHtml = hasValidFreePts ? `
       <div class="temu-sale-banner" style="background: linear-gradient(135deg, #ecfdf5 0%, #d1fae5 100%); border-color: #34d399;">
         <div class="temu-sale-header" style="color: #065f46;">
           <span>🎁 RECOMPENSA 100% CANJEABLE</span>
@@ -1159,6 +1167,19 @@ export function openProductSpecsModal(rewardId, imgIdx = 0, options = {}) {
             <span>Saldo insuficiente (Tienes ${userPts.toLocaleString()} WP). Te faltan <strong>${(item.pointsCost - userPts).toLocaleString()} WP</strong> para este canje.</span>
           </div>
         ` : '')}
+      </div>
+    ` : `
+      <div class="temu-sale-banner" style="background: linear-gradient(135deg, #f8fafc 0%, #f1f5f9 100%); border-color: #cbd5e1;">
+        <div class="temu-sale-header" style="color: #334155;">
+          <span>🛒 ARTÍCULO DE CATÁLOGO</span>
+          <span class="temu-sale-badge" style="background: #475569; color: #fff;">CONSULTAR</span>
+        </div>
+        <div class="temu-sale-prices-row">
+          <span class="temu-sale-price-curr" style="color: #0f172a;">Consultar en tienda</span>
+        </div>
+        <div class="specs-coin-row" style="font-size: 0.75rem; color: #475569; font-family: var(--font-mono); font-weight: 700; display: flex; align-items: center; gap: 4px; line-height: 1.2;">
+          <span>0 WP = sin canje ni descuento con puntos (no es gratuito).</span>
+        </div>
       </div>
     `;
   }
@@ -1319,8 +1340,11 @@ export function openProductSpecsModal(rewardId, imgIdx = 0, options = {}) {
           `;
         }
       } else {
+        const hasValidFreePts = Number(item.pointsCost) > 0;
         const canAffordFree = user && userPts >= item.pointsCost;
-        if (!user) {
+        if (!hasValidFreePts) {
+          actionBtn = `<button type="button" class="modal-specs-action-btn btn-redeem-disabled" disabled>ℹ️ Consultar en tienda</button>`;
+        } else if (!user) {
           actionBtn = `
             <button type="button" class="modal-specs-action-btn btn-redeem-locked" onclick="closeProductSpecsModal(); openAuthModal('login', 'Inicia sesión para canjear');" title="Inicia sesión para canjear este producto">
               <span class="btn-lock-icon" style="font-size: 1rem; flex-shrink: 0;">🔒</span>
@@ -1871,10 +1895,17 @@ export function renderCatalog(catalog, user) {
     let retailBeforeLabel = "Antes:";
     let retailNowLabel = "¡AHORA:";
 
+    const incomingExtraWp = isIncoming ? Math.max(0, Number(item.pointsCost || 0)) : 0;
+    const incomingExtraDiscUsd = (isIncoming && incomingExtraWp > 0)
+      ? Math.min(presalePrice, Number((incomingExtraWp / 50).toFixed(2)))
+      : 0;
+
     if (isIncoming) {
       temuPriceMain = formatPrice(presalePrice, item.presalePriceNio || Math.round(presalePrice * 37));
       temuPriceOrig = formatPrice(item.priceUsd, item.priceNio, true);
-      temuCoinPillText = `🕊️ PREVENTA (-${presaleDiscPct}% DIRECTO)`;
+      temuCoinPillText = incomingExtraWp > 0
+        ? `🕊️ PREVENTA (-${presaleDiscPct}%) · Hasta -${formatPrice(incomingExtraDiscUsd)} con WP`
+        : `🕊️ PREVENTA (-${presaleDiscPct}% DIRECTO)`;
       retailBeforeLabel = "Antes:";
       retailNowLabel = "¡AHORA EN PREVENTA:";
     } else if (isCombo) {
@@ -1910,11 +1941,20 @@ export function renderCatalog(catalog, user) {
         temuCoinPillText = (maxPct === 0 || maxCapPts === 0) ? "Precio oficial en tienda" : `Hasta -${maxPct}% con WP`;
       }
     } else {
-      temuPriceMain = "GRATIS";
-      temuPriceOrig = item.priceUsd ? formatPrice(item.priceUsd, item.priceNio, true) : "";
-      retailBeforeLabel = item.priceUsd ? "Valor comercial:" : "";
-      retailNowLabel = "¡AHORA:";
-      temuCoinPillText = `${item.pointsCost.toLocaleString()} WP (100% Puntos)`;
+      const hasValidFreePts = Number(item.pointsCost) > 0;
+      if (hasValidFreePts) {
+        temuPriceMain = "GRATIS";
+        temuPriceOrig = item.priceUsd ? formatPrice(item.priceUsd, item.priceNio, true) : "";
+        retailBeforeLabel = item.priceUsd ? "Valor comercial:" : "";
+        retailNowLabel = "¡AHORA:";
+        temuCoinPillText = `${item.pointsCost.toLocaleString()} WP (100% Puntos)`;
+      } else {
+        temuPriceMain = "Consultar en tienda";
+        temuPriceOrig = "";
+        retailBeforeLabel = "";
+        retailNowLabel = "PRECIO:";
+        temuCoinPillText = "Consultar disponibilidad";
+      }
     }
 
     const temuMetaHtml = `
@@ -1963,6 +2003,8 @@ export function renderCatalog(catalog, user) {
       } else {
         btnHtml = `<button class="btn-redeem active-canje" style="background: linear-gradient(135deg, #0284c7, #0369a1);" onclick="event.stopPropagation(); confirmRedeem('${item.id}')">🛒 COMPRAR EN TIENDA</button>`;
       }
+    } else if (!(Number(item.pointsCost) > 0)) {
+      btnHtml = `<button class="btn-redeem out" disabled>ℹ️ Consultar en tienda</button>`;
     } else if (!canAfford) {
       const missing = item.pointsCost - userPts;
       btnHtml = `<button class="btn-redeem locked" onclick="event.stopPropagation(); showToast('Te faltan ${missing.toLocaleString()} WP para este producto', 'info')">🔒 Faltan ${missing.toLocaleString()} WP</button>`;
@@ -2006,7 +2048,7 @@ export function renderCatalog(catalog, user) {
             <span class="pricing-val total" style="color: #b91c1c; font-weight: 900; font-variant-numeric: tabular-nums;">${formatPrice(presalePrice)}!</span>
           </div>
           <div class="pricing-row footnote-row" style="color: #475569; font-size: 0.65rem; margin-top: 3px; line-height: 1.35; display: block; width: 100%; white-space: normal;">
-            <span style="white-space: normal; word-break: break-word; display: block; width: 100%;">✨ Descuento directo de preventa. No requiere puntos Wired.</span>
+            <span style="white-space: normal; word-break: break-word; display: block; width: 100%;">${incomingExtraWp > 0 ? `✨ Precio preventa base. Opcional: usa hasta ${incomingExtraWp.toLocaleString()} WP (-${formatPrice(incomingExtraDiscUsd)} extra).` : "✨ Descuento directo de preventa. Sin descuento extra con WP (0 WP)."}</span>
           </div>
         </div>
       `;
@@ -2207,9 +2249,10 @@ export function renderCatalog(catalog, user) {
         `;
       }
     } else {
+      const hasValidFreePts = Number(item.pointsCost) > 0;
       footerHtml = `
         <div class="reward-footer">
-          <div class="reward-cost">${item.pointsCost.toLocaleString()} <span>WP</span></div>
+          <div class="reward-cost">${hasValidFreePts ? `${item.pointsCost.toLocaleString()} <span>WP</span>` : `<span>Consultar en tienda</span>`}</div>
           ${btnHtml}
         </div>
       `;

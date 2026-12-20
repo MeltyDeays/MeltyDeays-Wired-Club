@@ -222,6 +222,44 @@ let activeProductMode = "FREE_REWARD"; // "FREE_REWARD" | "PARTIAL_DISCOUNT" | "
 let activeProductDiscountPct = 5; // 5% por defecto
 let activeIncomingDiscountType = "PERCENTAGE"; // "PERCENTAGE" | "FIXED_AMOUNT"
 
+function updateProdCostFieldUI(mode) {
+  const lblCost = document.getElementById("lbl-prod-cost");
+  const costInput = document.getElementById("prod-cost");
+  const helper = document.getElementById("prod-cost-helper");
+
+  if (mode === "INCOMING") {
+    if (lblCost) lblCost.textContent = "⚡ DCTO. EXTRA EN PUNTOS (WP)";
+    if (costInput) costInput.placeholder = "0 (Sin dcto. extra WP)";
+    if (helper) helper.textContent = "Opcional sobre el precio ya rebajado en preventa (50 WP = $1 USD). 0 = sin descuento/canje adicional con puntos (el producto NO es gratis).";
+  } else if (mode === "PARTIAL_DISCOUNT") {
+    if (lblCost) lblCost.textContent = "⚡ TOPE CANJE PUNTOS (WP)";
+    if (costInput) costInput.placeholder = "0 (Precio plano)";
+    if (helper) helper.textContent = "Tope de puntos aplicable como rebaja (50 WP = $1 USD). 0 = precio plano sin descuento con WP (no es gratis).";
+  } else if (mode === "COMBO") {
+    if (lblCost) lblCost.innerHTML = '⚡ TOPE CANJE PUNTOS (WP) <span style="font-size: 0.60rem; color: #059669; font-weight: 700;">(CALCULADO)</span>';
+    if (helper) helper.textContent = "Calculado según el tope % del combo. 0 = precio promocional plano sin descuento extra con puntos.";
+  } else {
+    if (lblCost) lblCost.textContent = "⚡ COSTO CANJE (WP)";
+    if (costInput) costInput.placeholder = "820";
+    if (helper) helper.textContent = "Puntos requeridos para canje 100% con Wired Points (debe ser > 0 al publicar).";
+  }
+}
+
+function onProdCostInput(el) {
+  if (el) {
+    const rawStr = String(el.value ?? "").trim();
+    const numVal = parseFloat(rawStr);
+    if (rawStr.startsWith("-") || (rawStr !== "" && Number.isFinite(numVal) && numVal < 0)) {
+      el.value = "";
+      showToast("⚠️ No se permiten números negativos en puntos (WP).", "error");
+    }
+  }
+  const typeVal = document.getElementById("prod-reward-type")?.value || activeProductMode;
+  if (activeProductMode === "INCOMING" || typeVal === "INCOMING") {
+    applyCalculatedIncomingToProduct();
+  }
+}
+
 function setProductPublicationMode(mode) {
   if (mode === "COMBO") {
     if (typeof window.activateComboBuilder === "function") {
@@ -230,6 +268,7 @@ function setProductPublicationMode(mode) {
     return;
   }
 
+  const prevMode = activeProductMode;
   activeProductMode = mode;
   const isFree = mode === "FREE_REWARD";
   const isIncoming = mode === "INCOMING";
@@ -237,6 +276,7 @@ function setProductPublicationMode(mode) {
   if (typeof window.deactivateComboBuilder === "function") {
     window.deactivateComboBuilder();
   }
+  updateProdCostFieldUI(mode);
 
   const badge = document.getElementById("prod-mode-badge");
   const btnFree = document.getElementById("btn-prod-mode-free");
@@ -322,8 +362,10 @@ function setProductPublicationMode(mode) {
   if (isIncoming) {
     const costInput = document.getElementById("prod-cost");
     if (costInput) {
-      costInput.value = "0";
-      costInput.placeholder = "0 WP (Preventa Directa)";
+      if (costInput.value === "" || prevMode !== "INCOMING") {
+        costInput.value = "0";
+      }
+      costInput.placeholder = "0 (Sin dcto. extra WP)";
     }
     const dtInput = document.getElementById("calc-incoming-arrival-datetime");
     if (dtInput && !dtInput.value) {
@@ -525,6 +567,15 @@ function applyCalculatedIncomingToProduct() {
   const discUsdInput = document.getElementById("prod-presale-discount-usd");
   const presalePriceInput = document.getElementById("prod-presale-price-usd");
   const costInput = document.getElementById("prod-cost");
+  const maxPctHidden = document.getElementById("prod-max-discount-pct");
+  const maxUsdHidden = document.getElementById("prod-max-discount-usd");
+  const cashHidden = document.getElementById("prod-cash-to-pay-usd");
+
+  const parsedWp = parseInt(costInput?.value, 10);
+  const extraWp = Number.isFinite(parsedWp) && parsedWp > 0 ? parsedWp : 0;
+  const extraWpDiscountUsd = extraWp > 0 ? Math.min(calc.presalePrice, Number((extraWp / 50).toFixed(2))) : 0;
+  const minCashWithWpUsd = Math.max(0, Number((calc.presalePrice - extraWpDiscountUsd).toFixed(2)));
+  const extraWpPct = calc.presalePrice > 0 ? Math.round((extraWpDiscountUsd / calc.presalePrice) * 100) : 0;
 
   if (typeInput) typeInput.value = "INCOMING";
   if (isIncInput) isIncInput.value = "true";
@@ -537,7 +588,9 @@ function applyCalculatedIncomingToProduct() {
   if (discValInput) discValInput.value = calc.discountVal;
   if (discUsdInput) discUsdInput.value = calc.discountUsd;
   if (presalePriceInput) presalePriceInput.value = calc.presalePrice;
-  if (costInput) costInput.value = "0";
+  if (maxPctHidden) maxPctHidden.value = extraWpPct;
+  if (maxUsdHidden) maxUsdHidden.value = extraWpDiscountUsd;
+  if (cashHidden) cashHidden.value = minCashWithWpUsd;
 
   const summaryPill = document.getElementById("prod-commercial-summary-pill");
   if (summaryPill) {
@@ -545,7 +598,10 @@ function applyCalculatedIncomingToProduct() {
     summaryPill.style.background = "#faf5ff";
     summaryPill.style.borderColor = "#c084fc";
     summaryPill.style.color = "#581c87";
-    summaryPill.innerHTML = `灰羽 <strong>PREVENTA EN CAMINO:</strong> Precio Regular <strong>$${calc.regularPrice.toFixed(2)} USD (C$ ${calc.regularPriceNio.toLocaleString()} NIO)</strong> · Descuento Directo <strong style="color:#059669;">-$${calc.discountUsd.toFixed(2)} USD</strong> · <strong>Cobrar en Preventa: <span style="color:#7e22ce;">$${calc.presalePrice.toFixed(2)} USD / C$ ${calc.presalePriceNio.toLocaleString()} NIO (0 WP)</span></strong>`;
+    const wpDetail = extraWp === 0
+      ? "0 WP (Sin dcto. extra con puntos; no es gratis)"
+      : `Opcional hasta -$${extraWpDiscountUsd.toFixed(2)} USD extra con ${extraWp.toLocaleString()} WP (Mín. $${minCashWithWpUsd.toFixed(2)} USD)`;
+    summaryPill.innerHTML = `灰羽 <strong>PREVENTA EN CAMINO:</strong> Precio Regular <strong>$${calc.regularPrice.toFixed(2)} USD (C$ ${calc.regularPriceNio.toLocaleString()} NIO)</strong> · Descuento Directo <strong style="color:#059669;">-$${calc.discountUsd.toFixed(2)} USD</strong> · <strong>Cobrar en Preventa: <span style="color:#7e22ce;">$${calc.presalePrice.toFixed(2)} USD / C$ ${calc.presalePriceNio.toLocaleString()} NIO · ${wpDetail}</span></strong>`;
   }
 }
 
@@ -811,6 +867,7 @@ if (typeof window !== "undefined") {
   window.recalculateIncomingPresale = recalculateIncomingPresale;
   window.applyCalculatedIncomingToProduct = applyCalculatedIncomingToProduct;
   window.toggleProductCalculatorAccordion = toggleProductCalculatorAccordion;
+  window.onProdCostInput = onProdCostInput;
 }
 
 export {
@@ -821,6 +878,8 @@ export {
   recalculateRewardPoints,
   applyCalculatedPointsToProduct,
   onManualPointsCostChange,
+  updateProdCostFieldUI,
+  onProdCostInput,
   setProductPublicationMode,
   setProductDiscountPreset,
   recalculateProductDiscount,

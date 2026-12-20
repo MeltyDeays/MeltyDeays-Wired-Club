@@ -3,7 +3,7 @@
  */
 import { InvoiceTemplateService } from "../services/InvoiceTemplateService.js";
 import { FirestoreService } from "../services/FirestoreService.js";
-import { setProductPublicationMode, recalculateProductDiscount, setProductDiscountPreset, applyCalculatedDiscountToProduct } from "./AdminCatalogCalculatorView.js";
+import { setProductPublicationMode, recalculateProductDiscount, setProductDiscountPreset, applyCalculatedDiscountToProduct, updateProdCostFieldUI } from "./AdminCatalogCalculatorView.js";
 import { parseQuickDraftPaste, roundToCleanNio } from "../utils/PriceNormalizer.js";
 import {
   setIncomingDiscountType,
@@ -61,6 +61,73 @@ let openSingleDigitalInvoiceModal = () => {};
 let renderTokensTable = () => {};
 let renderAdmin = (m) => { if (vm && typeof vm.notify === "function") vm.notify(); };
 
+const NON_NEGATIVE_NUMERIC_INPUT_IDS = [
+  "prod-cost", "prod-stock", "prod-purchase-price-usd",
+  "calc-prod-price-usd", "calc-prod-weight-lbs", "calc-freight-rate", "calc-ticket-avg-usd",
+  "calc-sale-prod-price-usd", "calc-sale-prod-price-nio", "calc-sale-prod-discount-pct",
+  "calc-sale-prod-cash-nio", "calc-sale-prod-cash-usd",
+  "calc-incoming-price-usd", "calc-incoming-price-nio", "calc-incoming-discount-val",
+  "combo-item-price", "combo-item-residual-price", "combo-item-residual-discount-pct",
+  "combo-promo-price-usd", "combo-max-discount-pct",
+  "approval-purchase-price-usd", "approval-price-usd", "approval-price-nio",
+  "approval-stock", "approval-discount-pct", "approval-incoming-presale-usd",
+  "approval-points-cost", "approval-incoming-points-cost",
+  "release-incoming-stock-input", "release-incoming-price-input"
+];
+
+export function attachNonNegativeInputGuard(el) {
+  if (!el || el._nonNegGuardBound) return;
+  el._nonNegGuardBound = true;
+  if (typeof el.getAttribute === "function" && typeof el.setAttribute === "function" && !el.getAttribute("min")) {
+    el.setAttribute("min", "0");
+  }
+  if (typeof el.addEventListener === "function") {
+    el.addEventListener("keydown", (e) => {
+      if (e && (e.key === "-" || e.key === "Subtract" || e.key === "e" || e.key === "E")) {
+        if (typeof e.preventDefault === "function") e.preventDefault();
+      }
+    });
+    const sanitize = () => {
+      const raw = String(el.value ?? "").trim();
+      if (!raw) return;
+      const num = Number(raw);
+      if (raw.startsWith("-") || (Number.isFinite(num) && num < 0)) {
+        el.value = "";
+        showToast("⚠️ No se permiten números negativos en este campo.", "error");
+      }
+    };
+    el.addEventListener("input", sanitize);
+    el.addEventListener("change", sanitize);
+  }
+}
+
+export function bindNonNegativeNumericGuards() {
+  if (typeof document === "undefined") return;
+  for (const id of NON_NEGATIVE_NUMERIC_INPUT_IDS) {
+    attachNonNegativeInputGuard(document.getElementById(id));
+  }
+}
+
+function validateNonNegativeField(el, label, { allowEmpty = true, mustBePositive = false } = {}) {
+  if (!el) return { ok: true, value: null, empty: true };
+  const raw = String(el.value ?? "").trim();
+  if (raw === "") {
+    if (allowEmpty) return { ok: true, value: null, empty: true };
+    return { ok: false, error: `⚠️ ${label} es obligatorio y debe ser un número válido.` };
+  }
+  const num = Number(raw);
+  if (!Number.isFinite(num)) {
+    return { ok: false, error: `⚠️ ${label} debe ser un número válido.` };
+  }
+  if (num < 0) {
+    return { ok: false, error: `⚠️ ${label} no puede ser negativo.` };
+  }
+  if (mustBePositive && num <= 0) {
+    return { ok: false, error: `⚠️ ${label} debe ser mayor a 0.` };
+  }
+  return { ok: true, value: num, empty: false };
+}
+
 export function initAdminInvoiceBatchView(deps) {
   if (deps) {
     if (deps.vm) vm = deps.vm;
@@ -72,6 +139,8 @@ export function initAdminInvoiceBatchView(deps) {
     if (deps.renderTokensTable) renderTokensTable = deps.renderTokensTable;
     if (deps.renderAdmin) renderAdmin = deps.renderAdmin;
   }
+  bindNonNegativeNumericGuards();
+  bindAdminInvoiceBatchWindowHandlers();
 }
 
 let currentSheetTokens = [];
@@ -260,8 +329,7 @@ export function activateComboBuilder(existingProduct = null) {
   if (wrapTitle) wrapTitle.style.display = "none";
   const lblStock = document.getElementById("lbl-prod-stock");
   if (lblStock) lblStock.textContent = "📦 STOCK DEL COMBO";
-  const lblCost = document.getElementById("lbl-prod-cost");
-  if (lblCost) lblCost.innerHTML = '⚡ COSTO (WP) <span style="font-size: 0.60rem; color: #059669; font-weight: 700;">(CALCULADO)</span>';
+  updateProdCostFieldUI("COMBO");
 
   if (badge) {
     badge.textContent = "MODO: ✨ COMBO FLEXIBLE (N EN 1)";
@@ -401,8 +469,7 @@ export function deactivateComboBuilder() {
   if (wrapTitle) wrapTitle.style.display = "";
   const lblStock = document.getElementById("lbl-prod-stock");
   if (lblStock) lblStock.textContent = "📦 STOCK FÍSICO";
-  const lblCost = document.getElementById("lbl-prod-cost");
-  if (lblCost) lblCost.textContent = "⚡ COSTO (WP)";
+  updateProdCostFieldUI("FREE_REWARD");
 
   const btnCombo = document.getElementById("btn-prod-mode-combo");
   const btnTypeStandard = document.getElementById("btn-prod-type-standard");
@@ -581,16 +648,15 @@ export async function generateComboDescriptionWithAI() {
   }
 }
 
-if (typeof window !== "undefined") {
-  window.generateComboDescriptionWithAI = generateComboDescriptionWithAI;
-}
-
 export function onActiveComboItemChange(field, val) {
   if (!currentComboItems[activeComboItemIndex]) return;
   const item = currentComboItems[activeComboItemIndex];
 
   if (field === "priceUsd" || field === "residualPriceUsd" || field === "residualDiscountPct") {
     const num = parseFloat(val);
+    if (String(val ?? "").trim().startsWith("-") || (Number.isFinite(num) && num < 0)) {
+      showToast("⚠️ No se permiten valores negativos en los artículos del combo.", "error");
+    }
     item[field] = isNaN(num) ? 0 : num;
     if (field === "residualDiscountPct") {
       item.residualMaxDiscountPct = item[field];
@@ -621,11 +687,17 @@ export function syncActiveComboItemFromInputs() {
   const descEl = document.getElementById("combo-item-desc");
 
   if (titleEl) item.title = (titleEl.value || "").trim();
-  if (priceEl) item.priceUsd = Math.max(0, parseFloat(priceEl.value) || 0);
-  if (resPriceEl) item.residualPriceUsd = Math.max(0, parseFloat(resPriceEl.value) || (item.priceUsd || 0));
+  if (priceEl) {
+    const p = parseFloat(priceEl.value);
+    item.priceUsd = Number.isFinite(p) ? p : 0;
+  }
+  if (resPriceEl) {
+    const rp = parseFloat(resPriceEl.value);
+    item.residualPriceUsd = Number.isFinite(rp) ? rp : (item.priceUsd || 0);
+  }
   if (resDiscEl) {
     const rawDisc = parseFloat(resDiscEl.value);
-    const p = Math.max(0, Math.min(100, Number.isNaN(rawDisc) ? 0 : rawDisc));
+    const p = Number.isNaN(rawDisc) ? 0 : Math.min(100, rawDisc);
     item.residualDiscountPct = p;
     item.residualMaxDiscountPct = p;
   }
@@ -896,6 +968,7 @@ export async function applyQuickPasteDraft() {
 
 export function openNewProductModal(options = {}) {
   preloadBgWorker();
+  bindNonNegativeNumericGuards();
   const modal = document.getElementById("modal-new-product");
   if (!modal) return;
   const editIdEl = document.getElementById("prod-edit-id");
@@ -996,6 +1069,7 @@ export function openNewProductModal(options = {}) {
 
 export function openEditProductModal(productId) {
   preloadBgWorker();
+  bindNonNegativeNumericGuards();
   const modal = document.getElementById("modal-new-product");
   if (!modal) return;
   const catalogList = vm?.catalog || window.adminViewModel?.catalog || [];
@@ -1126,7 +1200,12 @@ export function openEditProductModal(productId) {
   const titleInput = document.getElementById("prod-title");
   if (titleInput) titleInput.value = product.title || "";
   const costInput = document.getElementById("prod-cost");
-  if (costInput) costInput.value = isIncoming ? 0 : (product.pointsCost != null ? product.pointsCost : "");
+  if (costInput) {
+    costInput.value = product.pointsCost != null ? product.pointsCost : (isIncoming ? 0 : "");
+  }
+  if (isIncoming) {
+    applyCalculatedIncomingToProduct();
+  }
   const stockInput = document.getElementById("prod-stock");
   if (stockInput) stockInput.value = product.stock != null ? product.stock : 1;
   const descInput = document.getElementById("prod-desc");
@@ -1638,15 +1717,32 @@ export function previewProductImageFromUrl(url) {
 export async function saveProductAdmin(options = {}) {
   const keepAsDraft = Boolean(options && options.keepAsDraft);
   const title = (document.getElementById("prod-title").value || "").trim();
-  const rawCost = document.getElementById("prod-cost")?.value;
-  let pointsCost = parseInt(rawCost, 10);
-  const parsedStock = parseInt(document.getElementById("prod-stock").value, 10);
-  const stock = Math.max(0, Number.isFinite(parsedStock) ? parsedStock : 1);
+  const costEl = document.getElementById("prod-cost");
+  const stockEl = document.getElementById("prod-stock");
   const purchInputEl = document.getElementById("prod-purchase-price-usd");
-  const rawPurchUsd = purchInputEl ? parseFloat(purchInputEl.value) : NaN;
+
+  const stockCheck = validateNonNegativeField(stockEl, "El stock físico", { allowEmpty: false });
+  if (!stockCheck.ok) {
+    showToast(stockCheck.error, "error");
+    return;
+  }
+  const stock = stockEl ? Math.floor(stockCheck.value) : 1;
+
+  const purchCheck = validateNonNegativeField(purchInputEl, "El costo final / unidad", { allowEmpty: true });
+  if (!purchCheck.ok) {
+    showToast(purchCheck.error, "error");
+    return;
+  }
   const resolvedPurchasePriceUsd = purchInputEl
-    ? (Number.isFinite(rawPurchUsd) && rawPurchUsd >= 0 ? Number(rawPurchUsd.toFixed(2)) : 0)
+    ? (!purchCheck.empty ? Number(purchCheck.value.toFixed(2)) : 0)
     : Number(currentEditingDraftMeta?.purchasePriceUsd || 0);
+
+  const costCheck = validateNonNegativeField(costEl, "El campo de puntos (WP)", { allowEmpty: true });
+  if (!costCheck.ok) {
+    showToast(costCheck.error, "error");
+    return;
+  }
+  let pointsCost = !costCheck.empty ? Math.round(costCheck.value) : NaN;
   const description = (document.getElementById("prod-desc").value || "").trim();
 
   // Multi-imágenes: auto-capturar URL pendiente si quedó en el input sin presionar el botón
@@ -1674,6 +1770,20 @@ export async function saveProductAdmin(options = {}) {
   const editId = (document.getElementById("prod-edit-id")?.value || "").trim();
 
   if (activeProductMode === "COMBO") {
+    const comboFieldChecks = [
+      [document.getElementById("combo-item-price"), "El precio en combo del artículo"],
+      [document.getElementById("combo-item-residual-price"), "El precio individual del artículo"],
+      [document.getElementById("combo-item-residual-discount-pct"), "El tope (% OFF) del artículo"],
+      [document.getElementById("combo-promo-price-usd"), "El precio promocional del combo"],
+      [document.getElementById("combo-max-discount-pct"), "El tope de descuento WP del combo"]
+    ];
+    for (const [el, label] of comboFieldChecks) {
+      const chk = validateNonNegativeField(el, label, { allowEmpty: true });
+      if (!chk.ok) {
+        showToast(chk.error, "error");
+        return;
+      }
+    }
     syncActiveComboItemFromInputs();
     if (currentComboItems.length < 2) {
       showToast("⚠️ Un combo flexible requiere al menos 2 artículos.", "error");
@@ -1686,6 +1796,20 @@ export async function saveProductAdmin(options = {}) {
         return;
       }
       const p = parseFloat(it.priceUsd);
+      if (Number.isFinite(p) && p < 0) {
+        showToast(`⚠️ El artículo #${i + 1} (${it.title}) no puede tener precio negativo.`, "error");
+        return;
+      }
+      const rp = parseFloat(it.residualPriceUsd);
+      if (Number.isFinite(rp) && rp < 0) {
+        showToast(`⚠️ El artículo #${i + 1} (${it.title}) no puede tener precio individual negativo.`, "error");
+        return;
+      }
+      const rdp = parseFloat(it.residualDiscountPct ?? it.residualMaxDiscountPct);
+      if (Number.isFinite(rdp) && rdp < 0) {
+        showToast(`⚠️ El artículo #${i + 1} (${it.title}) no puede tener tope de descuento negativo.`, "error");
+        return;
+      }
       if (!keepAsDraft && (isNaN(p) || p <= 0)) {
         showToast(`⚠️ El artículo #${i + 1} (${it.title}) requiere un precio regular mayor a $0 USD.`, "error");
         return;
@@ -1825,6 +1949,18 @@ export async function saveProductAdmin(options = {}) {
   }
 
   if (activeProductMode === "INCOMING") {
+    const incomingFieldChecks = [
+      [document.getElementById("calc-incoming-price-usd"), "El precio de lista ($ USD)"],
+      [document.getElementById("calc-incoming-price-nio"), "El precio de lista (C$ NIO)"],
+      [document.getElementById("calc-incoming-discount-val"), "El descuento de preventa"]
+    ];
+    for (const [el, label] of incomingFieldChecks) {
+      const chk = validateNonNegativeField(el, label, { allowEmpty: true });
+      if (!chk.ok) {
+        showToast(chk.error, "error");
+        return;
+      }
+    }
     const calc = recalculateIncomingPresale();
     if (calc.regularPrice <= 0) {
       showToast("⚠️ Ingresa un precio regular de lista mayor a $0 USD.", "error");
@@ -1839,6 +1975,13 @@ export async function saveProductAdmin(options = {}) {
       showToast("⚠️ Fecha de llegada inválida.", "error");
       return;
     }
+
+    const validIncomingPoints = !costCheck.empty ? Math.round(costCheck.value) : 0;
+    const extraWpDiscountUsd = validIncomingPoints > 0
+      ? Math.min(calc.presalePrice, Number((validIncomingPoints / 50).toFixed(2)))
+      : 0;
+    const minCashWithWpUsd = Math.max(0, Number((calc.presalePrice - extraWpDiscountUsd).toFixed(2)));
+    const extraWpPct = calc.presalePrice > 0 ? Math.round((extraWpDiscountUsd / calc.presalePrice) * 100) : 0;
 
     try {
       const reward = new RewardModel({
@@ -1866,7 +2009,10 @@ export async function saveProductAdmin(options = {}) {
         presaleDiscountUsd: calc.discountUsd,
         presalePriceUsd: calc.presalePrice,
         estimatedArrival: targetDate.toISOString(),
-        pointsCost: 0, // 100% independiente de puntos Wired
+        pointsCost: validIncomingPoints,
+        maxDiscountPct: extraWpPct,
+        maxDiscountUsd: extraWpDiscountUsd,
+        cashToPayUsd: minCashWithWpUsd,
         stock,
         imageUrl,
         images,
@@ -1926,6 +2072,20 @@ export async function saveProductAdmin(options = {}) {
   let cashToPayUsd = 0;
 
   if (rewardType === "PARTIAL_DISCOUNT") {
+    const partialFieldChecks = [
+      [document.getElementById("calc-sale-prod-price-usd"), "El precio de venta ($ USD)"],
+      [document.getElementById("calc-sale-prod-price-nio"), "El precio de venta (C$ NIO)"],
+      [document.getElementById("calc-sale-prod-discount-pct"), "El tope de descuento (%)"],
+      [document.getElementById("calc-sale-prod-cash-usd"), "El monto en caja ($ USD)"],
+      [document.getElementById("calc-sale-prod-cash-nio"), "El monto en caja (C$ NIO)"]
+    ];
+    for (const [el, label] of partialFieldChecks) {
+      const chk = validateNonNegativeField(el, label, { allowEmpty: true });
+      if (!chk.ok) {
+        showToast(chk.error, "error");
+        return;
+      }
+    }
     const calc = recalculateProductDiscount();
     priceUsd = calc.salePrice;
     priceNio = calc.salePriceNio || (parseFloat(document.getElementById("prod-price-nio")?.value) || 0) || Math.round(priceUsd * 37.0);
@@ -2024,6 +2184,7 @@ export async function saveProductAdmin(options = {}) {
 export const saveNewProduct = saveProductAdmin;
 
 export function openReleaseIncomingModal(rewardId) {
+  bindNonNegativeNumericGuards();
   const product = (vm?.catalog || []).find(p => p.id === rewardId);
   const targetIdEl = document.getElementById("release-incoming-target-id");
   const titleEl = document.getElementById("release-incoming-product-title");
@@ -2115,8 +2276,18 @@ export async function executeConfirmReleaseIncoming() {
 
   const stockInput = document.getElementById("release-incoming-stock-input");
   const priceInput = document.getElementById("release-incoming-price-input");
-  const finalStock = Math.max(1, parseInt(stockInput?.value, 10) || 1);
-  const finalPriceUsd = Math.max(0, parseFloat(priceInput?.value) || 0);
+  const stockCheck = validateNonNegativeField(stockInput, "El stock recibido", { allowEmpty: false, mustBePositive: true });
+  if (!stockCheck.ok) {
+    showToast(stockCheck.error, "error");
+    return;
+  }
+  const priceCheck = validateNonNegativeField(priceInput, "El precio general ($ USD)", { allowEmpty: false });
+  if (!priceCheck.ok) {
+    showToast(priceCheck.error, "error");
+    return;
+  }
+  const finalStock = Math.floor(stockCheck.value);
+  const finalPriceUsd = Number(priceCheck.value.toFixed(2));
   const finalPriceNio = Math.round(finalPriceUsd * 37.0);
 
   const confirmBtn = document.getElementById("btn-confirm-release-incoming");
@@ -3426,20 +3597,18 @@ export function findMatchingCatalogProduct(fbItem, catalog = []) {
   return null;
 }
 
-if (typeof window !== "undefined") {
-  window.toggleFbAssistantCheckboxes = function(mode) {
-    fbAssistantActiveListings.forEach((item, idx) => {
-      const chk = document.getElementById(`chk-fb-item-${idx}`);
-      if (!chk) return;
-      if (mode === true) {
-        chk.checked = chk.dataset.isNew === "true";
-      } else if (mode === false) {
-        chk.checked = false;
-      } else if (mode === 'all') {
-        chk.checked = true;
-      }
-    });
-  };
+export function toggleFbAssistantCheckboxes(mode) {
+  fbAssistantActiveListings.forEach((item, idx) => {
+    const chk = document.getElementById(`chk-fb-item-${idx}`);
+    if (!chk) return;
+    if (mode === true) {
+      chk.checked = chk.dataset.isNew === "true";
+    } else if (mode === false) {
+      chk.checked = false;
+    } else if (mode === 'all') {
+      chk.checked = true;
+    }
+  });
 }
 
 export function openFbSyncAssistantModal(customListings = null) {
@@ -4423,17 +4592,23 @@ export function renderApprovalComboItems() {
   listEl.innerHTML = approvalComboItems.map((it, idx) => `
     <div style="display:grid; grid-template-columns: 1fr 82px 26px; gap:4px; align-items:center;">
       <input type="text" value="${String(it.title || "").replace(/"/g, "&quot;")}" oninput="onApprovalComboItemChange(${idx}, 'title', this.value)" placeholder="Nombre ítem #${idx + 1}" class="form-control" style="padding:3px 6px; font-size:0.74rem;">
-      <input type="number" step="0.01" min="0" value="${Number(it.priceUsd || 0).toFixed(2)}" oninput="onApprovalComboItemChange(${idx}, 'priceUsd', this.value)" placeholder="$ USD" class="form-control" style="padding:3px 6px; font-size:0.74rem;">
+      <input type="number" step="0.01" min="0" value="${Number(it.priceUsd || 0).toFixed(2)}" oninput="onApprovalComboItemChange(${idx}, 'priceUsd', this.value)" placeholder="$ USD" class="form-control approval-combo-item-price" style="padding:3px 6px; font-size:0.74rem;">
       <button type="button" onclick="removeApprovalComboItem(${idx})" ${approvalComboItems.length <= 2 ? "disabled" : ""} style="padding:2px; font-size:0.7rem; border:1px solid #fecaca; background:#fef2f2; color:#dc2626; border-radius:4px; cursor:pointer;" title="Quitar ítem">✕</button>
     </div>
   `).join("");
+  if (typeof listEl.querySelectorAll === "function") {
+    listEl.querySelectorAll('input[type="number"]').forEach(el => attachNonNegativeInputGuard(el));
+  }
 }
 
 export function onApprovalComboItemChange(idx, field, val) {
   if (!approvalComboItems[idx]) return;
   if (field === "priceUsd") {
     const num = parseFloat(val);
-    approvalComboItems[idx].priceUsd = isNaN(num) ? 0 : Math.max(0, num);
+    if (String(val ?? "").trim().startsWith("-") || (Number.isFinite(num) && num < 0)) {
+      showToast("⚠️ No se permiten precios negativos en los artículos del combo.", "error");
+    }
+    approvalComboItems[idx].priceUsd = isNaN(num) ? 0 : num;
     approvalComboItems[idx].residualPriceUsd = approvalComboItems[idx].priceUsd;
   } else {
     approvalComboItems[idx][field] = String(val || "");
@@ -4570,9 +4745,16 @@ export function syncApprovalCommercialSummary() {
 
   if (mode === "INCOMING") {
     const presale = Math.max(0, parseFloat(document.getElementById("approval-incoming-presale-usd")?.value) || usd);
+    const rawExtraWp = parseInt(document.getElementById("approval-incoming-points-cost")?.value, 10);
+    const extraWp = Number.isFinite(rawExtraWp) && rawExtraWp > 0 ? rawExtraWp : 0;
+    const extraDiscUsd = extraWp > 0 ? Math.min(presale, Number((extraWp / 50).toFixed(2))) : 0;
     if (priceEl) priceEl.textContent = `Reg: $${usd.toFixed(2)} USD (C$${nio.toLocaleString()})`;
     if (cashEl) cashEl.textContent = `Apartado: $${presale.toFixed(2)} USD`;
-    if (pointsEl) pointsEl.textContent = "0 WP (Preventa EN CAMINO)";
+    if (pointsEl) {
+      pointsEl.textContent = extraWp > 0
+        ? `Opcional hasta ${extraWp.toLocaleString()} WP (-$${extraDiscUsd.toFixed(2)} USD extra)`
+        : "0 WP (Sin dcto. extra; no es gratis)";
+    }
     return;
   }
 
@@ -4600,6 +4782,8 @@ export function openNewProductEditorFromApproval() {
   const discPct = Math.max(0, Math.min(maxPctLimit, Math.round(parseFloat(document.getElementById("approval-discount-pct")?.value) || 0)));
   const presaleUsd = Math.max(0, parseFloat(document.getElementById("approval-incoming-presale-usd")?.value) || priceUsd);
   const arrivalVal = document.getElementById("approval-incoming-arrival")?.value || "";
+  const rawIncPts = parseInt(document.getElementById("approval-incoming-points-cost")?.value, 10);
+  const incomingPtsCost = Number.isFinite(rawIncPts) && rawIncPts > 0 ? rawIncPts : 0;
   const ptsCost = Math.max(0, parseInt(document.getElementById("approval-points-cost")?.value, 10) || 0);
 
   closeModal("modal-fb-approval");
@@ -4652,6 +4836,8 @@ export function openNewProductEditorFromApproval() {
     setIncomingDiscountType("FIXED_AMOUNT");
     const incDiscEl = document.getElementById("calc-incoming-discount-val");
     if (incDiscEl) incDiscEl.value = discUsd.toFixed(2);
+    const costEl = document.getElementById("prod-cost");
+    if (costEl) costEl.value = String(incomingPtsCost);
     recalculateIncomingPresale();
     applyCalculatedIncomingToProduct();
   } else if (mode === "FREE_REWARD") {
@@ -4742,6 +4928,7 @@ export async function openComboBuilderFromDrafts(draftIds = [], onSaved = null) 
 }
 
 export function openApprovalModal(productId) {
+  bindNonNegativeNumericGuards();
   const p = (vm ? vm.catalog : []).find(x => (x.id === productId || x.reward_id === productId));
   if (!p) {
     showToast("No se encontró el producto a aprobar.", "warning");
@@ -4781,6 +4968,7 @@ export function openApprovalModal(productId) {
   const discEl = document.getElementById("approval-discount-pct");
   const incPresaleEl = document.getElementById("approval-incoming-presale-usd");
   const incArrEl = document.getElementById("approval-incoming-arrival");
+  const incPtsEl = document.getElementById("approval-incoming-points-cost");
   const ptsEl = document.getElementById("approval-points-cost");
 
   const sourceRefEl = document.getElementById("approval-source-price-ref");
@@ -4807,6 +4995,7 @@ export function openApprovalModal(productId) {
       incArrEl.value = "";
     }
   }
+  if (incPtsEl) incPtsEl.value = String(p.pointsCost != null && isIncomingProd ? p.pointsCost : 0);
   if (ptsEl) ptsEl.value = String(p.pointsCost || 500);
   approvalComboItems = isComboProd
     ? (p.comboData?.items || []).map((it, idx) => ({
@@ -5161,21 +5350,75 @@ export async function approveAndPublishProduct(productId) {
 
   const modeEl = document.getElementById("approval-reward-type");
   const mode = modeEl ? modeEl.value : (p.rewardType || "PARTIAL_DISCOUNT");
+
+  const approvalFieldChecks = [
+    [document.getElementById("approval-stock"), "El stock"],
+    [document.getElementById("approval-price-usd"), "El precio venta USD"],
+    [document.getElementById("approval-price-nio"), "El precio venta NIO"],
+    [document.getElementById("approval-purchase-price-usd"), "El costo final / unidad"],
+    [document.getElementById("approval-discount-pct"), "El tope WP (%)"]
+  ];
+  if (mode === "INCOMING") {
+    approvalFieldChecks.push(
+      [document.getElementById("approval-incoming-presale-usd"), "El precio rebajado apartado (USD)"],
+      [document.getElementById("approval-incoming-points-cost"), "El descuento extra en puntos (WP)"]
+    );
+  } else if (mode === "FREE_REWARD") {
+    approvalFieldChecks.push(
+      [document.getElementById("approval-points-cost"), "El costo en Wired Points"]
+    );
+  }
+  for (const [el, label] of approvalFieldChecks) {
+    const chk = validateNonNegativeField(el, label, { allowEmpty: true });
+    if (!chk.ok) {
+      showToast(chk.error, "error");
+      return;
+    }
+  }
+  if (mode === "COMBO") {
+    const listEl = document.getElementById("approval-combo-items-list");
+    if (listEl && typeof listEl.querySelectorAll === "function") {
+      const comboNumInputs = listEl.querySelectorAll('input[type="number"]');
+      for (const inp of comboNumInputs) {
+        const chk = validateNonNegativeField(inp, "El precio del artículo del combo", { allowEmpty: true });
+        if (!chk.ok) {
+          showToast(chk.error, "error");
+          return;
+        }
+      }
+    }
+    for (let i = 0; i < approvalComboItems.length; i++) {
+      const it = approvalComboItems[i];
+      if (Number(it.priceUsd) < 0 || Number(it.residualPriceUsd) < 0 || Number(it.residualDiscountPct ?? it.residualMaxDiscountPct ?? 0) < 0) {
+        showToast(`⚠️ El artículo #${i + 1} del combo no puede tener valores negativos.`, "error");
+        return;
+      }
+    }
+  }
+
   const rawStock = parseInt(document.getElementById("approval-stock")?.value, 10);
-  const stock = Math.max(0, Number.isFinite(rawStock) ? rawStock : (p.stock ?? 1));
+  const stock = Number.isFinite(rawStock) ? rawStock : Number(p.stock ?? 1);
+  if (!Number.isFinite(stock) || stock < 0) {
+    showToast("⚠️ El stock no puede ser negativo.", "error");
+    return;
+  }
   const rawPriceUsd = parseFloat(document.getElementById("approval-price-usd")?.value);
-  const priceUsd = Math.max(0, Number((Number.isFinite(rawPriceUsd) ? rawPriceUsd : (Number(p.priceUsd) || 0)).toFixed(2)));
+  const priceUsd = Number((Number.isFinite(rawPriceUsd) ? rawPriceUsd : (Number(p.priceUsd) || 0)).toFixed(2));
   const rawPriceNio = parseFloat(document.getElementById("approval-price-nio")?.value);
-  const priceNio = Math.max(0, Math.round(
+  const priceNio = Math.round(
     (Number.isFinite(rawPriceNio) && rawPriceNio > 0)
       ? rawPriceNio
       : (priceUsd > 0 ? (priceUsd * 37.0) : (Number(p.priceNio) || 0))
-  ));
+  );
   const rawPurchaseUsd = parseFloat(document.getElementById("approval-purchase-price-usd")?.value);
-  const purchasePriceUsd = Math.max(0, Number((Number.isFinite(rawPurchaseUsd) ? rawPurchaseUsd : (Number(p.purchasePriceUsd) || 0)).toFixed(2)));
+  const purchasePriceUsd = Number((Number.isFinite(rawPurchaseUsd) ? rawPurchaseUsd : (Number(p.purchasePriceUsd) || 0)).toFixed(2));
   const rawDiscPct = parseFloat(document.getElementById("approval-discount-pct")?.value);
   const maxPctLimit = mode === "COMBO" ? 80 : 30;
-  const discPct = Math.max(0, Math.min(maxPctLimit, Math.round(Number.isFinite(rawDiscPct) ? rawDiscPct : (Number(p.maxDiscountPct) || 0))));
+  const discPct = Math.min(maxPctLimit, Math.round(Number.isFinite(rawDiscPct) ? rawDiscPct : (Number(p.maxDiscountPct) || 0)));
+  if (priceUsd < 0 || priceNio < 0 || purchasePriceUsd < 0 || discPct < 0) {
+    showToast("⚠️ No se permiten valores negativos al publicar.", "error");
+    return;
+  }
 
   if (mode !== "FREE_REWARD" && priceUsd <= 0) {
     showToast("⚠️ Ingresa manualmente tu precio de venta antes de publicar.", "warning");
@@ -5235,6 +5478,11 @@ export async function approveAndPublishProduct(productId) {
       const presaleUsd = Math.max(0, Number((Number.isFinite(rawPresaleUsd) ? rawPresaleUsd : priceUsd).toFixed(2)));
       const discUsd = Math.max(0, Number((priceUsd - presaleUsd).toFixed(2)));
       const arrivalIso = new Date(document.getElementById("approval-incoming-arrival").value).toISOString();
+      const rawIncPts = parseInt(document.getElementById("approval-incoming-points-cost")?.value, 10);
+      const extraWp = Number.isFinite(rawIncPts) && rawIncPts >= 0 ? rawIncPts : Math.max(0, Number(p.pointsCost || 0));
+      const extraWpDiscUsd = extraWp > 0 ? Math.min(presaleUsd, Number((extraWp / 50).toFixed(2))) : 0;
+      const minCashWithWp = Math.max(0, Number((presaleUsd - extraWpDiscUsd).toFixed(2)));
+      const extraWpPct = presaleUsd > 0 ? Math.round((extraWpDiscUsd / presaleUsd) * 100) : 0;
       Object.assign(updates, {
         rewardType: "INCOMING",
         reward_type: "INCOMING",
@@ -5252,14 +5500,18 @@ export async function approveAndPublishProduct(productId) {
         presaleDiscountUsd: discUsd,
         estimatedArrival: arrivalIso,
         estimated_arrival: arrivalIso,
-        pointsCost: 0,
-        maxDiscountPct: 0,
-        maxDiscountUsd: 0,
-        cashToPayUsd: presaleUsd
+        pointsCost: extraWp,
+        maxDiscountPct: extraWpPct,
+        maxDiscountUsd: extraWpDiscUsd,
+        cashToPayUsd: minCashWithWp
       });
     } else if (mode === "FREE_REWARD") {
       const rawPts = parseInt(document.getElementById("approval-points-cost")?.value, 10);
-      const pts = Math.max(10, Number.isFinite(rawPts) ? rawPts : (p.pointsCost || 500));
+      const pts = Number.isFinite(rawPts) ? rawPts : Number(p.pointsCost || 500);
+      if (!Number.isFinite(pts) || pts <= 0) {
+        showToast("⚠️ El costo en Wired Points debe ser mayor a 0 para canje 100%.", "error");
+        return;
+      }
       Object.assign(updates, {
         rewardType: "FREE_REWARD",
         reward_type: "FREE_REWARD",
@@ -5444,7 +5696,10 @@ export async function approveAllBrandVerifiedProducts() {
   }
 }
 
-if (typeof window !== "undefined") {
+export function bindAdminInvoiceBatchWindowHandlers() {
+  if (typeof window === "undefined") return;
+  window.generateComboDescriptionWithAI = generateComboDescriptionWithAI;
+  window.toggleFbAssistantCheckboxes = toggleFbAssistantCheckboxes;
   window.addComboItemTab = addComboItemTab;
   window.removeComboItemTab = removeComboItemTab;
   window.selectComboItemTab = selectComboItemTab;
@@ -5497,9 +5752,7 @@ if (typeof window !== "undefined") {
   window.openProductInGoogleLens = openProductInGoogleLens;
   window.togglePasteLensInput = togglePasteLensInput;
   window.adoptPastedLensUrl = adoptPastedLensUrl;
-}
-
-if (typeof window !== "undefined") {
   window.autoExpandAdminTextarea = autoExpandAdminTextarea;
   window.handleDescKeydown = handleDescKeydown;
 }
+bindAdminInvoiceBatchWindowHandlers();

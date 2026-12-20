@@ -100,7 +100,8 @@ const testSuites = [
   'tests/verify_combo_price_nowrap_and_label.mjs',
   'tests/verify_desktop_layout_and_scanner_close.mjs',
   'tests/verify_seo_audit_improvements.mjs',
-  'tests/verify_profile_notifications_separation.mjs'
+  'tests/verify_profile_notifications_separation.mjs',
+  'tests/verify_incoming_wp_clarity_and_non_negative.mjs'
 ];
 
 for (const suite of testSuites) {

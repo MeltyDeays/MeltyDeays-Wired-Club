@@ -24,6 +24,7 @@ import {
   recalculateRewardPoints,
   applyCalculatedPointsToProduct,
   onManualPointsCostChange,
+  onProdCostInput,
   setProductPublicationMode,
   setProductDiscountPreset,
   recalculateProductDiscount,
@@ -750,8 +751,13 @@ function renderCatalogTable(catalog) {
                 : `<span class="badge-navi" style="background:#fef3c7; color:#92400e; border:1px solid #fcd34d; font-size:0.68rem;">🏷️ VENTA TOPADA (${p.maxDiscountPct || 5}%)</span>`)
             : `<span class="badge-navi" style="background:#ecfdf5; color:#065f46; border:1px solid #a7f3d0; font-size:0.68rem;">🎁 100% CANJE</span>`)));
 
+    const incomingExtraWp = Math.max(0, Number(p.pointsCost || 0));
+    const incomingExtraDiscUsd = incomingExtraWp > 0
+      ? Math.min(Number(p.presalePriceUsd ?? p.priceUsd ?? 0), Number((incomingExtraWp / 50).toFixed(2)))
+      : 0;
+
     const costDisplay = isIncoming
-      ? `<div style="font-size:0.85rem; font-weight:800; color:#7e22ce;">Preventa: $${(p.presalePriceUsd || 0).toFixed(2)} USD</div><div style="font-size:0.7rem; color:var(--gray-500); text-decoration:line-through;">Reg: $${(p.priceUsd || 0).toFixed(2)} USD (-$${(p.presaleDiscountUsd || 0).toFixed(2)})</div><div style="font-size:0.68rem; color:#059669; font-weight:700;">0 WP (Directo)</div>`
+      ? `<div style="font-size:0.85rem; font-weight:800; color:#7e22ce;">Preventa: $${(p.presalePriceUsd || 0).toFixed(2)} USD</div><div style="font-size:0.7rem; color:var(--gray-500); text-decoration:line-through;">Reg: $${(p.priceUsd || 0).toFixed(2)} USD (-$${(p.presaleDiscountUsd || 0).toFixed(2)})</div>${incomingExtraWp === 0 ? `<div style="font-size:0.68rem; color:#475569; font-weight:700;">0 WP (Sin dcto. extra)</div>` : `<div style="font-size:0.68rem; color:#b45309; font-weight:700;">Hasta ${incomingExtraWp.toLocaleString()} WP extra (-$${incomingExtraDiscUsd.toFixed(2)} USD)</div>`}`
       : (isCombo || isPartial
         ? ((p.maxDiscountPct || 0) === 0 || (p.pointsCost || 0) === 0
             ? `<div style="font-size:0.85rem; font-weight:800; color:#0f172a;">$${(p.priceUsd || 0).toFixed(2)} USD</div><div style="font-size:0.68rem; color:#64748b; font-weight:700;">Precio Plano (0 WP)</div>`
@@ -759,7 +765,9 @@ function renderCatalogTable(catalog) {
         : `<strong style="color:var(--dark);">${p.pointsCost.toLocaleString()} WP</strong>`);
 
     const priceInfo = isIncoming
-      ? `<div style="font-size:0.72rem; font-family:var(--font-mono); color:#7e22ce; margin-top:3px;">Preventa Directa · 🛡️ Sin consumo de puntos Wired</div>`
+      ? (incomingExtraWp === 0
+          ? `<div style="font-size:0.72rem; font-family:var(--font-mono); color:#7e22ce; margin-top:3px;">Preventa Directa · Sin canje extra con puntos (no es gratis)</div>`
+          : `<div style="font-size:0.72rem; font-family:var(--font-mono); color:#7e22ce; margin-top:3px;">Preventa Directa · Opcional hasta ${incomingExtraWp.toLocaleString()} WP extra (-$${incomingExtraDiscUsd.toFixed(2)} USD)</div>`)
       : (isCombo || isPartial
         ? `<div style="font-size:0.72rem; font-family:var(--font-mono); color:var(--dark); margin-top:3px;">Precio: $${(p.priceUsd || 0).toFixed(2)} · <span style="color:#dc2626; font-weight:800;">Cobrar: $${(p.cashToPayUsd || 0).toFixed(2)} USD</span></div>`
         : "");
@@ -1737,6 +1745,7 @@ document.addEventListener("DOMContentLoaded", () => {
   window.setTicketPreset = setTicketPreset;
   window.applyCalculatedPointsToProduct = applyCalculatedPointsToProduct;
   window.onManualPointsCostChange = onManualPointsCostChange;
+  window.onProdCostInput = onProdCostInput;
   const _baseSetProductPublicationMode = setProductPublicationMode;
   window.setProductPublicationMode = function(mode) {
     if (mode === "COMBO") {
