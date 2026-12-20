@@ -2381,8 +2381,8 @@ assert.ok((popupJs.match(/world:\s*"MAIN"/g) || []).length >= 2, "popup.js debe 
     "R3: bloque de extras debe ubicarse justo antes de #btn-scan-store-product"
   );
 
-  assert.ok(/optionalWrap\.style\.display\s*=\s*source\s*===\s*"web_store"\s*\?\s*"flex"\s*:\s*"none"/.test(popupJs), "R1: #store-optional-name-wrap solo visible para web_store");
-  assert.ok(/if\s*\(resolvedSource\s*!==\s*"web_store"\)\s*return\s*""/.test(popupJs), "R1: getActiveStoreOptionalProductName ignora fuentes distintas de web_store");
+  assert.ok(/optionalWrap\.style\.display\s*=\s*"flex";/.test(popupJs), "R1: #store-optional-name-wrap visible para todas las tiendas web (Temu, AliExpress, web_store, etc.)");
+  assert.ok(!/if\s*\(resolvedSource\s*!==\s*"web_store"\)\s*return\s*""/.test(popupJs), "R1: getActiveStoreOptionalProductName aplica a todas las tiendas web");
   assert.ok(popupJs.includes("extras_lista:") && popupJs.includes("titulo:") && popupJs.includes("descripcion_cruda:"), "R3: popup.js envía extras_lista junto con titulo y descripcion_cruda");
   assert.ok(backgroundJs.includes("const effectiveTitle = productName || draft.title") && backgroundJs.includes("extras_lista: extrasList"), "R1/R3: background.js prioriza productName y reenvía extras_lista a /api/groq-copy");
 

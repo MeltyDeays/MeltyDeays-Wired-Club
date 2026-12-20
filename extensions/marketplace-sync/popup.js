@@ -1905,9 +1905,7 @@ export function parseExtrasList(rawValue, isOpen = true) {
     .filter(Boolean);
 }
 
-function getActiveStoreOptionalProductName(source) {
-  const resolvedSource = source || (document.getElementById("store-optional-name-wrap")?.dataset?.source || "");
-  if (resolvedSource !== "web_store") return "";
+function getActiveStoreOptionalProductName() {
   return String(document.getElementById("store-optional-product-name")?.value || "").trim();
 }
 
@@ -1947,7 +1945,7 @@ async function refreshStoreTabDetector() {
     if (urlEl) urlEl.textContent = url.replace(/^https?:\/\//i, "");
     if (badgeEl) badgeEl.textContent = label.toUpperCase();
     if (optionalWrap) {
-      optionalWrap.style.display = source === "web_store" ? "flex" : "none";
+      optionalWrap.style.display = "flex";
       optionalWrap.dataset.source = source;
     }
   } catch (_) {}
