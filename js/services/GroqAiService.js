@@ -68,9 +68,9 @@ ${featureBullets}
  * @param {string} rawDescription Descripción original de Facebook
  * @returns {Promise<string>}
  */
-export async function cleanCatalogDescriptionWithMeta(title, rawDescription = "") {
+export async function cleanCatalogDescriptionWithMeta(title, rawDescription = "", meta = {}) {
   const controller = typeof AbortController === "function" ? new AbortController() : null;
-  const timer = controller ? setTimeout(() => controller.abort(), 12000) : null;
+  const timer = controller ? setTimeout(() => controller.abort(), 22000) : null;
   try {
     const response = await fetch("/api/groq-copy", {
       method: "POST",
@@ -78,7 +78,9 @@ export async function cleanCatalogDescriptionWithMeta(title, rawDescription = ""
       body: JSON.stringify({
         action: "clean-catalog-description",
         title,
-        description: rawDescription
+        description: rawDescription,
+        ...(meta?.brand ? { brand: meta.brand } : {}),
+        ...(meta?.variant ? { variant: meta.variant } : {})
       }),
       ...(controller ? { signal: controller.signal } : {})
     });
@@ -109,8 +111,8 @@ export async function cleanCatalogDescriptionWithMeta(title, rawDescription = ""
   };
 }
 
-export async function cleanCatalogDescription(title, rawDescription = "") {
-  const res = await cleanCatalogDescriptionWithMeta(title, rawDescription);
+export async function cleanCatalogDescription(title, rawDescription = "", meta = {}) {
+  const res = await cleanCatalogDescriptionWithMeta(title, rawDescription, meta);
   return res.catalogDescription;
 }
 

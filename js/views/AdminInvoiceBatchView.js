@@ -1425,11 +1425,40 @@ export function addProductImageUrl() {
   showToast("✓ Imagen agregada desde URL.", "success");
 }
 
+let galleryPersistChain = Promise.resolve();
+function persistEditingGalleryImages(productId, imgs) {
+  const id = String(productId || "").trim();
+  if (!id) return;
+  const clean = Array.isArray(imgs)
+    ? imgs.filter(u => typeof u === "string" && u.trim()).map(u => u.trim())
+    : [];
+  const cover = clean[0] || "";
+  if (Array.isArray(vm?.catalog)) {
+    const target = vm.catalog.find(p => p && String(p.id) === id);
+    if (target) {
+      target.images = [...clean];
+      target.imageUrl = cover;
+      target.image_url = cover;
+      target._galleryCleared = clean.length === 0;
+    }
+  }
+  if (typeof vm?.notify === "function") vm.notify();
+  if (typeof FirestoreService?.updateRewardImages === "function") {
+    // Serializa clics rápidos (X, X, X) para evitar carreras de escritura en Firestore
+    galleryPersistChain = galleryPersistChain
+      .catch(() => {})
+      .then(() => FirestoreService.updateRewardImages(id, [...clean]))
+      .catch(err => console.warn("Error persistiendo galería:", err?.message || err));
+  }
+}
+
 export function removeProductImageAt(index) {
   if (index >= 0 && index < currentProductImages.length) {
     const [removed] = currentProductImages.splice(index, 1);
     excludedProductImages.delete(removed);
     renderProductImagesPreview();
+    const editId = (document.getElementById("prod-edit-id")?.value || "").trim();
+    if (editId) persistEditingGalleryImages(editId, currentProductImages);
     showToast("Imagen eliminada de la lista.", "info");
   }
 }
@@ -1451,6 +1480,8 @@ export function removeExcludedProductImages() {
   currentProductImages = currentProductImages.filter(src => !excludedProductImages.has(src));
   excludedProductImages.clear();
   renderProductImagesPreview();
+  const editId = (document.getElementById("prod-edit-id")?.value || "").trim();
+  if (editId) persistEditingGalleryImages(editId, currentProductImages);
   const removedCount = before - currentProductImages.length;
   showToast(`✓ Se quitaron ${removedCount} foto(s) no marcadas.`, "info");
 }
@@ -1461,6 +1492,8 @@ export function moveProductImage(index, delta) {
   const [item] = currentProductImages.splice(index, 1);
   currentProductImages.splice(target, 0, item);
   renderProductImagesPreview();
+  const editId = (document.getElementById("prod-edit-id")?.value || "").trim();
+  if (editId) persistEditingGalleryImages(editId, currentProductImages);
 }
 
 export function setProductMainImage(index) {
@@ -1469,6 +1502,8 @@ export function setProductMainImage(index) {
     excludedProductImages.delete(item);
     currentProductImages.unshift(item);
     renderProductImagesPreview();
+    const editId = (document.getElementById("prod-edit-id")?.value || "").trim();
+    if (editId) persistEditingGalleryImages(editId, currentProductImages);
     showToast("✓ Imagen designada como portada principal.", "success");
   }
 }
@@ -1550,7 +1585,7 @@ export function renderProductImagesPreview() {
   }).join("");
 }
 
-export function clearProductImageUpload() {
+export function clearProductImageUpload(persistFromUi = false) {
   currentProductImages = [];
   excludedProductImages.clear();
   const fileInput = document.getElementById("prod-file-input");
@@ -1558,6 +1593,10 @@ export function clearProductImageUpload() {
   const urlInput = document.getElementById("prod-img") || document.getElementById("prod-img-url-input");
   if (urlInput) urlInput.value = "";
   renderProductImagesPreview();
+  if (persistFromUi === true) {
+    const editId = (document.getElementById("prod-edit-id")?.value || "").trim();
+    if (editId) persistEditingGalleryImages(editId, currentProductImages);
+  }
 }
 
 export function previewProductImageFromUrl(url) {
@@ -3819,6 +3858,7 @@ function renderApprovalImagesGrid() {
   if (pendingApprovalImages.length === 0) {
     if (dropzoneEl) dropzoneEl.style.display = "block";
     if (containerEl) containerEl.style.display = "none";
+    if (gridEl) gridEl.innerHTML = "";
     if (alertEl) alertEl.style.display = "block";
     if (badgeEl) {
       badgeEl.textContent = "● ESPERANDO FOTOS REALES";
@@ -3898,6 +3938,8 @@ export function removeApprovalImage(index) {
     const [removed] = pendingApprovalImages.splice(index, 1);
     excludedApprovalImages.delete(removed);
     renderApprovalImagesGrid();
+    const productId = (document.getElementById("approval-product-id")?.value || "").trim();
+    if (productId) persistEditingGalleryImages(productId, pendingApprovalImages);
   }
 }
 
@@ -3907,6 +3949,8 @@ export function moveApprovalImage(index, delta) {
   const [item] = pendingApprovalImages.splice(index, 1);
   pendingApprovalImages.splice(target, 0, item);
   renderApprovalImagesGrid();
+  const productId = (document.getElementById("approval-product-id")?.value || "").trim();
+  if (productId) persistEditingGalleryImages(productId, pendingApprovalImages);
 }
 
 export function setApprovalMainImage(index) {
@@ -3915,6 +3959,8 @@ export function setApprovalMainImage(index) {
     excludedApprovalImages.delete(item);
     pendingApprovalImages.unshift(item);
     renderApprovalImagesGrid();
+    const productId = (document.getElementById("approval-product-id")?.value || "").trim();
+    if (productId) persistEditingGalleryImages(productId, pendingApprovalImages);
     showToast("✓ Portada principal actualizada.", "success");
   }
 }
@@ -3932,6 +3978,8 @@ export function removeExcludedApprovalImages() {
   pendingApprovalImages = pendingApprovalImages.filter(src => !excludedApprovalImages.has(src));
   excludedApprovalImages.clear();
   renderApprovalImagesGrid();
+  const productId = (document.getElementById("approval-product-id")?.value || "").trim();
+  if (productId) persistEditingGalleryImages(productId, pendingApprovalImages);
   showToast("✓ Fotos no marcadas removidas.", "info");
 }
 
@@ -4755,10 +4803,11 @@ export function openApprovalModal(productId) {
     p.syncSource === "admin_quick_paste" ||
     String(p.id || "").startsWith("DRAFT-")
   );
+  const hasExplicitImages = Array.isArray(p.images) && p.images.length > 0;
   const rawGalleryImgs = [
-    ...(Array.isArray(p.images) ? p.images : []),
+    ...(hasExplicitImages ? p.images : []),
     ...(p.imageUrl ? [p.imageUrl] : []),
-    ...(Array.isArray(p.fbPhotos) ? p.fbPhotos : [])
+    ...(!hasExplicitImages && !p._galleryCleared && Array.isArray(p.fbPhotos) ? p.fbPhotos : [])
   ].filter((v, i, a) => v && !v.includes("unsplash.com") && a.indexOf(v) === i);
   const hasRealStoreGallery = isStoreDraft && rawGalleryImgs.length > 0;
   currentApprovalHasStoreGallery = hasRealStoreGallery;
@@ -4828,6 +4877,10 @@ export function openApprovalModal(productId) {
       badgeEl.style.borderColor = "#fde68a";
     }
 
+    pendingApprovalImages = [];
+    const existingImgs = Array.isArray(p.images) && p.images.length > 0
+      ? p.images
+      : (p._galleryCleared ? [] : (Array.isArray(p.fbPhotos) ? p.fbPhotos : []));
     if (!p.hasSelectedMold) {
       if (btnConfirm) {
         btnConfirm.disabled = true;
@@ -4835,11 +4888,9 @@ export function openApprovalModal(productId) {
         btnConfirm.style.cursor = "not-allowed";
         btnConfirm.title = "Selecciona cuál de las 6 opciones coincide con el diseño físico de tu producto";
       }
-      const existingFb = (Array.isArray(p.fbPhotos) && p.fbPhotos.length > 0) ? p.fbPhotos : (Array.isArray(p.images) ? p.images : []);
-      pendingApprovalImages = [...existingFb];
+      pendingApprovalImages = [...existingImgs];
     } else if (p.imageUrl && !p.imageUrl.includes("unsplash.com")) {
-      const existingFb = (Array.isArray(p.fbPhotos) && p.fbPhotos.length > 0) ? p.fbPhotos : (Array.isArray(p.images) ? p.images : []);
-      const otherImgs = existingFb.filter(img => img !== p.imageUrl);
+      const otherImgs = existingImgs.filter(img => img !== p.imageUrl);
       pendingApprovalImages = [p.imageUrl, ...otherImgs];
       if (btnConfirm) {
         btnConfirm.disabled = false;

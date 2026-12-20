@@ -136,8 +136,10 @@ export function extractOfficialBrand(candidates = [], rawTitle = "") {
   return "";
 }
 
-const JUNK_IMAGE_REGEX = /(avatar|favicon|logo|badge|flag|payment|visa|mastercard|paypal|sprite|loading|placeholder|blank|1x1|spacer|tracking|pixel|icon[-_]|btn[-_]|banner[-_]promo|coupon|voucher|qr[-_]?code|review[-_]?avatar|headimg|\.svg(?:$|\?)|\.gif(?:$|\?))/i;
+const JUNK_IMAGE_REGEX = /(avatar|favicon|logo|badge|flag|payment|visa|mastercard|paypal|sprite|loading|placeholder|blank|1x1|spacer|tracking|pixel|icon[-_]|btn[-_]|banner[-_]promo|coupon|voucher|qr[-_]?code|review[-_]?avatar|headimg|(?:aimg|commimg)\.kwcdn\.com|\/(?:upload_aimg|upload_commimg|material-put|aftersales)\/|\.svg(?:$|\?)|\.gif(?:$|\?))/i;
 const SPEC_BOILERPLATE_RE = /(?:at the lowest price at temu|check reviews and see what|explore the latest arrivals|high-quality\s*&(?:amp;)?\s*affordable|ready to shop online today|part of our latest|find .* at temu)/i;
+const IRRELEVANT_SPEC_RE = /^(?:origen|pa[ií]s\s+de\s+origen|lugar\s+de\s+origen|origin|place\s+of\s+origin|country(?:\s*\/\s*region)?\s+of\s+origin|qu[ií]mic[oa]\s+de\s+alta\s+preocupaci[oó]n|high[- ]concerned\s+chemical|sustancia\s+qu[ií]mica|certificaci[oó]n|certification|cn\s*\(origen\)|mainland\s+china|china\s+continental|env[ií]o\s+desde|ship\s+from|id\s+del\s+art[ií]culo|item\s+id|sku\s+id|ver\s+todos\s+los\s+detalles|manuales\s+del\s+usuario|informaci[oó]n\s+de\s+la\s+tienda|reportar\s+problema|guardar|copiar)\b/i;
+const CHINA_ORIGIN_VALUE_RE = /(?:^|:\s*)(?:guangdong|zhejiang|shenzhen|fujian|jiangsu|mainland\s+china|china\s+continental)(?:,\s*china)?$/i;
 
 export function normalizeStoreDraftPayload(raw = {}, sourceUrl = "", options = {}) {
   const source = detectStoreSource(sourceUrl || raw.sourceUrl || "");
@@ -190,6 +192,7 @@ export function normalizeStoreDraftPayload(raw = {}, sourceUrl = "", options = {
     const cleaned = String(line || "").replace(/\s+/g, " ").replace(/^[•\-\*▸✓✔]\s*/, "").trim();
     if (cleaned.length < 4 || cleaned.length > 260) continue;
     if (SPEC_BOILERPLATE_RE.test(cleaned)) continue;
+    if (IRRELEVANT_SPEC_RE.test(cleaned) || CHINA_ORIGIN_VALUE_RE.test(cleaned)) continue;
     const key = cleaned.toLowerCase();
     if (seenSpecs.has(key)) continue;
     seenSpecs.add(key);
@@ -299,7 +302,7 @@ export function extractStoreProductFromPage() {
   const isAli = host.includes("aliexpress.");
   const isTemu = host.includes("temu.");
 
-  const junkRe = /(avatar|favicon|logo|badge|flag|payment|visa|mastercard|paypal|sprite|loading|placeholder|blank|1x1|spacer|tracking|pixel|icon[-_]|btn[-_]|banner[-_]promo|coupon|voucher|qr[-_]?code|review[-_]?avatar|headimg|\.svg(?:$|\?)|\.gif(?:$|\?))/i;
+  const junkRe = /(avatar|favicon|logo|badge|flag|payment|visa|mastercard|paypal|sprite|loading|placeholder|blank|1x1|spacer|tracking|pixel|icon[-_]|btn[-_]|banner[-_]promo|coupon|voucher|qr[-_]?code|review[-_]?avatar|headimg|(?:aimg|commimg)\.kwcdn\.com|\/(?:upload_aimg|upload_commimg|material-put|aftersales)\/|\.svg(?:$|\?)|\.gif(?:$|\?))/i;
 
   const cleanText = (val) => String(val || "").replace(/\s+/g, " ").trim();
 
@@ -339,6 +342,8 @@ export function extractStoreProductFromPage() {
 
   const genericSellerRe = /^(?:temu|aliexpress|amazon|ebay|shein|wish|tienda\s+web|web\s+store|official\s+store|tienda\s+oficial|tienda\s+estrella|star\s+shop|star\s+store|velsa|shop\d+|store\d+|seller\d*|vendido\s+por.*|sold\s+by.*)$/i;
   const specBoilerplateRe = /(?:at the lowest price at temu|check reviews and see what|explore the latest arrivals|high-quality\s*&(?:amp;)?\s*affordable|ready to shop online today|part of our latest|find .* at temu)/i;
+  const irrelevantSpecRe = /^(?:origen|pa[ií]s\s+de\s+origen|lugar\s+de\s+origen|origin|place\s+of\s+origin|country(?:\s*\/\s*region)?\s+of\s+origin|qu[ií]mic[oa]\s+de\s+alta\s+preocupaci[oó]n|high[- ]concerned\s+chemical|sustancia\s+qu[ií]mica|certificaci[oó]n|certification|cn\s*\(origen\)|mainland\s+china|china\s+continental|env[ií]o\s+desde|ship\s+from|id\s+del\s+art[ií]culo|item\s+id|sku\s+id|ver\s+todos\s+los\s+detalles|manuales\s+del\s+usuario|informaci[oó]n\s+de\s+la\s+tienda|reportar\s+problema|guardar|copiar)\b/i;
+  const chinaOriginValueRe = /(?:^|:\s*)(?:guangdong|zhejiang|shenzhen|fujian|jiangsu|mainland\s+china|china\s+continental)(?:,\s*china)?$/i;
   const carouselLabelRe = /(?:imagen\s+del\s+producto|product\s+image|foto\s+\d+|slide\s+\d+|\b\d+\s+(?:de|of)\s+\d+\b)/i;
   const videoUrlRe = /\.(?:mp4|m3u8|webm|mov)(?:$|\?)/i;
   const officialHintRe = /(?:tienda\s+oficial\s+de|official\s+store\s+(?:of|by)|visita\s+la\s+tienda\s+de|visit\s+the\s+store\s+of|marca\s*:|brand\s*:|\bmall\b)/i;
@@ -750,8 +755,72 @@ export function extractStoreProductFromPage() {
   const rawTitleFound = titleCandidates.map(cleanText).find(t => t.length >= 3) || "";
   const title = cleanTitleLocal(rawTitleFound) || rawTitleFound;
 
+  // 2a. Leer sección "Detalles del producto" (vive debajo del fold en Temu, sin corte rect.top <= 1050)
+  const detailsSpecs = [];
+  let detailsBrand = "";
+  const DETAILS_HEADING_RE = /^(?:detalles\s+del\s+producto|product\s+details|especificaciones\s+del\s+producto)$/i;
+  const BRAND_KEY_RE = /^(?:marca|brand(?:\s+name)?)$/i;
+  const cleanDetailValue = (v) => cleanText(String(v || "").replace(/(?:^|\s+)copiar$/i, ""));
+  const detailsExcludedRe = 'footer, [class*="recommend"], [class*="interest"], [class*="explore"], [class*="review"], [class*="comment"]';
+  const candidateHeaders = document.querySelectorAll("h2, h3, h4, div, span, p");
+  let detailsChecked = 0;
+  for (const hEl of candidateHeaders) {
+    if (detailsChecked >= 2500) break;
+    detailsChecked++;
+    if (hEl.children && hEl.children.length > 2) continue;
+    const hTxt = cleanText(hEl.textContent);
+    if (!DETAILS_HEADING_RE.test(hTxt)) continue;
+    if (hEl.closest && hEl.closest(detailsExcludedRe)) continue;
+
+    let scope = hEl.parentElement;
+    for (let up = 0; up < 2 && scope && scope !== document.body; up++) {
+      if (cleanText(scope.textContent).length <= 5000) {
+        const nodes = scope.querySelectorAll ? scope.querySelectorAll("div, li, tr, p, span") : [];
+        for (const el of nodes) {
+          if (el === hEl || (el.contains && el.contains(hEl))) continue;
+          if (el.closest && el.closest(detailsExcludedRe)) continue;
+
+          // Caso 1: par clave/valor de 2 hijos (ej. <div><span>Marca</span><span>BEITONG</span></div>)
+          if (el.children && el.children.length === 2) {
+            const k = cleanDetailValue(el.children[0].textContent).replace(/:$/, "");
+            const v = cleanDetailValue(el.children[1].textContent);
+            if (k && v && k.length <= 45 && v.length <= 140 && !DETAILS_HEADING_RE.test(k)) {
+              if (BRAND_KEY_RE.test(k) && !genericSellerRe.test(v) && !detailsBrand) {
+                detailsBrand = v;
+              }
+              detailsSpecs.push(`${k}: ${v}`);
+              continue;
+            }
+          }
+
+          // Caso 2: línea plana "Clave: Valor" (limpiando sufijo "Copiar")
+          if (!el.children || el.children.length <= 1) {
+            const lineTxt = cleanDetailValue(el.textContent);
+            if (lineTxt.length >= 4 && lineTxt.length <= 220 && lineTxt.includes(":")) {
+              const colonIdx = lineTxt.indexOf(":");
+              const k = lineTxt.slice(0, colonIdx).trim();
+              const v = cleanDetailValue(lineTxt.slice(colonIdx + 1));
+              if (k && v && k.length <= 45 && !DETAILS_HEADING_RE.test(k)) {
+                if (BRAND_KEY_RE.test(k) && !genericSellerRe.test(v) && !detailsBrand) {
+                  detailsBrand = v;
+                }
+                detailsSpecs.push(`${k}: ${v}`);
+              }
+            }
+          }
+        }
+        if (detailsSpecs.length > 0 || detailsBrand) break;
+      }
+      scope = scope.parentElement;
+    }
+    if (detailsSpecs.length > 0 || detailsBrand) break;
+  }
+
   // 2b. Marca oficial real (sin confundir con vendedor genérico ni recomendados debajo)
   const brandCandidates = [];
+  if (detailsBrand) {
+    brandCandidates.push(`Marca: ${detailsBrand}`);
+  }
   if (hydratedBrand) {
     brandCandidates.push(`Marca: ${hydratedBrand}`);
   }
@@ -1482,12 +1551,14 @@ export function extractStoreProductFromPage() {
     const txt = cleanText(line).replace(/^[•\-\*▸✓✔]\s*/, "");
     if (txt.length < 4 || txt.length > 260) return;
     if (specBoilerplateRe.test(txt)) return;
+    if (irrelevantSpecRe.test(txt) || chinaOriginValueRe.test(txt)) return;
     const key = txt.toLowerCase();
     if (seenSpecs.has(key)) return;
     seenSpecs.add(key);
     specs.push(txt);
   };
 
+  detailsSpecs.forEach(pushSpec);
   hydratedSpecs.forEach(pushSpec);
 
   if (ldProduct?.description) {

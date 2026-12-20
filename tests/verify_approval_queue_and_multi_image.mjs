@@ -172,7 +172,10 @@ console.log("\n=== SEC 6: REVISIÓN DE BORRADOR TIENDA, PARIDAD COMPLETA Y COMBO
       saveProductAdmin,
       openComboBuilderFromDrafts,
       approveAndPublishProduct,
-      approveAllBrandVerifiedProducts
+      approveAllBrandVerifiedProducts,
+      removeProductImageAt,
+      removeApprovalImage,
+      clearProductImageUpload
     } = await import("../js/views/AdminInvoiceBatchView.js");
     const { AdminViewModel } = await import("../js/viewmodels/AdminViewModel.js");
 
@@ -521,6 +524,94 @@ console.log("\n=== SEC 6: REVISIÓN DE BORRADOR TIENDA, PARIDAD COMPLETA Y COMBO
     const batchPublishedIds = savedPayloads.slice(beforeBatchLen).map(x => x.id);
     assert.ok(!batchPublishedIds.includes("DRAFT-PRICE0"), "D5c: approveAllBrandVerifiedProducts debe omitir borradores con priceUsd <= 0");
     assert.ok(!batchPublishedIds.includes("DRAFT-Z0"), "D5c: approveAllBrandVerifiedProducts debe omitir DRAFT-Z0 en $0");
+
+    // Regresión: eliminar foto en modal de edición persiste al instante en catálogo + FirestoreService.updateRewardImages
+    const origUpdateRewardImages = FirestoreService.updateRewardImages;
+    const persistedGalleryCalls = [];
+    FirestoreService.updateRewardImages = async (id, imgs) => {
+      persistedGalleryCalls.push({ id, images: [...imgs] });
+      return { id, images: [...imgs], imageUrl: imgs[0] || "" };
+    };
+    try {
+      const draftPersist = new RewardModel({
+        id: "DRAFT-PERSIST",
+        title: "Depiladora IPL LEFINEE",
+        isDraft: true,
+        brandVerified: true,
+        status: "PENDING_APPROVAL",
+        rewardType: "PARTIAL_DISCOUNT",
+        priceUsd: 0,
+        images: [
+          "https://img.kwcdn.com/product/p1.jpg",
+          "https://img.kwcdn.com/product/p2.jpg",
+          "https://img.kwcdn.com/product/p3.jpg"
+        ],
+        imageUrl: "https://img.kwcdn.com/product/p1.jpg"
+      });
+      mockVm.catalog.push(draftPersist);
+      openEditProductModal("DRAFT-PERSIST");
+      removeProductImageAt(1);
+      await new Promise(r => setTimeout(r, 15));
+      assert.deepEqual(
+        draftPersist.images,
+        ["https://img.kwcdn.com/product/p1.jpg", "https://img.kwcdn.com/product/p3.jpg"],
+        "removeProductImageAt debe actualizar inmediatamente vm.catalog"
+      );
+      assert.equal(persistedGalleryCalls.length, 1, "Debe persistir en Firestore al eliminar foto");
+      assert.deepEqual(persistedGalleryCalls[0], {
+        id: "DRAFT-PERSIST",
+        images: ["https://img.kwcdn.com/product/p1.jpg", "https://img.kwcdn.com/product/p3.jpg"]
+      });
+
+      // Al cerrar y reabrir modal, la foto eliminada NO debe reaparecer
+      openEditProductModal("DRAFT-PERSIST");
+      const previewHtml = env.doc.getElementById("prod-images-preview-grid")?.innerHTML || "";
+      assert.ok(!previewHtml.includes("p2.jpg"), "Al reabrir modal no debe reaparecer la foto eliminada p2.jpg");
+
+      // clearProductImageUpload() sin argumento (reset de formulario) NO debe sobrescribir la galería en Firestore
+      clearProductImageUpload();
+      await new Promise(r => setTimeout(r, 15));
+      assert.equal(persistedGalleryCalls.length, 1, "clearProductImageUpload() sin persistFromUi=true no debe persistir");
+
+      // Regresión P1: al eliminar o vaciar fotos en openApprovalModal, fbPhotos no debe resucitar al reabrir el modal
+      const draftFbReopen = new RewardModel({
+        id: "DRAFT-FB-REOPEN",
+        title: "Control Genérico Reopen",
+        isDraft: true,
+        brandVerified: false,
+        status: "PENDING_APPROVAL",
+        rewardType: "PARTIAL_DISCOUNT",
+        priceUsd: 20,
+        images: [
+          "https://img.kwcdn.com/product/fb1.jpg",
+          "https://img.kwcdn.com/product/fb2.jpg"
+        ],
+        imageUrl: "https://img.kwcdn.com/product/fb1.jpg",
+        fbPhotos: [
+          "https://img.kwcdn.com/product/fb1.jpg",
+          "https://img.kwcdn.com/product/fb2.jpg"
+        ]
+      });
+      mockVm.catalog.push(draftFbReopen);
+      openApprovalModal("DRAFT-FB-REOPEN");
+      removeApprovalImage(0);
+      await new Promise(r => setTimeout(r, 15));
+      openApprovalModal("DRAFT-FB-REOPEN");
+      const reopenGridHtml = env.doc.getElementById("approval-images-grid")?.innerHTML || "";
+      assert.ok(!reopenGridHtml.includes("fb1.jpg"), "Al reabrir modal de aprobación no debe resucitar fb1.jpg desde fbPhotos");
+      assert.ok(reopenGridHtml.includes("fb2.jpg"), "Debe conservar fb2.jpg restante");
+
+      removeApprovalImage(0);
+      await new Promise(r => setTimeout(r, 15));
+      assert.equal(draftFbReopen._galleryCleared, true, "Vaciar galería debe marcar _galleryCleared = true");
+      assert.deepEqual(draftFbReopen.images, [], "draftFbReopen.images debe quedar vacío");
+      openApprovalModal("DRAFT-FB-REOPEN");
+      const clearedGridHtml = env.doc.getElementById("approval-images-grid")?.innerHTML || "";
+      assert.equal(env.doc.getElementById("approval-images-container")?.style.display, "none", "Contenedor de galería debe quedar oculto tras vaciar");
+      assert.ok(!clearedGridHtml.includes("fb1.jpg") && !clearedGridHtml.includes("fb2.jpg"), "Con galería vaciada, fbPhotos no debe reaparecer al reabrir");
+    } finally {
+      FirestoreService.updateRewardImages = origUpdateRewardImages;
+    }
 
     console.log("  ✓ Revisión real de borrador, paridad completa, transiciones approveAndPublishProduct y edge cases verificados.");
   } finally {

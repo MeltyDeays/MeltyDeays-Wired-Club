@@ -1551,4 +1551,410 @@ assert.ok((popupJs.match(/world:\s*"MAIN"/g) || []).length >= 2, "popup.js debe 
   }
 }
 
+// 12. Regresión: assets decorativos UI de Temu (aimg/commimg/material-put/aftersales) filtrados en scraper, normalizer y saveStoreDraft
+{
+  const origDoc = globalThis.document;
+  const origLoc = globalThis.location;
+  const origWin = globalThis.window;
+  const origFetch = globalThis.fetch;
+
+  const mixedUrls = [
+    "https://img.kwcdn.com/product/fancy/lefinee-main.jpg",
+    "https://img.kwcdn.com/product/fancy/lefinee-side.jpg",
+    "https://aimg.kwcdn.com/upload_aimg/pho/528f2051-88cb-4b14-938c-e33c3a1cddf8.png",
+    "https://commimg.kwcdn.com/upload_commimg/frontpage/415a3faa-d212-4d68-bad3-104ec7cda894.png",
+    "https://aimg.kwcdn.com/upload_aimg/aftersales/0f257800-3b95-405c-b486-bfcd2656d255.png",
+    "https://aimg.kwcdn.com/material-put/21ae960d74/c19e2453-3382-40e7-83e1-be9e9302fb70.png"
+  ];
+
+  globalThis.window = {
+    innerWidth: 1440,
+    rawData: {
+      store: {
+        initDataObj: {
+          goods: {
+            goodsName: "Depiladora IPL LEFINEE",
+            gallery: mixedUrls.map(url => ({ url }))
+          }
+        }
+      }
+    }
+  };
+  globalThis.document = { title: "Depiladora IPL LEFINEE", body: {}, querySelector: () => null, querySelectorAll: () => [] };
+  globalThis.location = { hostname: "www.temu.com", href: "https://www.temu.com/ni/lefinee-ui-filter.html" };
+
+  try {
+    const scraped = extractStoreProductFromPage();
+    assert.deepEqual(scraped.images, [
+      "https://img.kwcdn.com/product/fancy/lefinee-main.jpg",
+      "https://img.kwcdn.com/product/fancy/lefinee-side.jpg"
+    ], "extractStoreProductFromPage debe descartar aimg/commimg/material-put/aftersales");
+
+    const normalized = normalizeStoreDraftPayload({ title: "LEFINEE", images: mixedUrls }, globalThis.location.href, { id: "DRAFT-UIFILT" });
+    assert.deepEqual(normalized.images, [
+      "https://img.kwcdn.com/product/fancy/lefinee-main.jpg",
+      "https://img.kwcdn.com/product/fancy/lefinee-side.jpg"
+    ], "normalizeStoreDraftPayload debe descartar assets decorativos de Temu");
+
+    let savedImgs = null;
+    globalThis.fetch = async (_url, opts) => {
+      const body = JSON.parse(opts.body);
+      savedImgs = body.fields.images.arrayValue.values.map(v => v.stringValue);
+      return { ok: true, json: async () => ({ name: "projects/test/documents/dev_rewards_catalog/DRAFT-UIFILT" }) };
+    };
+    const saved = await saveStoreDraft({ id: "DRAFT-UIFILT", title: "LEFINEE", images: mixedUrls }, "dev_rewards_catalog");
+    assert.deepEqual(saved.images, [
+      "https://img.kwcdn.com/product/fancy/lefinee-main.jpg",
+      "https://img.kwcdn.com/product/fancy/lefinee-side.jpg"
+    ], "saveStoreDraft debe descartar assets decorativos de Temu");
+    assert.deepEqual(savedImgs, saved.images);
+  } finally {
+    globalThis.document = origDoc;
+    globalThis.location = origLoc;
+    globalThis.window = origWin;
+    globalThis.fetch = origFetch;
+  }
+}
+
+// 13. Regresión: eliminar "Origen" / cumplimiento irrelevante e investigación web en /api/groq-copy para BEITONG KP40
+{
+  const kpNorm = normalizeStoreDraftPayload(
+    {
+      title: "Mando Inalámbrico BEITONG KP40",
+      brand: "BEITONG",
+      specs: [
+        "Joysticks: TMR",
+        "Origen: Guangdong, China",
+        "País de origen: China",
+        "Químico de alta preocupación: Ninguno"
+      ]
+    },
+    "https://www.temu.com/ni/beitong-kp40.html",
+    { id: "DRAFT-KP40" }
+  );
+  assert.ok(kpNorm.rawDescription.includes("Joysticks: TMR"), "Debe conservar specs técnicas reales");
+  assert.ok(!/origen|guangdong|qu[ií]mico de alta preocupaci[oó]n/i.test(kpNorm.rawDescription), "Debe filtrar Origen y químico irrelevante");
+
+  const origFetch = globalThis.fetch;
+  const prevGroq = process.env.GROQ_API_KEYS;
+  const prevOpenRouter = process.env.OPENROUTER_API_KEY;
+  process.env.GROQ_API_KEYS = "test-groq-key-local-mock";
+  delete process.env.OPENROUTER_API_KEY;
+
+  let yahooCalled = false;
+  let capturedLlmUserPrompt = "";
+  globalThis.fetch = async (url, opts) => {
+    const u = String(url);
+    if (u.includes("search.yahoo.com")) {
+      yahooCalled = true;
+      return {
+        ok: true,
+        text: async () => '<div class="compText aAbs"><p>BEITONG KP40 features TMR joysticks, mechanical D-pad and buttons, Hall Effect dual-stage triggers, 1000Hz polling rate and smart charging dock support.</p></div>'
+      };
+    }
+    if (u.includes("api.groq.com/openai/v1/chat/completions")) {
+      const body = JSON.parse(opts.body);
+      capturedLlmUserPrompt = body.messages?.[1]?.content || "";
+      return {
+        ok: true,
+        json: async () => ({
+          choices: [{
+            message: {
+              content: JSON.stringify({
+                suggestedTitle: "Mando Gamer Inalámbrico BEITONG KP40",
+                detectedBrand: "BEITONG",
+                catalogDescription: [
+                  "Mando inalámbrico BEITONG KP40 de nivel competitivo para PC, Switch y móvil.",
+                  "• Joysticks: TMR de alta precisión",
+                  "• Cruceta y botones: Interruptores mecánicos",
+                  "• Gatillos: Hall Effect de doble etapa",
+                  "• Tasa de sondeo: 1000Hz",
+                  "• Base de carga: Compatible con base de carga inteligente",
+                  "• Origen: Guangdong, China"
+                ].join("\n")
+              })
+            }
+          }]
+        })
+      };
+    }
+    throw new Error(`Unexpected fetch URL in regression test: ${u}`);
+  };
+
+  try {
+    let statusCode = 0;
+    let payload = null;
+    await groqCopyHandler(
+      {
+        method: "POST",
+        body: {
+          action: "clean-catalog-description",
+          title: "Mando inalámbrico BEITONG KP40",
+          brand: "BEITONG",
+          description: "Conectividad: Bluetooth\nJoysticks: TMR"
+        }
+      },
+      {
+        setHeader: () => {},
+        status: (code) => {
+          statusCode = code;
+          return { json: (d) => { payload = d; }, end: () => {} };
+        }
+      }
+    );
+    assert.equal(statusCode, 200);
+    assert.equal(yahooCalled, true, "Debe consultar snippets web de Yahoo para enriquecer BEITONG KP40");
+    assert.ok(capturedLlmUserPrompt.includes("1000Hz"), "El prompt enviado al LLM debe incluir las notas investigadas en la web");
+    assert.equal(payload.researchUsed, true);
+    assert.ok(payload.catalogDescription.includes("Cruceta y botones: Interruptores mecánicos"));
+    assert.ok(payload.catalogDescription.includes("Gatillos: Hall Effect"));
+    assert.ok(payload.catalogDescription.includes("1000Hz"));
+    assert.ok(!/origen|guangdong/i.test(payload.catalogDescription), "Debe eliminar 'Origen: Guangdong, China' de la respuesta final");
+  } finally {
+    globalThis.fetch = origFetch;
+    if (prevGroq === undefined) delete process.env.GROQ_API_KEYS;
+    else process.env.GROQ_API_KEYS = prevGroq;
+    if (prevOpenRouter === undefined) delete process.env.OPENROUTER_API_KEY;
+    else process.env.OPENROUTER_API_KEY = prevOpenRouter;
+  }
+}
+
+// 14. Regresión: sección "Detalles del producto" debajo de y=1200, gate sin marca (genéricos) y rechazo de modelo hermano KP40 vs KP20
+{
+  const origDoc = globalThis.document;
+  const origLoc = globalThis.location;
+  const origWin = globalThis.window;
+
+  const makeNode = (tag, { text = "", children = [] } = {}) => {
+    const n = {
+      tagName: tag.toUpperCase(),
+      className: "",
+      id: "",
+      textContent: text,
+      children,
+      parentElement: null,
+      getAttribute: () => null,
+      getBoundingClientRect: () => ({ top: 1400, left: 40, width: 800, height: 300, right: 840, bottom: 1700 }),
+      contains(target) { return this === target || this.children.some(c => c.contains?.(target)); },
+      closest: () => null,
+      querySelectorAll(sel) {
+        const out = [];
+        const tags = sel.split(",").map(s => s.trim().toUpperCase());
+        const walk = (x) => {
+          for (const ch of x.children || []) {
+            if (tags.includes(ch.tagName)) out.push(ch);
+            walk(ch);
+          }
+        };
+        walk(this);
+        return out;
+      }
+    };
+    children.forEach(c => { c.parentElement = n; });
+    return n;
+  };
+
+  const heading = makeNode("h3", { text: "Detalles del producto" });
+  const brandCell = makeNode("div", {
+    text: "Marca BEITONG",
+    children: [makeNode("span", { text: "Marca" }), makeNode("span", { text: "BEITONG" })]
+  });
+  const powerLine = makeNode("p", { text: "Modo de alimentación: Carga USB" });
+  const voltLine = makeNode("p", { text: "Voltaje: ≤36 V" });
+  const idLine = makeNode("p", { text: "ID del artículo: 6GM88502W3 Copiar" });
+  const copyBtnCell = makeNode("div", {
+    text: "Spec Copiar",
+    children: [makeNode("span", { text: "Spec" }), makeNode("span", { text: "Copiar" })]
+  });
+  const originLine = makeNode("p", { text: "Origen: Guangdong, China" });
+  const detailsWrap = makeNode("div", {
+    text: "Detalles del producto Marca BEITONG Modo de alimentación: Carga USB Voltaje: ≤36 V ID del artículo: 6GM88502W3 Copiar Spec Copiar Origen: Guangdong, China",
+    children: [heading, brandCell, powerLine, voltLine, idLine, copyBtnCell, originLine]
+  });
+  const bodyWrap = makeNode("body", { children: [detailsWrap] });
+
+  globalThis.document = {
+    title: "Mando inalámbrico",
+    body: bodyWrap,
+    querySelector: () => null,
+    querySelectorAll: (sel) => sel.includes("h2, h3, h4") ? [heading] : []
+  };
+  globalThis.location = { hostname: "www.temu.com", href: "https://www.temu.com/ni/kp20.html" };
+  globalThis.window = { innerWidth: 1440 };
+
+  try {
+    const out = extractStoreProductFromPage();
+    assert.equal(out.detectedBrand, "BEITONG", "Debe extraer Marca: BEITONG desde 'Detalles del producto' debajo del fold");
+    assert.ok(out.specs.some(s => s.includes("Carga USB")), "Debe extraer specs de 'Detalles del producto'");
+    assert.ok(out.specs.some(s => s.includes("≤36 V")), "Debe extraer voltaje desde 'Detalles del producto'");
+    assert.ok(!out.specs.some(s => /id del art[ií]culo|origen|guangdong/i.test(s)), "Debe filtrar ID del artículo y Origen");
+    assert.ok(!out.specs.some(s => /\bcopiar\b/i.test(s)), "No debe emitir 'Spec: Copiar' desde hijo botón Copiar");
+  } finally {
+    globalThis.document = origDoc;
+    globalThis.location = origLoc;
+    globalThis.window = origWin;
+  }
+
+  // Gate sin marca (genérico) + rechazo estricto de modelo hermano KP40 cuando la variante es KP20
+  const origFetch = globalThis.fetch;
+  const prevGroq = process.env.GROQ_API_KEYS;
+  const prevOpenRouter = process.env.OPENROUTER_API_KEY;
+  process.env.GROQ_API_KEYS = "test-groq-key-local-mock";
+  delete process.env.OPENROUTER_API_KEY;
+
+  let yahooCalls = 0;
+  let lastYahooUrl = "";
+  let lastLlmPrompt = "";
+  let lastGroqTools = null;
+
+  globalThis.fetch = async (url, opts) => {
+    const u = String(url);
+    if (u.includes("search.yahoo.com")) {
+      yahooCalls++;
+      lastYahooUrl = u;
+      return {
+        ok: true,
+        text: async () => [
+          '<div class="compText"><p>BEITONG KP40 features optical triggers and motorized grips with 2000Hz exclusive dock.</p></div>',
+          '<div class="compText"><p>BEITONG KP20 wireless controller features TMR joysticks, dual-stage Hall Effect triggers and 1000Hz polling rate.</p></div>'
+        ].join("\n")
+      };
+    }
+    if (u.includes("api.groq.com/openai/v1/chat/completions")) {
+      const body = JSON.parse(opts.body);
+      lastGroqTools = body.tools || null;
+      lastLlmPrompt = body.messages?.[1]?.content || "";
+      return {
+        ok: true,
+        json: async () => ({
+          choices: [{
+            message: {
+              content: JSON.stringify({
+                suggestedTitle: "Producto Limpio",
+                detectedBrand: body.messages?.[1]?.content?.includes("BEITONG") ? "BEITONG" : "",
+                catalogDescription: "Resumen limpio del producto.\n• Alimentación: Carga USB\n• ID del artículo: 6GM88502W3 Copiar\n• Origen: Guangdong, China"
+              })
+            }
+          }]
+        })
+      };
+    }
+    throw new Error(`Unexpected URL: ${u}`);
+  };
+
+  const invokeClean = async (reqBody) => {
+    let statusCode = 0;
+    let payload = null;
+    await groqCopyHandler(
+      { method: "POST", body: reqBody },
+      { setHeader: () => {}, status: (c) => { statusCode = c; return { json: (d) => { payload = d; }, end: () => {} }; } }
+    );
+    return { statusCode, payload };
+  };
+
+  try {
+    // Producto genérico sin marca -> NO debe buscar en la web
+    const genericRes = await invokeClean({
+      action: "clean-catalog-description",
+      title: "Altavoz Magnético Portátil USB",
+      brand: "",
+      description: "Modo de alimentación: Carga USB\nVoltaje: ≤36 V"
+    });
+    assert.equal(genericRes.statusCode, 200);
+    assert.equal(yahooCalls, 0, "No debe consultar la web para productos sin marca/genéricos");
+    assert.equal(lastGroqTools, null, "No debe disparar browser_search para productos genéricos");
+    assert.equal(genericRes.payload.researchUsed, false);
+    assert.ok(!/id del art[ií]culo|origen|guangdong/i.test(genericRes.payload.catalogDescription), "Debe filtrar ID del artículo y Origen en salida IA");
+
+    // Producto con marca y variante KP20 (título menciona KP20 y KP40) -> rechaza snippet KP40 y conserva solo KP20
+    const kp20Res = await invokeClean({
+      action: "clean-catalog-description",
+      title: "Mando Inalámbrico BEITONG KP20 KP40",
+      brand: "BEITONG",
+      variant: "Color: KP20",
+      description: "Joysticks: TMR\nConectividad: Bluetooth"
+    });
+    assert.equal(kp20Res.statusCode, 200);
+    assert.equal(yahooCalls, 1, "Debe consultar Yahoo para marca verificada BEITONG");
+    assert.ok(decodeURIComponent(lastYahooUrl).includes("KP20"), "La consulta web debe fijar el modelo exacto KP20");
+    assert.ok(lastLlmPrompt.includes("KP20 wireless controller"), "Debe inyectar el snippet verificado de KP20");
+    assert.ok(!lastLlmPrompt.includes("motorized grips with 2000Hz"), "Debe rechazar el snippet del modelo hermano KP40");
+    assert.equal(kp20Res.payload.researchUsed, true);
+
+    // NON_MODEL_TOKEN_RE: 2XL / 2PCS no deben tratarse como modelo; X2 sí
+    const sizeRes = await invokeClean({
+      action: "clean-catalog-description",
+      title: "Mando BEITONG 2XL 2PCS X2",
+      brand: "BEITONG",
+      variant: "2XL / 2PCS",
+      description: "Botones mecánicos"
+    });
+    assert.equal(sizeRes.statusCode, 200);
+    const decodedYahoo = decodeURIComponent(lastYahooUrl);
+    assert.ok(decodedYahoo.includes('"X2"'), "Debe detectar X2 como modelo real y no quedar bloqueado por NON_MODEL_TOKEN_RE");
+    assert.ok(!decodedYahoo.includes('"2XL"') && !decodedYahoo.includes('"2PCS"'), "2XL y 2PCS no deben elegirse como código de modelo");
+  } finally {
+    globalThis.fetch = origFetch;
+    if (prevGroq === undefined) delete process.env.GROQ_API_KEYS;
+    else process.env.GROQ_API_KEYS = prevGroq;
+    if (prevOpenRouter === undefined) delete process.env.OPENROUTER_API_KEY;
+    else process.env.OPENROUTER_API_KEY = prevOpenRouter;
+  }
+
+  // MODO 2 con OMNIROUTE_API_KEY sin GROQ/OPENROUTER keys
+  const origFetch2 = globalThis.fetch;
+  const prevEnv2 = {
+    GROQ_API_KEYS: process.env.GROQ_API_KEYS,
+    GROQ_API_KEY: process.env.GROQ_API_KEY,
+    OPENROUTER_API_KEYS: process.env.OPENROUTER_API_KEYS,
+    OPENROUTER_API_KEY: process.env.OPENROUTER_API_KEY,
+    OMNIROUTE_API_KEY: process.env.OMNIROUTE_API_KEY
+  };
+  delete process.env.GROQ_API_KEYS;
+  delete process.env.GROQ_API_KEY;
+  delete process.env.OPENROUTER_API_KEYS;
+  delete process.env.OPENROUTER_API_KEY;
+  process.env.OMNIROUTE_API_KEY = "test-omniroute-key-mock";
+  let omnirouteCalled = false;
+  globalThis.fetch = async (url) => {
+    const u = String(url);
+    if (u.includes("omniroute-ai-gateway-u9zh.onrender.com/v1/chat/completions")) {
+      omnirouteCalled = true;
+      return {
+        ok: true,
+        json: async () => ({
+          choices: [{
+            message: {
+              content: JSON.stringify({
+                marketTitle: "Mando Inalámbrico BEITONG X2 Nuevo",
+                marketDescription: "🎮 Mando Inalámbrico BEITONG X2\n• ⚡ Respuesta rápida",
+                categorySuggestion: "Videojuegos y Consolas",
+                seoTags: ["mando", "beitong", "x2", "gamer", "juigalpa", "nicaragua"]
+              })
+            }
+          }]
+        })
+      };
+    }
+    throw new Error(`Unexpected URL in OmniRoute MODO 2 test: ${u}`);
+  };
+  try {
+    let statusCode = 0;
+    let payload = null;
+    await groqCopyHandler(
+      { method: "POST", body: { title: "Mando BEITONG X2", description: "Control inalámbrico", priceUsd: 25, priceNio: 925 } },
+      { setHeader: () => {}, status: (c) => { statusCode = c; return { json: (d) => { payload = d; }, end: () => {} }; } }
+    );
+    assert.equal(statusCode, 200);
+    assert.equal(omnirouteCalled, true, "MODO 2 debe invocar OmniRoute cuando solo existe OMNIROUTE_API_KEY");
+    assert.equal(payload.aiProvider, "omniroute");
+  } finally {
+    globalThis.fetch = origFetch2;
+    Object.entries(prevEnv2).forEach(([k, v]) => {
+      if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
+    });
+  }
+}
+
 console.log("PASS: store draft importer, flat price, and gallery controls verified.");

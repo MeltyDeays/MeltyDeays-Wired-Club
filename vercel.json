@@ -2,6 +2,11 @@
   "$schema": "https://openapi.vercel.sh/vercel.json",
   "framework": null,
   "outputDirectory": ".",
+  "functions": {
+    "api/groq-copy.js": {
+      "maxDuration": 25
+    }
+  },
   "crons": [
     {
       "path": "/api/sync-facebook",

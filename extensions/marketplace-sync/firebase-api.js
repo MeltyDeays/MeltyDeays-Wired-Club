@@ -56,7 +56,10 @@ export function upgradeImageUrlToMasterHd(url) {
     clean = clean.replace(/\.jpg_\.(avif|webp)$/i, ".jpg").replace(/\.png_\.(avif|webp)$/i, ".png");
   }
 
-  // 2. Temu / KWCDN: goods.jpeg?imageView2/2/w/800/q/70/format/avif -> .jpeg (master 1600px+ sin comprimir)
+  // 2. Temu / KWCDN: descartar assets decorativos (aimg/commimg/material-put/aftersales) y pedir master HD
+  if (/(?:aimg|commimg)\.kwcdn\.com|\/(?:upload_aimg|upload_commimg|material-put|aftersales)\//i.test(clean)) {
+    return "";
+  }
   if (clean.includes("kwcdn.com")) {
     clean = clean.replace(/[?&](?:imageView2|imageMogr2|x-oss-process).*$/i, "");
     if (clean.includes("kwcdn.com/product/")) {

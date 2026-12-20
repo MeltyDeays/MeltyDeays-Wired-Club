@@ -40,6 +40,206 @@ export default async function handler(req, res) {
     .split(",")
     .map(k => k.trim())
     .filter(Boolean);
+  const OMNIROUTE_KEY = String(process.env.OMNIROUTE_API_KEY || "").trim();
+
+  const IRRELEVANT_SPEC_LINE_RE = /^(?:[•\-\*▸✓✔]\s*)?(?:origen|pa[ií]s\s+de\s+origen|lugar\s+de\s+origen|origin|place\s+of\s+origin|country(?:\s*\/\s*region)?\s+of\s+origin|qu[ií]mic[oa]\s+de\s+alta\s+preocupaci[oó]n|high[- ]concerned\s+chemical|sustancia\s+qu[ií]mica|certificaci[oó]n|certification|cn\s*\(origen\)|mainland\s+china|china\s+continental|env[ií]o\s+desde|ship\s+from|id\s+del\s+art[ií]culo|item\s+id|sku\s+id|ver\s+todos\s+los\s+detalles|manuales\s+del\s+usuario|informaci[oó]n\s+de\s+la\s+tienda|reportar\s+problema|guardar|copiar)\b/i;
+  const CHINA_ORIGIN_VALUE_RE = /(?:^|:\s*)(?:guangdong|zhejiang|shenzhen|fujian|jiangsu|mainland\s+china|china\s+continental)(?:,\s*china)?$/i;
+  const NON_MODEL_TOKEN_RE = /^(?:\d+(?:\.\d+)?(?:v|w|hz|khz|mhz|ghz|mah|wh|a|ma|mm|cm|m|g|kg|ml|l|gb|tb|mb|fps|rpm|dpi|db|k|p|hrs?|h|d|s)|(?:2|3|4|5)(?:en|in)1|\d+x[slm]|[2-9]?x[slm]|\d+pcs?|\d+pack|pack\d+|usb\d*|bt\d*|ipx?\d+|rgb|led|lcd|ips|oled|fhd|uhd|hdr\d*|wifi\d*|pd\d*|qc\d*)$/i;
+
+  function isIrrelevantSpecLine(line) {
+    const cleaned = String(line || "").replace(/^[•\-\*▸✓✔]\s*/, "").trim();
+    if (!cleaned) return false;
+    return IRRELEVANT_SPEC_LINE_RE.test(cleaned) || CHINA_ORIGIN_VALUE_RE.test(cleaned);
+  }
+
+  function stripIrrelevantSpecLines(text) {
+    return String(text || "")
+      .split(/\r?\n/)
+      .filter(line => !isIrrelevantSpecLine(line))
+      .join("\n")
+      .replace(/\n{3,}/g, "\n\n")
+      .trim();
+  }
+
+  function extractExactModelCode(cleanTitle = "", variantText = "") {
+    const pickFrom = (src) => {
+      const cleaned = String(src || "").replace(/\b(?:color|talla|size|modelo|model|estilo|style|opci[oó]n|option)\s*:\s*/gi, " ");
+      const re = /\b([A-Za-z]{1,6}[- ]?\d{1,5}[A-Za-z]{0,3}|\d{1,4}[A-Za-z]{1,4}\d{0,3})\b/g;
+      let m;
+      while ((m = re.exec(cleaned)) !== null) {
+        const raw = m[1].replace(/\s+/g, "");
+        if (raw.length < 2 || raw.length > 14) continue;
+        if (NON_MODEL_TOKEN_RE.test(raw)) continue;
+        if (!/[A-Za-z]/.test(raw) || !/\d/.test(raw)) continue;
+        return raw.toUpperCase();
+      }
+      return "";
+    };
+    return pickFrom(variantText) || pickFrom(cleanTitle);
+  }
+
+  function buildProductResearchQuery(cleanTitle = "", detectedBrand = "", variantText = "") {
+    const safeBrand = String(detectedBrand || "").trim();
+    // Gate estricto: productos genéricos/sin marca usan solo los datos reales de la tienda
+    if (!safeBrand || safeBrand.length < 2) {
+      return { query: "", brand: "", exactModel: "" };
+    }
+    const exactModel = extractExactModelCode(cleanTitle, variantText);
+    const modelPrefix = exactModel ? (exactModel.match(/^[A-Z]{1,6}/) || [""])[0] : "";
+    const cleanedWords = String(cleanTitle || "")
+      .replace(/para\s+(?:mujeres|hombres|pc|laptop|ni[ñn]os)(?:\s+y\s+(?:hombres|mujeres))?/gi, " ")
+      .replace(/\b(?:en\s+casa|uso\s+dom[eé]stico|nuevo|original|oferta|env[ií]o|gratis|inal[aá]mbric[oa]|bluetooth|usb|con|para|por|del|las|los|una|uno|the|and|for|with|wireless|wired)\b/gi, " ")
+      .replace(/[^\wÀ-ÿ\-+ ]+/g, " ")
+      .replace(/\s+/g, " ")
+      .trim()
+      .split(" ");
+
+    const extraTokens = [];
+    const seen = new Set([safeBrand.toLowerCase()]);
+    if (exactModel) seen.add(exactModel.toLowerCase());
+    for (const tok of cleanedWords) {
+      if (!tok || tok.length < 3) continue;
+      const low = tok.toLowerCase();
+      if (seen.has(low)) continue;
+      // Descartar códigos hermanos del mismo prefijo en títulos multi-modelo (ej. KP40 cuando la variante es KP20)
+      if (modelPrefix && exactModel && new RegExp(`^${modelPrefix}[- ]?\\d+[A-Za-z]*$`, "i").test(tok) && tok.replace(/[- ]/g, "").toUpperCase() !== exactModel) {
+        continue;
+      }
+      seen.add(low);
+      extraTokens.push(tok);
+      if (extraTokens.length >= 3) break;
+    }
+
+    const parts = [`"${safeBrand}"`];
+    if (exactModel) parts.push(`"${exactModel}"`);
+    parts.push(...extraTokens);
+    return { query: parts.join(" ").trim(), brand: safeBrand, exactModel };
+  }
+
+  function isSnippetMatchingExactProduct(snippet = "", targetBrand = "", exactModel = "") {
+    const txt = String(snippet || "");
+    if (!txt || !targetBrand) return false;
+    if (!txt.toLowerCase().includes(targetBrand.toLowerCase())) return false;
+    if (!exactModel) return true;
+
+    const modelParts = exactModel.match(/^([A-Z]{1,6})[- ]?(\d{1,5})([A-Z]{0,3})$/i);
+    if (!modelParts) {
+      return txt.toLowerCase().includes(exactModel.toLowerCase());
+    }
+    const [, prefix, num, suffix = ""] = modelParts;
+    const esc = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    const exactRe = new RegExp(`\\b${esc(prefix)}[- ]?${esc(num)}${esc(suffix)}\\b`, "gi");
+    const exactMatches = txt.match(exactRe) || [];
+    if (exactMatches.length === 0) return false;
+
+    const siblingRe = new RegExp(`\\b${esc(prefix)}[- ]?(\\d{1,5})[A-Za-z]{0,3}\\b`, "gi");
+    let siblingCount = 0;
+    let m;
+    while ((m = siblingRe.exec(txt)) !== null) {
+      if (m[1] !== num) siblingCount++;
+    }
+    if (siblingCount > exactMatches.length) return false;
+    return true;
+  }
+
+  function decodeHtmlEntities(str = "") {
+    return String(str || "")
+      .replace(/&amp;/g, "&")
+      .replace(/&quot;/g, '"')
+      .replace(/&#x27;|&#39;|&apos;/g, "'")
+      .replace(/&lt;/g, "<")
+      .replace(/&gt;/g, ">")
+      .replace(/&nbsp;/g, " ");
+  }
+
+  async function researchProductSpecs(researchTarget) {
+    const query = typeof researchTarget === "string" ? researchTarget : String(researchTarget?.query || "");
+    const targetBrand = typeof researchTarget === "string" ? "" : String(researchTarget?.brand || "");
+    const exactModel = typeof researchTarget === "string" ? "" : String(researchTarget?.exactModel || "");
+    if (!query || query.length < 3 || !targetBrand) return "";
+
+    const collected = [];
+    const seen = new Set();
+    const pushSnippet = (txt) => {
+      const clean = decodeHtmlEntities(String(txt || "").replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim());
+      if (clean.length < 25) return;
+      if (!isSnippetMatchingExactProduct(clean, targetBrand, exactModel)) return;
+      const key = clean.slice(0, 60).toLowerCase();
+      if (seen.has(key)) return;
+      seen.add(key);
+      collected.push(clean.slice(0, 320));
+    };
+
+    // 1. Búsqueda web rápida sin clave (Yahoo HTML snippets)
+    const yahooCtrl = typeof AbortController === "function" ? new AbortController() : null;
+    const yahooTimer = yahooCtrl ? setTimeout(() => yahooCtrl.abort(), 3500) : null;
+    try {
+      const yahooUrl = `https://search.yahoo.com/search?p=${encodeURIComponent(`${query} specs features`)}`;
+      const yRes = await fetch(yahooUrl, {
+        headers: {
+          "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36",
+          "Accept-Language": "en-US,en;q=0.9,es;q=0.8"
+        },
+        ...(yahooCtrl ? { signal: yahooCtrl.signal } : {})
+      });
+      if (yRes.ok) {
+        const html = await yRes.text();
+        const re = /class="compText[^"]*"[^>]*>([\s\S]*?)<\/div>/gi;
+        let m;
+        while ((m = re.exec(html)) !== null && collected.length < 5) {
+          pushSnippet(m[1]);
+        }
+      }
+    } catch (_) {
+      // Fallo silencioso: pasa al respaldo de Groq browser_search
+    } finally {
+      if (yahooTimer) clearTimeout(yahooTimer);
+    }
+
+    let summary = collected.join("\n").slice(0, 1600);
+
+    // 2. Respaldo con búsqueda web nativa de Groq solo si Yahoo devolvió poco contexto verificado
+    if (summary.length < 220 && GROQ_KEYS.length > 0) {
+      const exactLabel = `${targetBrand}${exactModel ? ` ${exactModel}` : ""}`.trim();
+      const gCtrl = typeof AbortController === "function" ? new AbortController() : null;
+      const gTimer = gCtrl ? setTimeout(() => gCtrl.abort(), 6500) : null;
+      try {
+        const gRes = await fetch("https://api.groq.com/openai/v1/chat/completions", {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            "Authorization": `Bearer ${GROQ_KEYS[0]}`
+          },
+          body: JSON.stringify({
+            model: "openai/gpt-oss-120b",
+            tools: [{ type: "browser_search" }],
+            reasoning_effort: "low",
+            max_tokens: 450,
+            messages: [
+              {
+                role: "user",
+                content: `Give a concise bullet list of verified official hardware and technical specs ONLY for the exact model "${exactLabel}". Do NOT mix specs from sibling or different models. If you cannot verify the exact model, reply exactly "NO_VERIFIED_DATA". No prices, no country of origin.`
+              }
+            ]
+          }),
+          ...(gCtrl ? { signal: gCtrl.signal } : {})
+        });
+        if (gRes.ok) {
+          const gData = await gRes.json();
+          const gText = String(gData?.choices?.[0]?.message?.content || "").replace(/<think>[\s\S]*?<\/think>/gi, "").trim();
+          if (gText.length >= 40 && !/NO_VERIFIED_DATA/i.test(gText) && isSnippetMatchingExactProduct(gText, targetBrand, exactModel)) {
+            summary = gText.slice(0, 1600);
+          }
+        }
+      } catch (_) {
+        // Respaldo silencioso
+      } finally {
+        if (gTimer) clearTimeout(gTimer);
+      }
+    }
+
+    return summary;
+  }
 
   function extractJsonObject(rawText) {
     if (!rawText || typeof rawText !== "string") return null;
@@ -74,7 +274,7 @@ export default async function handler(req, res) {
 
     const invokeProvider = async ({ url, apiKey, model, headers = {}, extra = {} }) => {
       const controller = typeof AbortController === "function" ? new AbortController() : null;
-      const timer = controller ? setTimeout(() => controller.abort(), 8500) : null;
+      const timer = controller ? setTimeout(() => controller.abort(), 10000) : null;
       try {
         const effectiveMaxTokens = extra.reasoning_effort === "low" ? Math.max(maxTokens, 1400) : maxTokens;
         const body = { model, temperature, max_tokens: effectiveMaxTokens, messages, ...extra };
@@ -137,6 +337,15 @@ export default async function handler(req, res) {
       }
     }
 
+    if (OMNIROUTE_KEY) {
+      const out = await invokeProvider({
+        url: "https://omniroute-ai-gateway-u9zh.onrender.com/v1/chat/completions",
+        apiKey: OMNIROUTE_KEY,
+        model: "combo/fast-review"
+      });
+      if (out) return { ...out, provider: "omniroute", model: "combo/fast-review" };
+    }
+
     return null;
   }
 
@@ -173,8 +382,8 @@ export default async function handler(req, res) {
     const cleanRawLines = (description || "")
       .split(/\r?\n/)
       .map(l => l.replace(/^[•\-\*▸✓✔]\s*/, "").trim())
-      .filter(l => l.length >= 5 && !/(sin\s+cargos?\s+por\s+importaci[oó]n|almac[eé]n\s+local|env[ií]o\s+gratis|free\s+shipping|cupon|oferta\s+rel[aá]mpago|whatsapp|inbox)/i.test(l))
-      .slice(0, 8);
+      .filter(l => l.length >= 5 && !isIrrelevantSpecLine(l) && !/(sin\s+cargos?\s+por\s+importaci[oó]n|almac[eé]n\s+local|env[ií]o\s+gratis|free\s+shipping|cupon|oferta\s+rel[aá]mpago|whatsapp|inbox)/i.test(l))
+      .slice(0, 10);
 
     const fallbackBullets = cleanRawLines.length > 0
       ? cleanRawLines.map(l => (l.includes(":") ? `• ${l}` : `• Especificación: ${l}`)).join("\n")
@@ -182,38 +391,51 @@ export default async function handler(req, res) {
 
     const fallbackDesc = `${fallbackSuggestedTitle}${variant ? ` (${variant})` : ""} verificado para miembros The Wired Club.\n${fallbackBullets}`;
 
-    if (GROQ_KEYS.length === 0 && OPENROUTER_KEYS.length === 0) {
+    if (GROQ_KEYS.length === 0 && OPENROUTER_KEYS.length === 0 && !OMNIROUTE_KEY) {
       return res.status(200).json({
         catalogDescription: fallbackDesc,
         suggestedTitle: fallbackSuggestedTitle,
-        detectedBrand: fallbackBrand
+        detectedBrand: fallbackBrand,
+        researchUsed: false
       });
     }
 
+    const researchTarget = buildProductResearchQuery(cleanInputTitle || title, fallbackBrand, variant);
+    const researchNotes = researchTarget.query ? await researchProductSpecs(researchTarget) : "";
+    const exactLabel = researchTarget.brand
+      ? `${researchTarget.brand}${researchTarget.exactModel ? ` ${researchTarget.exactModel}` : ""}`.trim()
+      : "";
+
+    const specsInstruction = researchNotes
+      ? `   - Siguientes líneas: Entre 6 y 10 viñetas técnicas de alto valor con el formato exacto "• Categoría: Detalle técnico", combinando las especificaciones extraídas y los datos verificados de la investigación web estrictamente para "${exactLabel}". NO mezcles características de modelos hermanos u otras variantes.`
+      : `   - Siguientes líneas: Viñetas técnicas claras y bien redactadas en español con el formato exacto "• Categoría: Detalle técnico", utilizando ÚNICAMENTE los datos reales extraídos de la publicación (producto genérico o sin coincidencia exacta verificada).`;
+
     const cleanSystemPrompt = `Eres el catalogador técnico oficial de "MeltyDeays · The Wired Club".
-Tu tarea es normalizar productos importados de tiendas online (Temu, AliExpress, Amazon) o publicaciones informales para nuestro catálogo web en español.
+Tu tarea es normalizar productos de cualquier categoría (gaming, audio, belleza, periféricos, hogar, accesorios, herramientas) para nuestro catálogo web en español.
 
 DEVUELVE ÚNICAMENTE UN OBJETO JSON VÁLIDO con estas 3 claves exactas:
-1. "suggestedTitle": Título comercial, conciso y profesional en español (máx. 80 caracteres) que incluya la marca real si existe (ej: "Depiladora Láser IPL LEFINEE Sapphire Ice"). PROHIBIDO incluir badges de envío, importación, almacén local, días hábiles o promociones.
-2. "detectedBrand": Marca oficial real del producto (ej: "LEFINEE"). Si no aparece LITERAL en los datos enviados, devuelve "" (PROHIBIDO inventar o adivinar marcas; nunca devuelvas "Temu", "AliExpress", "Shop123" ni vendedores genéricos).
+1. "suggestedTitle": Título comercial, conciso y profesional en español (máx. 80 caracteres) que incluya la marca real si existe (ej: "Mando Inalámbrico BEITONG KP20"). PROHIBIDO incluir badges de envío, importación, almacén local, días hábiles o promociones.
+2. "detectedBrand": Marca oficial real del producto (ej: "BEITONG"). Si no aparece LITERAL en los datos enviados, devuelve "" (PROHIBIDO inventar o adivinar marcas; nunca devuelvas "Temu", "AliExpress", "Shop123" ni vendedores genéricos).
 3. "catalogDescription": Ficha técnica en español con la siguiente estructura exacta:
    - Primera línea: Resumen breve, profesional y atractivo del producto.
-   - Siguientes líneas: Viñetas técnicas con el formato exacto "• Categoría: Detalle técnico" combinando las especificaciones reales extraídas y tu conocimiento técnico verificado del producto/marca.
+${specsInstruction}
+   - Prioriza siempre los atributos relevantes de la categoría (ej. en audio: potencia, batería, Bluetooth, controles, resistencia; en gaming/mandos: joysticks, gatillos, cruceta/botones, tasa de sondeo, conectividad, macros/giroscopio y batería/base si están confirmados; en otros equipos: potencia, tecnología, niveles, autonomía, conectividad y compatibilidad).
 
 REGLAS ESTRICTAS:
-- PROHIBIDO inventar marcas, cifras, capacidades, watts, mAh o certificaciones que no estén en los datos o no correspondan con certeza al modelo.
-- ELIMINAR completamente: precios, monedas ($/C$/USD/NIO), teléfonos, enlaces, WhatsApp, lugares de entrega, "Sin cargos por importación", "Almacén local", "Entrega más rápida", "Envío gratis", cupones, ofertas relámpago o reseñas.`;
+- PROHIBIDO inventar marcas, cifras, capacidades, watts, mAh, accesorios o mezclar modelos distintos que no estén en los datos extraídos ni confirmados en la investigación web del modelo exacto.
+- PROHIBIDO incluir: "Origen", "País de origen", "Lugar de origen", "Guangdong", "China", "ID del artículo", "Químico de alta preocupación", "Certificación: CE/FCC", precios, monedas ($/C$/USD/NIO), teléfonos, enlaces, WhatsApp, lugares de entrega, "Sin cargos por importación", "Almacén local", "Entrega más rápida", "Envío gratis", cupones, ofertas relámpago o reseñas.`;
 
     const userContext = [
       `Título crudo: ${cleanInputTitle || title}`,
       brand ? `Marca detectada en tienda: ${brand}` : "",
       variant ? `Variante seleccionada: ${variant}` : "",
-      `Especificaciones y texto extraído:\n${description || cleanInputTitle || title}`
+      `Especificaciones y texto extraído:\n${description || cleanInputTitle || title}`,
+      researchNotes ? `Información técnica investigada en la web para referencia (únicamente usar datos verificados del modelo exacto ${exactLabel}):\n${researchNotes}` : ""
     ].filter(Boolean).join("\n");
 
     const aiRes = await callAiCascade({
       temperature: 0.2,
-      maxTokens: 900,
+      maxTokens: 1200,
       expectJson: true,
       messages: [
         { role: "system", content: cleanSystemPrompt },
@@ -236,19 +458,22 @@ REGLAS ESTRICTAS:
       if (fallbackBrand && !new RegExp(`\\b${fallbackBrand.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\b`, "i").test(aiTitle)) {
         aiTitle = `${aiTitle} ${fallbackBrand}`.trim().slice(0, 120);
       }
+      const cleanedCatalogDesc = stripIrrelevantSpecLines(aiRes.parsed.catalogDescription.trim());
       return res.status(200).json({
-        catalogDescription: aiRes.parsed.catalogDescription.trim(),
+        catalogDescription: cleanedCatalogDesc || fallbackDesc,
         suggestedTitle: aiTitle || fallbackSuggestedTitle,
         detectedBrand: safeBrand,
         aiProvider: aiRes.provider,
-        aiModel: aiRes.model
+        aiModel: aiRes.model,
+        researchUsed: Boolean(researchNotes)
       });
     }
 
     return res.status(200).json({
       catalogDescription: fallbackDesc,
       suggestedTitle: fallbackSuggestedTitle,
-      detectedBrand: fallbackBrand
+      detectedBrand: fallbackBrand,
+      researchUsed: Boolean(researchNotes)
     });
   }
 
@@ -265,7 +490,7 @@ REGLAS ESTRICTAS:
 • Valor: Ahorro exclusivo al adquirir el combo completo.
 • Respaldo: Cada artículo cuenta con su propia garantía MeltyDeays.`;
 
-    if (GROQ_KEYS.length === 0 && OPENROUTER_KEYS.length === 0) {
+    if (GROQ_KEYS.length === 0 && OPENROUTER_KEYS.length === 0 && !OMNIROUTE_KEY) {
       return res.status(200).json({ combinedDescription: fallbackCombined, suggestedComboTitle: fallbackComboTitle });
     }
 
@@ -726,7 +951,7 @@ ${compLines.join("\n")}
   const comboDescription = isComboListing ? buildComboMarketplaceCopyApi(title, comboItems, priceUsd, priceNio) : "";
   const comboTagContext = isComboListing ? "" : description;
 
-  if (GROQ_KEYS.length === 0 && OPENROUTER_KEYS.length === 0) {
+  if (GROQ_KEYS.length === 0 && OPENROUTER_KEYS.length === 0 && !OMNIROUTE_KEY) {
     return res.status(200).json({
       marketTitle: title.slice(0, 75),
       marketDescription: isComboListing ? comboDescription : buildFallbackMarketplaceCopy(title, description),

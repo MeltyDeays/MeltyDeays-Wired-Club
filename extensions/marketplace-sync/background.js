@@ -1651,7 +1651,7 @@ Responde ÚNICAMENTE un objeto JSON válido con las claves: "marketTitle", "comb
           : "https://meltydeays-wired-club.vercel.app/api/groq-copy";
         if (draft.rawDescription && draft.rawDescription.length >= 10) {
           const controller = new AbortController();
-          const timer = setTimeout(() => controller.abort(), 12000);
+          const timer = setTimeout(() => controller.abort(), 22000);
           try {
             const aiRes = await fetch(aiEndpoint, {
               method: "POST",

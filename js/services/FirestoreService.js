@@ -312,6 +312,44 @@ export class FirestoreService {
     return reward;
   }
 
+  static async updateRewardImages(rewardId, images = []) {
+    const id = String(rewardId || "").trim();
+    if (!id) return null;
+    const cleanImages = Array.isArray(images)
+      ? images.filter(u => typeof u === "string" && u.trim()).map(u => u.trim())
+      : [];
+    const cover = cleanImages[0] || "";
+    const now = new Date().toISOString();
+
+    const snap = engine.getSnapshot();
+    if (snap.rewards[id]) {
+      snap.rewards[id].images = [...cleanImages];
+      snap.rewards[id].imageUrl = cover;
+      snap.rewards[id].image_url = cover;
+      snap.rewards[id].updated_at = now;
+      snap.rewards[id].updatedAt = now;
+      engine.saveSnapshot(snap);
+    }
+
+    if (db) {
+      try {
+        await db.collection(getCollectionName("rewards_catalog")).doc(id).set(
+          sanitizeForFirestore({
+            images: cleanImages,
+            imageUrl: cover,
+            image_url: cover,
+            updated_at: now,
+            updatedAt: now
+          }),
+          { merge: true }
+        );
+      } catch (e) {
+        console.warn("Firestore updateRewardImages error:", e.message);
+      }
+    }
+    return { id, images: cleanImages, imageUrl: cover };
+  }
+
   static async deleteReward(rewardId) {
     const snap = engine.getSnapshot();
     delete snap.rewards[rewardId];
