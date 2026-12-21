@@ -196,6 +196,54 @@ const PKG_IFACES = new Set([
   "usbc", "hdmi", "vga", "displayport", "aux", "lightning", "microusb", "ethernet", "xlr", "rca"
 ]);
 
+const PKG_INVARIANT_TOKENS = new Set([
+  "gratis", "menos", "lejos", "plus", "wireless", "bluetooth", "fps", "ips", "abs",
+  "ios", "macos", "windows", "gris", "tres", "dos", "seis", "gas", "usb", "usbc",
+  "microusb", "ghz", "hz", "mah", "rgb", "led", "lcd", "pcs", "aux", "vga", "hdmi",
+  "xlr", "rca", "chasis", "stylus", "status", "bonus", "virus", "campus", "focus",
+  "oasis", "dosis", "crisis", "tesis", "analisis", "tenis", "antes", "despues",
+  "ademas", "entonces", "apenas", "mientras", "detras", "atras", "lunes", "martes",
+  "jueves", "viernes", "bus"
+]);
+
+const PKG_LOANWORD_PLURALS = new Set([
+  "grips", "kits", "sets", "skates", "docks", "leds", "chips", "pads", "packs",
+  "fans", "pins", "clips", "plugs", "hubs", "ports", "slots", "keycaps", "earbuds",
+  "switches", "caps", "stands", "straps", "mounts"
+]);
+
+export function singularizeSpanishToken(rawToken = "") {
+  const tok = String(rawToken || "").trim().toLowerCase();
+  if (!tok || tok.length < 4 || /^\d/.test(tok) || PKG_INVARIANT_TOKENS.has(tok)) {
+    return tok;
+  }
+  if (PKG_LOANWORD_PLURALS.has(tok)) {
+    return tok.slice(0, -1);
+  }
+  if (tok.length >= 5 && tok.endsWith("ces")) {
+    return tok.slice(0, -3) + "z";
+  }
+  if (tok.length >= 6 && tok.endsWith("iones")) {
+    return tok.slice(0, -2);
+  }
+  if (tok.length >= 5 && /[aeiou]des$/.test(tok)) {
+    return tok.slice(0, -2);
+  }
+  if (tok.length >= 5 && /[aeiou]nes$/.test(tok)) {
+    return tok.slice(0, -2);
+  }
+  if (tok.length >= 5 && /[aeiou]res$/.test(tok) && !/(?:rr|br|dr|gr|tr|pr|cr|fr)es$/.test(tok)) {
+    return tok.slice(0, -2);
+  }
+  if (tok.length >= 5 && /[aeiou]les$/.test(tok) && !/(?:ll|bl)es$/.test(tok)) {
+    return tok.slice(0, -2);
+  }
+  if (/[aeiou]s$/.test(tok)) {
+    return tok.slice(0, -1);
+  }
+  return tok;
+}
+
 function normalizePackageItemTokens(rawText = "") {
   const strippedPrefix = String(rawText || "").replace(/^\s*(?:[•▸►✓✔]\s*|[-\*]\s+|\d+[.)]\s+)+/, "").trim();
   const norm = stripSpecMarkdown(strippedPrefix)
@@ -214,19 +262,23 @@ function normalizePackageItemTokens(rawText = "") {
   const coreSet = new Set();
   const numSet = new Set();
   const ifaceSet = new Set();
+  const singularTokens = [];
 
   for (const tok of norm.split(/\s+/).filter(Boolean)) {
     if (PKG_STOPWORDS.has(tok)) continue;
     if (tok === "2.4ghz") {
       canonSet.add("2.4");
       canonSet.add("ghz");
+      singularTokens.push("2.4", "ghz");
       continue;
     }
     const cleanTok = tok.replace(/^\.+|\.+$/g, "");
     if (!cleanTok) continue;
-    const mapped = PKG_SYNONYMS.get(cleanTok) || cleanTok;
+    const singularTok = singularizeSpanishToken(cleanTok);
+    singularTokens.push(singularTok);
+    const mapped = PKG_SYNONYMS.get(cleanTok) || PKG_SYNONYMS.get(singularTok) || singularTok;
     canonSet.add(mapped);
-    if (!PKG_QUALIFIERS.has(cleanTok) && !PKG_QUALIFIERS.has(mapped)) {
+    if (!PKG_QUALIFIERS.has(cleanTok) && !PKG_QUALIFIERS.has(singularTok) && !PKG_QUALIFIERS.has(mapped)) {
       coreSet.add(mapped);
     }
     if (PKG_IFACES.has(cleanTok)) ifaceSet.add(cleanTok);
@@ -234,7 +286,8 @@ function normalizePackageItemTokens(rawText = "") {
       numSet.add(cleanTok);
     }
   }
-  return { norm, canonSet, coreSet: coreSet.size > 0 ? coreSet : canonSet, numSet, ifaceSet };
+  const bulletKey = singularTokens.length > 0 ? Array.from(new Set(singularTokens)).sort().join("|") : norm;
+  return { norm, bulletKey, canonSet, coreSet: coreSet.size > 0 ? coreSet : canonSet, numSet, ifaceSet };
 }
 
 function arePackageEntriesEquivalent(aText = "", bText = "") {
@@ -271,6 +324,7 @@ export function classifyProductSpecs(specs = []) {
   let inPackageSection = false;
   let sectionIndex = 0;
   let packageOutIndices = [];
+  const nonPkgBulletMap = new Map();
   for (const rawSpec of Array.isArray(specs) ? specs : []) {
     const entry = classifySpecLine(rawSpec, { inPackageSection, sectionIndex });
     if (entry.kind === "empty") continue;
@@ -294,6 +348,22 @@ export function classifyProductSpecs(specs = []) {
         continue;
       }
       packageOutIndices.push(out.length);
+    } else if (!inPackageSection && entry.kind !== "alert") {
+      const key = normalizePackageItemTokens(entry.text).bulletKey;
+      if (key) {
+        if (nonPkgBulletMap.has(key)) {
+          const prevOutIdx = nonPkgBulletMap.get(key);
+          if (scorePackageEntryText(entry.text) > scorePackageEntryText(out[prevOutIdx]?.text)) {
+            const prevIcon = out[prevOutIdx].icon;
+            out[prevOutIdx] = {
+              ...entry,
+              icon: entry.icon && entry.icon !== "▸" && entry.icon !== "✦" ? entry.icon : (prevIcon || entry.icon)
+            };
+          }
+          continue;
+        }
+        nonPkgBulletMap.set(key, out.length);
+      }
     }
     out.push(entry);
   }

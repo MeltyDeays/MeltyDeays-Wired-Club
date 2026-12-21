@@ -1,5 +1,53 @@
 /* Vercel Serverless Function: Generación de Copy y Fichas Facebook Marketplace con Groq LLM */
 
+const SPANISH_INVARIANT_TOKENS = new Set([
+  "gratis", "menos", "lejos", "plus", "wireless", "bluetooth", "fps", "ips", "abs",
+  "ios", "macos", "windows", "gris", "tres", "dos", "seis", "gas", "usb", "usbc",
+  "microusb", "ghz", "hz", "mah", "rgb", "led", "lcd", "pcs", "aux", "vga", "hdmi",
+  "xlr", "rca", "chasis", "stylus", "status", "bonus", "virus", "campus", "focus",
+  "oasis", "dosis", "crisis", "tesis", "analisis", "tenis", "antes", "despues",
+  "ademas", "entonces", "apenas", "mientras", "detras", "atras", "lunes", "martes",
+  "jueves", "viernes", "bus"
+]);
+
+const LOANWORD_PLURAL_TOKENS = new Set([
+  "grips", "kits", "sets", "skates", "docks", "leds", "chips", "pads", "packs",
+  "fans", "pins", "clips", "plugs", "hubs", "ports", "slots", "keycaps", "earbuds",
+  "switches", "caps", "stands", "straps", "mounts"
+]);
+
+export function singularizeSpanishToken(rawToken = "") {
+  const tok = String(rawToken || "").trim().toLowerCase();
+  if (!tok || tok.length < 4 || /^\d/.test(tok) || SPANISH_INVARIANT_TOKENS.has(tok)) {
+    return tok;
+  }
+  if (LOANWORD_PLURAL_TOKENS.has(tok)) {
+    return tok.slice(0, -1);
+  }
+  if (tok.length >= 5 && tok.endsWith("ces")) {
+    return tok.slice(0, -3) + "z";
+  }
+  if (tok.length >= 6 && tok.endsWith("iones")) {
+    return tok.slice(0, -2);
+  }
+  if (tok.length >= 5 && /[aeiou]des$/.test(tok)) {
+    return tok.slice(0, -2);
+  }
+  if (tok.length >= 5 && /[aeiou]nes$/.test(tok)) {
+    return tok.slice(0, -2);
+  }
+  if (tok.length >= 5 && /[aeiou]res$/.test(tok) && !/(?:rr|br|dr|gr|tr|pr|cr|fr)es$/.test(tok)) {
+    return tok.slice(0, -2);
+  }
+  if (tok.length >= 5 && /[aeiou]les$/.test(tok) && !/(?:ll|bl)es$/.test(tok)) {
+    return tok.slice(0, -2);
+  }
+  if (/[aeiou]s$/.test(tok)) {
+    return tok.slice(0, -1);
+  }
+  return tok;
+}
+
 const ACCESSORY_STOPWORDS = new Set([
   "de", "del", "para", "con", "en", "la", "el", "los", "las",
   "un", "una", "unos", "unas", "y", "o", "por", "sin", "al",
@@ -117,9 +165,14 @@ function tokenizeAccessoryInfo(rawText = "") {
     }
     const cleanTok = tok.replace(/^\.+|\.+$/g, "");
     if (!cleanTok) continue;
-    const mapped = ACCESSORY_SYNONYM_MAP.get(cleanTok) || cleanTok;
+    const singularTok = singularizeSpanishToken(cleanTok);
+    const mapped = ACCESSORY_SYNONYM_MAP.get(cleanTok) || ACCESSORY_SYNONYM_MAP.get(singularTok) || singularTok;
     canonSet.add(mapped);
-    if (!ACCESSORY_QUALIFIER_TOKENS.has(cleanTok) && !ACCESSORY_QUALIFIER_TOKENS.has(mapped)) {
+    if (
+      !ACCESSORY_QUALIFIER_TOKENS.has(cleanTok) &&
+      !ACCESSORY_QUALIFIER_TOKENS.has(singularTok) &&
+      !ACCESSORY_QUALIFIER_TOKENS.has(mapped)
+    ) {
       coreSet.add(mapped);
     }
     if (INTERFACE_QUALIFIER_TOKENS.has(cleanTok)) {
@@ -257,6 +310,116 @@ export function deduplicatePackageLines(lines = []) {
 const PKG_HEADER_LINE_RE = /^(?:[•\-\*▸✓✔]\s*)?(?:📦\s*)?(?:\*\*)?Contenido\s+del\s+paquete\s*:?(?:\*\*)?$/i;
 const SUBGROUP_BOLD_LINE_RE = /^(?:\*\*[^*]+\*\*(?:\s+y\s+\*\*[^*]+\*\*)?:?|__[^_]+__:?)$/i;
 const HAS_PKG_HINT_RE = /\b(?:incluye|contenido\s+del\s+paquete|en\s+la\s+caja|paquete\s+incluye|package\s+includes?|in\s+the\s+box|viene\s+con|trae)\b/i;
+const BULLET_PREFIX_LINE_RE = /^(?:[•\-\*▸►✓✔]\s+|\d+[.)]\s+)/;
+const EMOJI_PREFIX_LINE_RE = /^(?:\p{Extended_Pictographic}|\uFE0F|\u200D|[\u2600-\u27BF])+\s+\S/u;
+const ALERT_LINE_RE = /^⚠️\s*Revisar\s+en\s+im[aá]genes\s*:/i;
+const SECTION_TITLE_COLON_RE = /^(?:(?:\p{Extended_Pictographic}|\uFE0F|\u200D|[\u2600-\u27BF])+\s+)?[A-ZÁÉÍÓÚÑ0-9\s&·()/-]{4,64}:$/u;
+const COMBO_META_LINE_RE = /^(?:[1-6]️⃣\s+\S|📦\s*PACK\s+COMBO\b|💵\s|🔥\s)/u;
+
+function buildBulletCanonicalKey(rawLine = "") {
+  const norm = normalizeAccessoryText(rawLine);
+  if (!norm) return "";
+  const tokens = [];
+  for (const tok of norm.split(/\s+/).filter(Boolean)) {
+    if (ACCESSORY_STOPWORDS.has(tok)) continue;
+    if (tok === "2.4ghz") {
+      tokens.push("2.4", "ghz");
+      continue;
+    }
+    const cleanTok = tok.replace(/^\.+|\.+$/g, "");
+    if (!cleanTok) continue;
+    tokens.push(singularizeSpanishToken(cleanTok));
+  }
+  if (tokens.length === 0) return norm;
+  return Array.from(new Set(tokens)).sort().join("|");
+}
+
+function isDeduplicatableBulletLine(trimmedLine, idx, lines) {
+  if (!trimmedLine) return false;
+  if (PKG_HEADER_LINE_RE.test(trimmedLine) || SUBGROUP_BOLD_LINE_RE.test(trimmedLine)) return false;
+  if (ALERT_LINE_RE.test(trimmedLine) || SECTION_TITLE_COLON_RE.test(trimmedLine) || COMBO_META_LINE_RE.test(trimmedLine)) return false;
+  if (BULLET_PREFIX_LINE_RE.test(trimmedLine)) return true;
+  if (EMOJI_PREFIX_LINE_RE.test(trimmedLine)) {
+    // Preservar gancho introductorio inicial (primera línea no vacía antes de secciones/viñetas)
+    const isFirstContentLine = lines.slice(0, idx).every(prev => !prev.trim());
+    const hasFollowingStructure = lines.slice(idx + 1).some(nxt => {
+      const t = nxt.trim();
+      return t && (SUBGROUP_BOLD_LINE_RE.test(t) || PKG_HEADER_LINE_RE.test(t) || BULLET_PREFIX_LINE_RE.test(t));
+    });
+    if (isFirstContentLine && hasFollowingStructure && !/\*\*[^*]+:\*\*/.test(trimmedLine)) {
+      return false;
+    }
+    return true;
+  }
+  return false;
+}
+
+export function deduplicateDescriptionBullets(descText = "") {
+  const raw = String(descText || "");
+  if (!raw.trim()) return raw;
+  const lines = raw.split(/\r?\n/);
+  const result = [];
+  const seenBullets = new Map();
+  let inPackageSection = false;
+  let pkgBuffer = [];
+
+  const flushPackageBuffer = () => {
+    if (pkgBuffer.length === 0) return;
+    const deduped = deduplicatePackageLines(pkgBuffer);
+    for (const entry of deduped) {
+      result.push(entry.formatted);
+    }
+    pkgBuffer = [];
+  };
+
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    const trimmed = line.trim();
+
+    if (PKG_HEADER_LINE_RE.test(trimmed)) {
+      flushPackageBuffer();
+      inPackageSection = true;
+      result.push(line);
+      continue;
+    }
+
+    if (inPackageSection) {
+      if (trimmed && !BULLET_PREFIX_LINE_RE.test(trimmed) && (SUBGROUP_BOLD_LINE_RE.test(trimmed) || SECTION_TITLE_COLON_RE.test(trimmed))) {
+        flushPackageBuffer();
+        inPackageSection = false;
+      } else if (ALERT_LINE_RE.test(trimmed)) {
+        flushPackageBuffer();
+        result.push(line);
+        continue;
+      } else if (!trimmed) {
+        flushPackageBuffer();
+        result.push(line);
+        continue;
+      } else {
+        pkgBuffer.push(trimmed);
+        continue;
+      }
+    }
+
+    if (isDeduplicatableBulletLine(trimmed, i, lines)) {
+      const key = buildBulletCanonicalKey(trimmed);
+      if (key) {
+        if (seenBullets.has(key)) {
+          const prevIdx = seenBullets.get(key);
+          if (scoreAccessoryDescriptiveness(trimmed) > scoreAccessoryDescriptiveness(result[prevIdx])) {
+            result[prevIdx] = line;
+          }
+          continue;
+        }
+        seenBullets.set(key, result.length);
+      }
+    }
+    result.push(line);
+  }
+
+  flushPackageBuffer();
+  return result.join("\n").replace(/\n{3,}/g, "\n\n").trim();
+}
 
 export function ensurePackageSectionAndExtras(descText, prodTitle, sourceText, extras = []) {
   const irrelRe = /^(?:[•\-\*▸✓✔]\s*)?(?:origen|pa[ií]s\s+de\s+origen|lugar\s+de\s+origen|procedencia|origin|place\s+of\s+origin|country(?:\s*\/\s*region)?\s+of\s+origin|qu[ií]mic[oa]\s+de\s+alta\s+preocupaci[oó]n|high[- ]concerned\s+chemical|sustancia\s+qu[ií]mica|certificaci[oó]n|certification|cn\s*\(origen\)|mainland\s+china|china\s+continental|env[ií]o\s+desde|ship\s+from|id\s+del\s+art[ií]culo|item\s+id|sku\s+id|ver\s+todos\s+los\s+detalles|manuales\s+del\s+usuario|informaci[oó]n\s+de\s+la\s+tienda|reportar\s+problema|guardar|copiar|(?:fabricado|hecho|manufacturado)\s+en\s+china)\b/i;
@@ -333,7 +496,7 @@ export function ensurePackageSectionAndExtras(descText, prodTitle, sourceText, e
       ...dedupedPkg.map(p => p.formatted),
       ...afterLines
     ];
-    return rebuilt.join("\n").replace(/\n{3,}/g, "\n\n").trim();
+    return deduplicateDescriptionBullets(rebuilt.join("\n"));
   }
 
   const hasReviewAlert = /⚠️\s*Revisar\s+en\s+im[aá]genes\s*:/i.test(out);
@@ -347,7 +510,7 @@ export function ensurePackageSectionAndExtras(descText, prodTitle, sourceText, e
   } else if (!HAS_PKG_HINT_RE.test(String(sourceText || "")) && !hasReviewAlert) {
     out = `${out}\n\n📦 **Contenido del paquete:**\n⚠️ Revisar en imágenes: [Confirmar accesorios incluidos en la caja]`.trim();
   }
-  return out;
+  return deduplicateDescriptionBullets(out);
 }
 
 export default async function handler(req, res) {
@@ -887,7 +1050,12 @@ export default async function handler(req, res) {
     const cleanRawLines = (description || "")
       .split(/\r?\n/)
       .map(l => l.replace(/^[•\-\*▸✓✔]\s*/, "").trim())
-      .filter(l => l.length >= 5 && !isIrrelevantSpecLine(l) && !/(sin\s+cargos?\s+por\s+importaci[oó]n|almac[eé]n\s+local|env[ií]o\s+gratis|free\s+shipping|cupon|oferta\s+rel[aá]mpago|whatsapp|inbox)/i.test(l))
+      .filter(l => {
+        if (l.length < 5 || isIrrelevantSpecLine(l)) return false;
+        if (/(sin\s+cargos?\s+por\s+importaci[oó]n|almac[eé]n\s+local|env[ií]o\s+gratis|free\s+shipping|cupon|oferta\s+rel[aá]mpago|whatsapp|inbox)/i.test(l)) return false;
+        if (!l.includes(":") && extrasList.some(ext => areAccessoriesEquivalent(ext, l))) return false;
+        return true;
+      })
       .slice(0, 12);
 
     const fallbackBullets = cleanRawLines.length > 0
@@ -1109,7 +1277,7 @@ ${researchGuidance}
 • Respaldo: Cada artículo cuenta con su propia garantía MeltyDeays.`;
 
     if (GROQ_KEYS.length === 0 && OPENROUTER_KEYS.length === 0 && !OMNIROUTE_KEY) {
-      return res.status(200).json({ combinedDescription: fallbackCombined, suggestedComboTitle: fallbackComboTitle });
+      return res.status(200).json({ combinedDescription: deduplicateDescriptionBullets(fallbackCombined), suggestedComboTitle: fallbackComboTitle });
     }
 
     const combineSystemPrompt = `Eres el redactor técnico y experto en ventas de "MeltyDeays · The Wired Club". 
@@ -1134,14 +1302,14 @@ REGLAS CRÍTICAS DE REDACCIÓN:
     });
     if (aiRes?.content && aiRes.content.length > 50) {
       return res.status(200).json({
-        combinedDescription: aiRes.content,
+        combinedDescription: deduplicateDescriptionBullets(aiRes.content),
         suggestedComboTitle: fallbackComboTitle,
         aiProvider: aiRes.provider,
         aiModel: aiRes.model
       });
     }
 
-    return res.status(200).json({ combinedDescription: fallbackCombined, suggestedComboTitle: fallbackComboTitle });
+    return res.status(200).json({ combinedDescription: deduplicateDescriptionBullets(fallbackCombined), suggestedComboTitle: fallbackComboTitle });
   }
 
   // MODO 2: Ficha comercial persuasiva y estética para publicar en Marketplace (Web -> Facebook)
@@ -1213,7 +1381,7 @@ REGLAS CRÍTICAS DE REDACCIÓN:
         }).join("\n")
       : `• 🕹️ Condición: Artículo original verificado y garantizado físicamente\n• ⚡ Rendimiento: Alto desempeño y compatibilidad garantizada\n• 📦 Entrega: Disponible para retiro o entrega inmediata`;
 
-    return `✨ ${prodTitle}
+    return deduplicateDescriptionBullets(`✨ ${prodTitle}
 
 ⚡ CARACTERÍSTICAS PRINCIPALES:
 ${featureBullets}
@@ -1227,7 +1395,7 @@ ${featureBullets}
 
 📲 PEDIDOS Y ATENCIÓN DIRECTA:
 • WhatsApp / Teléfono: 5843-8412
-• 📍 Entregas personales en Juigalpa y envíos seguros a toda Nicaragua por CargoTrans o buses`;
+• 📍 Entregas personales en Juigalpa y envíos seguros a toda Nicaragua por CargoTrans o buses`);
   }
 
   function normalizeTagKey(tag) {
@@ -1459,7 +1627,7 @@ ${featureBullets}
       if (isComboNoiseLine(raw)) continue;
       const clean = condenseComboBulletSentence(raw);
       if (clean.length < 5 || /\.{3}\s*$|…\s*$/.test(clean)) continue;
-      const key = clean.replace(EMOJI_START_RE, "").toLowerCase().trim();
+      const key = buildBulletCanonicalKey(clean) || clean.replace(EMOJI_START_RE, "").toLowerCase().trim();
       if (!key || seen.has(key)) continue;
       seen.add(key);
       out.push(EMOJI_START_RE.test(clean) ? clean : `${getContextualEmojiForFeature(clean)} ${clean}`);
@@ -1664,6 +1832,8 @@ Detalles técnicos o descripción web: ${description}
       : fallbackComboTags;
     if (isComboListing) {
       parsed.marketDescription = buildComboMarketplaceCopyApi(title, comboItems, priceUsd, priceNio, parsed.comboItemsBullets);
+    } else if (parsed.marketDescription) {
+      parsed.marketDescription = deduplicateDescriptionBullets(parsed.marketDescription);
     }
     parsed.aiProvider = aiRes.provider;
     parsed.aiModel = aiRes.model;

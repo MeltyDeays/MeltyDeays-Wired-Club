@@ -1132,7 +1132,68 @@ export function extractStoreProductFromPage() {
 
   // 4. Imágenes HD (acotadas ESTRICTAMENTE a galería principal / miniaturas / variantes del mismo producto)
   const EXCLUDED_SECTION_RE = /(explora\s+tus\s+intereses|explore\s+your\s+interests|tambi[eé]n\s+te\s+puede\s+interesar|productos\s+relacionados|art[ií]culos\s+similares|inspirado\s+en\s+tus\s+vistas|seg[uú]n\s+tus\s+intereses|recomendados(?:\s+para\s+ti)?|m[aá]s\s+para\s+amar|otras\s+personas\s+tambi[eé]n\s+vieron|comprados\s+juntos|frequently\s+bought\s+together|customers\s+who\s+(?:bought|viewed)|similar\s+items|you\s+may\s+also\s+like|related\s+products|more\s+to\s+love|guess\s+you\s+like|recommended\s+for\s+you|recently\s+viewed|vistos\s+recientemente|rese[ñn]as|comentarios|customer\s+reviews|shopping\s+cart|tu\s+carrito)/i;
+  const EXPLICIT_TEMU_EXCLUDED_SELECTOR = [
+    "#goodsRecommend",
+    "h2.MgLdDewB",
+    ".js-goods-list",
+    ".autoFitGoodsList",
+    '[data-tooltip^="goodContainer-"]',
+    '[data-tooltip^="goodName-"]',
+    ".doubleSideCart"
+  ].join(", ");
+  const hasClassToken = (el, clsName) => {
+    if (!el) return false;
+    if (el.classList?.contains) return el.classList.contains(clsName);
+    const cls = String(el.className || el.getAttribute?.("class") || "");
+    return cls.split(/\s+/).includes(clsName);
+  };
+  const isExplicitTemuExcludedEl = (el) => {
+    if (!el) return false;
+    const id = String(el.id || el.getAttribute?.("id") || "");
+    if (id === "goodsRecommend") return true;
+    const tag = (el.tagName || "").toUpperCase();
+    if (tag === "H2" && hasClassToken(el, "MgLdDewB")) return true;
+    if (
+      hasClassToken(el, "js-goods-list") ||
+      hasClassToken(el, "autoFitGoodsList") ||
+      hasClassToken(el, "doubleSideCart")
+    ) {
+      return true;
+    }
+    const tooltip = String(el.getAttribute?.("data-tooltip") || "");
+    if (/^good(?:Container|Name)-/i.test(tooltip)) return true;
+    return false;
+  };
+  const hasExplicitExcludedDescendant = (root) => {
+    if (!root) return false;
+    if (isExplicitTemuExcludedEl(root)) return true;
+    try {
+      if (root.querySelector && root.querySelector(EXPLICIT_TEMU_EXCLUDED_SELECTOR)) {
+        return true;
+      }
+    } catch (_) {}
+    // Fallback para mocks de DOM sin soporte completo de selectores CSS (#id, .cls, ^=)
+    const queue = Array.isArray(root.children) ? [...root.children] : [];
+    let visited = 0;
+    while (queue.length > 0 && visited < 800) {
+      const node = queue.shift();
+      visited++;
+      if (!node) continue;
+      if (isExplicitTemuExcludedEl(node)) return true;
+      if (node.children && node.children.length > 0) {
+        for (const ch of node.children) queue.push(ch);
+      }
+    }
+    return false;
+  };
   const EXCLUDED_ANCESTOR_SELECTOR = [
+    "#goodsRecommend",
+    "h2.MgLdDewB",
+    ".js-goods-list",
+    ".autoFitGoodsList",
+    '[data-tooltip^="goodContainer-"]',
+    '[data-tooltip^="goodName-"]',
+    ".doubleSideCart",
     "header",
     "nav",
     "footer",
@@ -1184,6 +1245,13 @@ export function extractStoreProductFromPage() {
   };
 
   const HARD_EXCLUDED_ANCESTOR_SELECTOR = [
+    "#goodsRecommend",
+    "h2.MgLdDewB",
+    ".js-goods-list",
+    ".autoFitGoodsList",
+    '[data-tooltip^="goodContainer-"]',
+    '[data-tooltip^="goodName-"]',
+    ".doubleSideCart",
     "footer",
     "aside",
     '[role="complementary"]',
@@ -1207,12 +1275,16 @@ export function extractStoreProductFromPage() {
     '[data-testid*="cart"]'
   ].join(", ");
 
-  const HARD_EXCLUDED_ATTR_RE = /(recommend|related|similar|interest|explore|more-to-love|guess-you|bottom-goods|feeds-list|cross-sell|cross-link|upsell|also-like|also-bought|also-viewed|recently-viewed|p13n|sims-|review|comment|cart|drawer|mini-cart)/i;
+  const HARD_EXCLUDED_ATTR_RE = /(recommend|related|similar|interest|explore|more-to-love|guess-you|bottom-goods|feeds-list|cross-sell|cross-link|upsell|also-like|also-bought|also-viewed|recently-viewed|p13n|sims-|review|comment|cart|drawer|mini-cart|js-goods-list|autofitgoodslist|doublesidecart)/i;
   const isNodeHardExcludedBeforeRoot = (node, stopAtHero = true) => {
     let cur = node;
-    let depth = 0;
-    while (cur && cur !== document.body && depth < 10) {
-      // No excluir wrappers globales de página que contienen el título o la foto principal
+    const visited = new Set();
+    while (cur && cur !== document.body && cur !== document.documentElement && !visited.has(cur)) {
+      visited.add(cur);
+      if (isExplicitTemuExcludedEl(cur)) {
+        return true;
+      }
+      // No excluir wrappers globales de página que contienen el título o la foto principal (salvo que sean exclusión explícita)
       if (stopAtHero && ((titleNode && cur.contains?.(titleNode)) || (mainHeroImg && cur.contains?.(mainHeroImg)))) {
         return false;
       }
@@ -1228,7 +1300,6 @@ export function extractStoreProductFromPage() {
         return true;
       }
       cur = cur.parentElement;
-      depth++;
     }
     return false;
   };
@@ -1304,7 +1375,8 @@ export function extractStoreProductFromPage() {
     if (isAli && !/alicdn\.com/i.test(rawSrc)) continue;
     if (isNodeHardExcludedBeforeRoot(img, false)) continue;
     const rect = img.getBoundingClientRect ? img.getBoundingClientRect() : { width: 0, height: 0, top: 0 };
-    if (rect.width >= 200 && rect.height >= 200 && rect.top > -300 && rect.top < 1000) {
+    const rectBottom = Number.isFinite(rect.bottom) ? rect.bottom : ((rect.top || 0) + (rect.height || 0));
+    if (rect.width >= 200 && rect.height >= 200 && rectBottom > 50 && rect.top > -900 && rect.top < 1000) {
       const area = rect.width * rect.height;
       if (area > mainHeroArea) {
         mainHeroArea = area;
@@ -1336,15 +1408,54 @@ export function extractStoreProductFromPage() {
       return true;
     }
 
+    const getExcludedHeadings = (scope) => {
+      const found = [];
+      if (scope.querySelectorAll) {
+        try {
+          found.push(...scope.querySelectorAll(":scope > h2, :scope > h3, :scope > h4, :scope > [role='heading'], :scope > div > h2, :scope > div > h3"));
+        } catch (_) {}
+      }
+      if (scope.children) {
+        for (const ch of scope.children) {
+          const chTag = (ch.tagName || "").toUpperCase();
+          if (chTag === "H2" || chTag === "H3" || chTag === "H4" || ch.getAttribute?.("role") === "heading") {
+            if (!found.includes(ch)) found.push(ch);
+          } else if (chTag === "DIV" && ch.children) {
+            for (const gch of ch.children) {
+              const gTag = (gch.tagName || "").toUpperCase();
+              if (gTag === "H2" || gTag === "H3" || gTag === "H4" || gch.getAttribute?.("role") === "heading") {
+                if (!found.includes(gch)) found.push(gch);
+              }
+            }
+          }
+        }
+      }
+      return found;
+    };
+
     let cur = img.parentElement;
-    let depth = 0;
-    while (cur && cur !== document.body && depth < 8) {
+    const visited = new Set();
+    while (cur && cur !== document.body && cur !== document.documentElement && !visited.has(cur)) {
+      visited.add(cur);
+      if (isExplicitTemuExcludedEl(cur)) {
+        debugExcludedCount++;
+        return true;
+      }
+      // Verificar encabezados excluidos antes de salir por wrapper global (cubre nodos debajo de h2.MgLdDewB)
+      const headings = getExcludedHeadings(cur);
+      for (const h of headings) {
+        if (titleNode && h === titleNode) continue;
+        if ((isExplicitTemuExcludedEl(h) || EXCLUDED_SECTION_RE.test(cleanText(h.textContent))) && isTargetAfterHeading(h, img, cur)) {
+          debugExcludedCount++;
+          return true;
+        }
+      }
       // Un contenedor que envuelve el título o la foto principal es un layout global de página, nunca un widget de recomendados/carrito
       if ((titleNode && cur.contains?.(titleNode)) || (mainHeroImg && cur.contains?.(mainHeroImg))) {
         break;
       }
       const attrs = `${cur.className || ""} ${cur.id || ""} ${cur.getAttribute?.("data-testid") || ""}`;
-      if (/(recommend|related|similar|interest|explore|more-to-love|cross-sell|upsell|review|comment|cart|drawer|footer)/i.test(attrs)) {
+      if (/(recommend|related|similar|interest|explore|more-to-love|cross-sell|upsell|review|comment|cart|drawer|footer|js-goods-list|autofitgoodslist|doublesidecart)/i.test(attrs)) {
         debugExcludedCount++;
         return true;
       }
@@ -1357,26 +1468,16 @@ export function extractStoreProductFromPage() {
         return true;
       }
 
-      // Verificar encabezado de la sección contenedora solo si la imagen está después/debajo de ese encabezado
-      const headings = cur.querySelectorAll ? cur.querySelectorAll(":scope > h2, :scope > h3, :scope > h4, :scope > [role='heading'], :scope > div > h2, :scope > div > h3") : [];
-      for (const h of headings) {
-        if (titleNode && h === titleNode) continue;
-        if (EXCLUDED_SECTION_RE.test(cleanText(h.textContent)) && isTargetAfterHeading(h, img, cur)) {
-          debugExcludedCount++;
-          return true;
-        }
-      }
       // Verificar hermano anterior inmediato que actúe como título de sección
       const prev = cur.previousElementSibling;
       if (prev && (!titleNode || !prev.contains(titleNode))) {
         const prevTxt = cleanText(prev.textContent);
-        if (prevTxt.length <= 80 && EXCLUDED_SECTION_RE.test(prevTxt)) {
+        if (isExplicitTemuExcludedEl(prev) || (prevTxt.length <= 80 && EXCLUDED_SECTION_RE.test(prevTxt))) {
           debugExcludedCount++;
           return true;
         }
       }
       cur = cur.parentElement;
-      depth++;
     }
     return false;
   };
@@ -1474,31 +1575,42 @@ export function extractStoreProductFromPage() {
   // Calcular límite vertical de secciones inferiores excluidas (Explora tus intereses / Recomendados / Relacionados / Reseñas)
   const mainHeroRect = mainHeroImg?.getBoundingClientRect ? mainHeroImg.getBoundingClientRect() : null;
   const titleRect = titleNode?.getBoundingClientRect ? titleNode.getBoundingClientRect() : null;
-  const minCutoffFloor = Math.max(480, (mainHeroRect?.bottom || 520) - 40);
+  const hasVisibleHeroRect = Boolean(mainHeroRect && Number.isFinite(mainHeroRect.bottom) && mainHeroRect.bottom > 100);
+  const minCutoffFloor = hasVisibleHeroRect
+    ? Math.max(0, mainHeroRect.bottom - 40)
+    : (mainHeroRect && Number.isFinite(mainHeroRect.bottom)
+      ? mainHeroRect.bottom - 40
+      : (titleRect && Number.isFinite(titleRect.bottom) && titleRect.bottom > 100 ? Math.max(0, titleRect.bottom - 20) : 0));
   let excludedCutoffTop = Infinity;
 
   const updateCutoffFromNode = (secEl, allowNonHeadingText = false) => {
     if (!secEl || (titleNode && (secEl === titleNode || secEl.contains?.(titleNode)))) return;
-    if (isProductCarouselHint(secEl)) return;
+    const isExplicitTemu = isExplicitTemuExcludedEl(secEl);
+    if (!isExplicitTemu && isProductCarouselHint(secEl)) return;
     const tag = (secEl.tagName || "").toUpperCase();
     const isHeadingTag = tag === "H2" || tag === "H3" || tag === "H4" || (secEl.getAttribute?.("role") === "heading");
     const r = secEl.getBoundingClientRect ? secEl.getBoundingClientRect() : null;
     if (!r || !Number.isFinite(r.top) || r.top < minCutoffFloor) return;
     const txt = cleanText(secEl.textContent);
     const hasHeadingShape = isHeadingTag || (allowNonHeadingText && (!secEl.children || secEl.children.length <= 3) && txt.length > 0 && txt.length <= 80 && EXCLUDED_SECTION_RE.test(txt));
-    const isExcludedCls = /recommend|related|similar|interest|explore|also-|recently-viewed|more-to-love|guess-you|p13n/i.test(`${secEl.className || ""} ${secEl.getAttribute?.("data-testid") || ""}`);
+    const isExcludedCls = isExplicitTemu || /recommend|related|similar|interest|explore|also-|recently-viewed|more-to-love|guess-you|p13n|js-goods-list|autofitgoodslist|doublesidecart/i.test(`${secEl.className || ""} ${secEl.id || ""} ${secEl.getAttribute?.("data-testid") || ""}`);
     if (!hasHeadingShape && !isExcludedCls) return;
     if (!isExcludedCls && !EXCLUDED_SECTION_RE.test(txt)) return;
     excludedCutoffTop = Math.min(excludedCutoffTop, r.top);
   };
 
-  const sectionHeadingNodes = document.querySelectorAll(
-    'h2, h3, h4, [role="heading"], [class*="recommend"], [class*="related"], [class*="interest"], [class*="explore"], [data-testid*="recommend"], [data-testid*="related"], [data-testid*="interest"], [data-testid*="explore"]'
-  );
+  let sectionHeadingNodes = [];
+  try {
+    sectionHeadingNodes = document.querySelectorAll(
+      '#goodsRecommend, h2.MgLdDewB, .js-goods-list, .autoFitGoodsList, [data-tooltip^="goodContainer-"], [data-tooltip^="goodName-"], .doubleSideCart, h2, h3, h4, [role="heading"], [class*="recommend"], [class*="related"], [class*="interest"], [class*="explore"], [data-testid*="recommend"], [data-testid*="related"], [data-testid*="interest"], [data-testid*="explore"]'
+    );
+  } catch (_) {
+    sectionHeadingNodes = document.querySelectorAll("h2, h3, h4");
+  }
   for (const secEl of sectionHeadingNodes) {
     updateCutoffFromNode(secEl, true);
   }
-  const textHeadingCandidates = document.querySelectorAll("div, span, p, section");
+  const textHeadingCandidates = document.querySelectorAll("h2, h3, h4, div, span, p, section, ul, aside");
   let checkedCutoffNodes = 0;
   for (const secEl of textHeadingCandidates) {
     if (checkedCutoffNodes >= 1800) break;
@@ -1509,7 +1621,7 @@ export function extractStoreProductFromPage() {
   const isBelowExcludedCutoff = (node) => {
     if (!Number.isFinite(excludedCutoffTop) || !node) return false;
     const r = node.getBoundingClientRect ? node.getBoundingClientRect() : null;
-    if (!r) return false;
+    if (!r || !Number.isFinite(r.top)) return false;
     const hasLayout = r.width > 0 || r.height > 0 || r.top !== 0 || r.left !== 0;
     if (!hasLayout) return false;
     return r.top >= excludedCutoffTop - 8;
@@ -1518,7 +1630,7 @@ export function extractStoreProductFromPage() {
   for (const sel of galleryContainerSelectors) {
     const containers = document.querySelectorAll(sel);
     for (const container of containers) {
-      if (isExcludedImageNode(container) || isBelowExcludedCutoff(container)) continue;
+      if (isExcludedImageNode(container) || isBelowExcludedCutoff(container) || (isTemu && hasExplicitExcludedDescendant(container))) continue;
       const imgs = container.tagName === "IMG" ? [container] : Array.from(container.querySelectorAll("img"));
       for (const img of imgs) {
         if (isExcludedImageNode(img) || isBelowExcludedCutoff(img)) continue;
@@ -1551,118 +1663,193 @@ export function extractStoreProductFromPage() {
     if (images.length >= 25) break;
   }
 
-  // Respaldo geométrico: en Temu se ejecuta siempre mientras haya < 20 fotos (no abortar por og:image + ld+json + 1 hero)
+  // Respaldo geométrico: en Temu restringido estrictamente a hero + contenedor principal + tiras adyacentes + SKU swatches
   if ((isTemu && images.length < 20) || (!isTemu && images.length < 3)) {
     const allImgs = allDomImgs;
-
     const vw = (typeof window !== "undefined" && window.innerWidth) ? window.innerWidth : 1400;
 
-    // Fallback de galería + columna derecha SKU (soporta scroll, swatches >= 24px y clases ofuscadas)
-    for (const img of allImgs) {
-      if (images.length >= 20) break;
-      if (isExcludedImageNode(img)) continue;
-      if (img.closest && img.closest('[class*="mall-logo"], [class*="shop-logo"], [class*="avatar"]')) continue;
-      const rect = img.getBoundingClientRect ? img.getBoundingClientRect() : { width: 0, height: 0, top: 0, left: 0 };
-      const hasLayout = rect.width > 0 || rect.height > 0 || rect.top !== 0 || rect.left !== 0;
-      if (hasLayout) {
-        if (rect.top >= excludedCutoffTop - 8) continue;
-        if (isTemu) {
-          if (mainHeroRect && mainHeroRect.height >= 150) {
-            if ((rect.bottom || rect.top) < mainHeroRect.top - 220 || rect.top > mainHeroRect.bottom + 480) continue;
-          } else if (titleRect && titleRect.height > 0) {
-            if ((rect.bottom || rect.top) < titleRect.top - 450 || rect.top > titleRect.bottom + 650) continue;
-          } else if (rect.top < -400 || rect.top > 1100) {
-            continue;
+    if (isTemu) {
+      // 1. Foto hero principal validada
+      if (mainHeroImg && !isExcludedImageNode(mainHeroImg) && !isBelowExcludedCutoff(mainHeroImg)) {
+        const heroUrl = normalizeUrl(extractImgUrl(mainHeroImg));
+        if (heroUrl && /kwcdn\.com/i.test(heroUrl)) pushImg(heroUrl);
+      }
+
+      // 2. Contenedor inmediato de la galería principal (sin cruzar a título ni secciones excluidas)
+      if (mainHeroImg && images.length < 20) {
+        let galleryRoot = mainHeroImg.parentElement;
+        let tightGalleryContainer = null;
+        for (let up = 0; up < 5 && galleryRoot && galleryRoot !== document.body && galleryRoot !== document.documentElement; up++) {
+          if (titleNode && galleryRoot.contains?.(titleNode)) break;
+          if (isExcludedImageNode(galleryRoot) || hasExplicitExcludedDescendant(galleryRoot)) break;
+          const gr = galleryRoot.getBoundingClientRect ? galleryRoot.getBoundingClientRect() : null;
+          if (mainHeroRect && gr && Number.isFinite(gr.bottom) && gr.bottom > Math.min(excludedCutoffTop - 8, mainHeroRect.bottom + 240)) {
+            break;
           }
-          if (rect.right !== undefined && rect.right < -50) continue;
-          if (rect.left > vw + 50) continue;
-          const inSkuBox = Boolean(img.closest && img.closest('[role="radiogroup"], [class*="sku"], [data-testid*="sku"], [class*="variant"], [class*="swatch"]'));
-          if (!inSkuBox && rect.left > vw * 0.86) continue;
-        } else {
-          if (rect.top < 50 || rect.top > 1050 || rect.left >= vw * 0.75 || rect.left > vw * 0.78) continue;
+          if (mainHeroRect && gr && Number.isFinite(gr.width) && gr.width > mainHeroRect.width + 320) {
+            break;
+          }
+          tightGalleryContainer = galleryRoot;
+          galleryRoot = galleryRoot.parentElement;
+        }
+        if (tightGalleryContainer && tightGalleryContainer.querySelectorAll) {
+          for (const img of tightGalleryContainer.querySelectorAll("img")) {
+            if (images.length >= 20) break;
+            if (isExcludedImageNode(img) || isBelowExcludedCutoff(img)) continue;
+            const r = img.getBoundingClientRect ? img.getBoundingClientRect() : null;
+            if (r && (r.width > 0 || r.height > 0) && ((r.width > 0 && r.width < 24) || (r.height > 0 && r.height < 24))) continue;
+            if (mainHeroRect && r && Number.isFinite(r.top)) {
+              if (r.top < mainHeroRect.top - 160 || r.top > Math.min(excludedCutoffTop - 8, mainHeroRect.bottom + 240)) continue;
+            }
+            const candidate = normalizeUrl(extractImgUrl(img));
+            if (!candidate || junkRe.test(candidate) || !/kwcdn\.com/i.test(candidate)) continue;
+            pushImg(candidate);
+          }
         }
       }
-      const w = Math.max(img.naturalWidth || 0, rect.width || 0);
-      const h = Math.max(img.naturalHeight || 0, rect.height || 0);
-      if (hasLayout && ((w > 0 && w < (isTemu ? 24 : 36)) || (h > 0 && h < (isTemu ? 24 : 36)))) continue;
-      const candidate = normalizeUrl(extractImgUrl(img));
-      if (!candidate || junkRe.test(candidate)) continue;
-      if (isTemu && !/kwcdn\.com/i.test(candidate)) continue;
-      if (isAli && !/alicdn\.com/i.test(candidate)) continue;
-      pushImg(candidate);
-    }
 
-    if (isTemu && images.length < 20) {
-      const bgEls = document.querySelectorAll('[style*="background"], [style*="url("], [role="radiogroup"] [role="radio"], [role="radiogroup"] button, [role="radiogroup"] div');
-      for (const el of bgEls) {
-        if (images.length >= 20) break;
-        if (isExcludedImageNode(el)) continue;
-        if (el.closest && el.closest('[class*="mall-logo"], [class*="shop-logo"], [class*="avatar"]')) continue;
-        const bgUrls = extractBgUrls(el);
-        if (bgUrls.length === 0) continue;
-        const rect = el.getBoundingClientRect ? el.getBoundingClientRect() : { width: 0, height: 0, top: 0, left: 0 };
-        const hasLayout = rect.width > 0 || rect.height > 0 || rect.top !== 0 || rect.left !== 0;
-        if (hasLayout) {
-          if (rect.top >= excludedCutoffTop - 8) continue;
-          if (mainHeroRect && mainHeroRect.height >= 150) {
-            if ((rect.bottom || rect.top) < mainHeroRect.top - 180 || rect.top > mainHeroRect.bottom + 420) continue;
-          } else if (titleRect && titleRect.height > 0) {
-            if ((rect.bottom || rect.top) < titleRect.top - 450 || rect.top > titleRect.bottom + 650) continue;
-          } else if (rect.top < -400 || rect.top > 1100) {
-            continue;
-          }
-          if ((rect.width > 0 && rect.width < 24) || (rect.height > 0 && rect.height < 24)) continue;
-        }
-        for (const rawBg of bgUrls) {
-          const candidate = normalizeUrl(rawBg);
+      // 3. Tiras verticales/inferiores de miniaturas y slides adyacentes a mainHeroRect
+      if (mainHeroRect && mainHeroRect.width >= 150 && mainHeroRect.height >= 150 && images.length < 20) {
+        for (const img of allImgs) {
+          if (images.length >= 20) break;
+          if (isExcludedImageNode(img) || isBelowExcludedCutoff(img)) continue;
+          if (img.closest && img.closest('[class*="mall-logo"], [class*="shop-logo"], [class*="avatar"]')) continue;
+          const r = img.getBoundingClientRect ? img.getBoundingClientRect() : null;
+          if (!r || !Number.isFinite(r.top) || !Number.isFinite(r.left)) continue;
+          const hasLayout = r.width > 0 && r.height > 0;
+          if (!hasLayout || r.width < 24 || r.height < 24) continue;
+          if (r.top >= excludedCutoffTop - 8) continue;
+          if (r.right < -50 || r.left > vw + 50) continue;
+          const isLeftStrip = r.right <= mainHeroRect.left + 160 && r.left >= mainHeroRect.left - 220 && r.top >= mainHeroRect.top - 120 && r.bottom <= mainHeroRect.bottom + 220;
+          const isBottomStrip = r.top >= mainHeroRect.bottom - 20 && r.top <= mainHeroRect.bottom + 180 && r.left >= mainHeroRect.left - 40 && r.right <= mainHeroRect.right + 40;
+          const isHeroOverlap = r.left >= mainHeroRect.left - 40 && r.right <= mainHeroRect.right + 40 && r.top >= mainHeroRect.top - 40 && r.bottom <= mainHeroRect.bottom + 40;
+          if (!isLeftStrip && !isBottomStrip && !isHeroOverlap) continue;
+          const candidate = normalizeUrl(extractImgUrl(img));
           if (!candidate || junkRe.test(candidate) || !/kwcdn\.com/i.test(candidate)) continue;
           pushImg(candidate);
-          if (images.length >= 20) break;
         }
       }
-    }
 
-    if (mainHeroImg && titleNode) {
-      let commonHero = mainHeroImg.parentElement;
-      while (commonHero && commonHero !== document.body && !commonHero.contains(titleNode)) {
-        commonHero = commonHero.parentElement;
-      }
-      if (commonHero && commonHero !== document.body && !isExcludedImageNode(commonHero)) {
-        const heroImgs = commonHero.querySelectorAll("img");
-        for (const img of heroImgs) {
-          if (isExcludedImageNode(img)) continue;
-          const rect = img.getBoundingClientRect ? img.getBoundingClientRect() : { width: 0, height: 0 };
-          const maxBottom = Math.min(excludedCutoffTop - 8, (mainHeroRect?.bottom || 900) + (isTemu ? 420 : 260));
-          if (mainHeroRect && mainHeroRect.height >= 200 && rect.top && rect.top > maxBottom) continue;
-          const w = Math.max(img.naturalWidth || 0, rect.width || 0);
-          const h = Math.max(img.naturalHeight || 0, rect.height || 0);
-          if (w > 0 && w < 24 && h > 0 && h < 24) continue;
+      // 4. Contenedores explícitos de swatches/variantes SKU válidos fuera de secciones excluidas
+      if (images.length < 20) {
+        const SKU_BOX_SEL = '[role="radiogroup"], [data-testid*="sku"], [class*="sku"], [class*="swatch"], [class*="variant"]';
+        for (const img of allImgs) {
+          if (images.length >= 20) break;
+          const skuAncestor = img.closest ? img.closest(SKU_BOX_SEL) : null;
+          if (!skuAncestor) continue;
+          if (isExcludedImageNode(skuAncestor) || isBelowExcludedCutoff(skuAncestor) || hasExplicitExcludedDescendant(skuAncestor)) continue;
+          if (isExcludedImageNode(img) || isBelowExcludedCutoff(img)) continue;
+          if (img.closest && img.closest('[class*="mall-logo"], [class*="shop-logo"], [class*="avatar"]')) continue;
+          const r = img.getBoundingClientRect ? img.getBoundingClientRect() : null;
+          if (r && (r.width > 0 || r.height > 0)) {
+            if (Number.isFinite(r.top) && r.top >= excludedCutoffTop - 8) continue;
+            if ((r.width > 0 && r.width < 24) || (r.height > 0 && r.height < 24)) continue;
+          }
           const candidate = normalizeUrl(extractImgUrl(img));
-          if (!candidate) continue;
-          if (isTemu && !/kwcdn\.com/i.test(candidate)) continue;
-          if (isAli && !/alicdn\.com/i.test(candidate)) continue;
+          if (!candidate || junkRe.test(candidate) || !/kwcdn\.com/i.test(candidate)) continue;
           pushImg(candidate);
+        }
+
+        const skuContainers = document.querySelectorAll(SKU_BOX_SEL);
+        for (const skuBox of skuContainers) {
           if (images.length >= 20) break;
+          if (isExcludedImageNode(skuBox) || isBelowExcludedCutoff(skuBox) || hasExplicitExcludedDescendant(skuBox)) continue;
+          const skuImgs = skuBox.querySelectorAll ? skuBox.querySelectorAll("img") : [];
+          for (const img of skuImgs) {
+            if (images.length >= 20) break;
+            if (isExcludedImageNode(img) || isBelowExcludedCutoff(img)) continue;
+            const r = img.getBoundingClientRect ? img.getBoundingClientRect() : null;
+            if (r && (r.width > 0 || r.height > 0)) {
+              if (Number.isFinite(r.top) && r.top >= excludedCutoffTop - 8) continue;
+              if ((r.width > 0 && r.width < 24) || (r.height > 0 && r.height < 24)) continue;
+            }
+            const candidate = normalizeUrl(extractImgUrl(img));
+            if (!candidate || junkRe.test(candidate) || !/kwcdn\.com/i.test(candidate)) continue;
+            pushImg(candidate);
+          }
+          if (images.length < 20 && skuBox.querySelectorAll) {
+            const bgNodes = [skuBox, ...Array.from(skuBox.querySelectorAll('[style*="background"], [style*="url("], [role="radio"], button, div'))];
+            for (const el of bgNodes) {
+              if (images.length >= 20) break;
+              if (el !== skuBox && (isExcludedImageNode(el) || isBelowExcludedCutoff(el))) continue;
+              if (el.closest && el.closest('[class*="mall-logo"], [class*="shop-logo"], [class*="avatar"]')) continue;
+              const bgUrls = extractBgUrls(el);
+              if (bgUrls.length === 0) continue;
+              const rect = el.getBoundingClientRect ? el.getBoundingClientRect() : null;
+              if (rect && (rect.width > 0 || rect.height > 0)) {
+                if (Number.isFinite(rect.top) && rect.top >= excludedCutoffTop - 8) continue;
+                if ((rect.width > 0 && rect.width < 24) || (rect.height > 0 && rect.height < 24)) continue;
+              }
+              for (const rawBg of bgUrls) {
+                const candidate = normalizeUrl(rawBg);
+                if (!candidate || junkRe.test(candidate) || !/kwcdn\.com/i.test(candidate)) continue;
+                pushImg(candidate);
+                if (images.length >= 20) break;
+              }
+            }
+          }
         }
       }
-    }
-
-    // Tira vertical adyacente a la izquierda de la foto principal (por si vive fuera del ancestro común con H1)
-    if (mainHeroRect && mainHeroRect.width >= 180) {
+    } else {
+      // Fallback geométrico estándar para AliExpress / tiendas genéricas
       for (const img of allImgs) {
         if (images.length >= 20) break;
         if (isExcludedImageNode(img)) continue;
-        const r = img.getBoundingClientRect ? img.getBoundingClientRect() : null;
-        if (!r || (r.width > 0 && r.width < 24 && r.height > 0 && r.height < 24)) continue;
-        if (r.top >= excludedCutoffTop - 8) continue;
-        const isLeftStrip = r.right <= mainHeroRect.left + 160 && r.top >= mainHeroRect.top - 120 && r.bottom <= mainHeroRect.bottom + 220;
-        const isBottomStrip = r.top >= mainHeroRect.bottom - 20 && r.top <= mainHeroRect.bottom + 180 && r.left >= mainHeroRect.left - 40 && r.right <= mainHeroRect.right + 40;
-        if (!isLeftStrip && !isBottomStrip) continue;
+        if (img.closest && img.closest('[class*="mall-logo"], [class*="shop-logo"], [class*="avatar"]')) continue;
+        const rect = img.getBoundingClientRect ? img.getBoundingClientRect() : { width: 0, height: 0, top: 0, left: 0 };
+        const hasLayout = rect.width > 0 || rect.height > 0 || rect.top !== 0 || rect.left !== 0;
+        if (hasLayout) {
+          if (rect.top >= excludedCutoffTop - 8) continue;
+          if (rect.top < 50 || rect.top > 1050 || rect.left >= vw * 0.75 || rect.left > vw * 0.78) continue;
+        }
+        const w = Math.max(img.naturalWidth || 0, rect.width || 0);
+        const h = Math.max(img.naturalHeight || 0, rect.height || 0);
+        if (hasLayout && ((w > 0 && w < 36) || (h > 0 && h < 36))) continue;
         const candidate = normalizeUrl(extractImgUrl(img));
-        if (!candidate) continue;
-        if (isTemu && !/kwcdn\.com/i.test(candidate)) continue;
+        if (!candidate || junkRe.test(candidate)) continue;
         if (isAli && !/alicdn\.com/i.test(candidate)) continue;
         pushImg(candidate);
+      }
+
+      if (mainHeroImg && titleNode) {
+        let commonHero = mainHeroImg.parentElement;
+        while (commonHero && commonHero !== document.body && !commonHero.contains(titleNode)) {
+          commonHero = commonHero.parentElement;
+        }
+        if (commonHero && commonHero !== document.body && !isExcludedImageNode(commonHero)) {
+          const heroImgs = commonHero.querySelectorAll("img");
+          for (const img of heroImgs) {
+            if (isExcludedImageNode(img)) continue;
+            const rect = img.getBoundingClientRect ? img.getBoundingClientRect() : { width: 0, height: 0 };
+            const maxBottom = Math.min(excludedCutoffTop - 8, (mainHeroRect?.bottom || 900) + 260);
+            if (mainHeroRect && mainHeroRect.height >= 200 && rect.top && rect.top > maxBottom) continue;
+            const w = Math.max(img.naturalWidth || 0, rect.width || 0);
+            const h = Math.max(img.naturalHeight || 0, rect.height || 0);
+            if (w > 0 && w < 24 && h > 0 && h < 24) continue;
+            const candidate = normalizeUrl(extractImgUrl(img));
+            if (!candidate) continue;
+            if (isAli && !/alicdn\.com/i.test(candidate)) continue;
+            pushImg(candidate);
+            if (images.length >= 20) break;
+          }
+        }
+      }
+
+      if (mainHeroRect && mainHeroRect.width >= 180) {
+        for (const img of allImgs) {
+          if (images.length >= 20) break;
+          if (isExcludedImageNode(img)) continue;
+          const r = img.getBoundingClientRect ? img.getBoundingClientRect() : null;
+          if (!r || (r.width > 0 && r.width < 24 && r.height > 0 && r.height < 24)) continue;
+          if (r.top >= excludedCutoffTop - 8) continue;
+          const isLeftStrip = r.right <= mainHeroRect.left + 160 && r.top >= mainHeroRect.top - 120 && r.bottom <= mainHeroRect.bottom + 220;
+          const isBottomStrip = r.top >= mainHeroRect.bottom - 20 && r.top <= mainHeroRect.bottom + 180 && r.left >= mainHeroRect.left - 40 && r.right <= mainHeroRect.right + 40;
+          if (!isLeftStrip && !isBottomStrip) continue;
+          const candidate = normalizeUrl(extractImgUrl(img));
+          if (!candidate) continue;
+          if (isAli && !/alicdn\.com/i.test(candidate)) continue;
+          pushImg(candidate);
+        }
       }
     }
   }

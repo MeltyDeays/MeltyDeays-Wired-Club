@@ -11,12 +11,14 @@ import {
   extractStoreProductFromPage
 } from "../extensions/marketplace-sync/store-scraper.js";
 import { saveStoreDraft, upgradeImageUrlToMasterHd } from "../extensions/marketplace-sync/firebase-api.js";
-import groqCopyHandler, {
+import groqCopyHandler, * as groqCopyNs from "../api/groq-copy.js";
+const {
   areAccessoriesEquivalent,
   deduplicateExtrasList,
   deduplicatePackageLines,
   ensurePackageSectionAndExtras
-} from "../api/groq-copy.js";
+} = groqCopyNs;
+import { setupTestEnvironment, DOMElement } from "./e2e/harness.mjs";
 import searchProductImagesHandler from "../api/search-product-images.js";
 import syncFacebookHandler from "../api/sync-facebook.js";
 import {
@@ -3278,6 +3280,680 @@ assert.ok((popupJs.match(/world:\s*"MAIN"/g) || []).length >= 2, "popup.js debe 
     assert.ok(parsedNumberedItems.some(e => /Dongle receptor 2\.4 GHz/i.test(e.text)));
     assert.equal(parsedNumberedItems.filter(e => /dongle|receptor/i.test(e.text)).length, 1);
     assert.equal(parsedNumberedItems.filter(e => /grip/i.test(e.text)).length, 1);
+  }
+}
+
+// ============================================================================
+// R1 (Temu galería exclusiva), R2 (deduplicación singular/plural ES) y R3 (?draft=)
+// ============================================================================
+
+// R1: Temu galería principal exclusiva vs #goodsRecommend, h2.MgLdDewB, .js-goods-list, .autoFitGoodsList, [data-tooltip^="goodContainer-"], [data-tooltip^="goodName-"], .doubleSideCart y scroll
+{
+  const origDocR1 = globalThis.document;
+  const origLocR1 = globalThis.location;
+  const origWinR1 = globalThis.window;
+  const runScraperR1 = new Function("document", "location", "window", "getComputedStyle", `return (${extractStoreProductFromPage.toString()})();`);
+
+  const matchCompound = (el, compound) => {
+    if (!el || el.nodeType !== 1) return false;
+    let rest = compound.trim();
+    if (!rest || rest === "*") return Boolean(rest);
+    const attrRe = /\[([^\]=*~^$]+)(?:([*^$~]?=)"([^"]*)")?\]/g;
+    const attrs = [];
+    rest = rest.replace(attrRe, (_, k, op, v) => {
+      attrs.push({ k, op: op || "", v: v ?? "" });
+      return "";
+    });
+    const idMatches = [...rest.matchAll(/#([A-Za-z0-9_-]+)/g)].map(m => m[1]);
+    rest = rest.replace(/#[A-Za-z0-9_-]+/g, "");
+    const clsMatches = [...rest.matchAll(/\.([A-Za-z0-9_-]+)/g)].map(m => m[1]);
+    rest = rest.replace(/\.[A-Za-z0-9_-]+/g, "").trim();
+    if (rest && el.tagName.toLowerCase() !== rest.toLowerCase()) return false;
+    for (const reqId of idMatches) {
+      if (el.id !== reqId) return false;
+    }
+    const elClasses = String(el.className || "").split(/\s+/).filter(Boolean);
+    for (const reqCls of clsMatches) {
+      if (!elClasses.includes(reqCls)) return false;
+    }
+    for (const { k, op, v } of attrs) {
+      const actual = k === "class" ? String(el.className || "") : (k === "id" ? String(el.id || "") : el.getAttribute(k));
+      if (actual === null || actual === undefined) return false;
+      const aStr = String(actual);
+      if (op === "=") { if (aStr !== v) return false; }
+      else if (op === "^=") { if (!aStr.startsWith(v)) return false; }
+      else if (op === "*=") { if (!aStr.toLowerCase().includes(v.toLowerCase())) return false; }
+      else if (op === "$=") { if (!aStr.endsWith(v)) return false; }
+      else if (op === "~=") { if (!aStr.split(/\s+/).includes(v)) return false; }
+    }
+    return true;
+  };
+
+  const matchSelectorSingle = (el, sel) => {
+    const clean = sel.trim();
+    if (!clean) return false;
+    if (clean.startsWith(":scope >")) {
+      return matchSelectorSingle(el, clean.replace(/^:scope\s*>\s*/, ""));
+    }
+    const tokens = clean.split(/\s+/).filter(t => t !== ">");
+    if (tokens.length === 1) return matchCompound(el, tokens[0]);
+    if (!matchCompound(el, tokens[tokens.length - 1])) return false;
+    let cur = el.parentElement;
+    for (let i = tokens.length - 2; i >= 0; i--) {
+      while (cur && !matchCompound(cur, tokens[i])) cur = cur.parentElement;
+      if (!cur) return false;
+      cur = cur.parentElement;
+    }
+    return true;
+  };
+
+  const mkCssEl = (tag, { id = "", cls = "", attrs = {}, text = "", children = [], natW = 800, natH = 800, rect = { top: 100, left: 100, width: 400, height: 400 } } = {}) => {
+    const el = {
+      nodeType: 1,
+      tagName: tag.toUpperCase(),
+      id,
+      className: cls,
+      textContent: text,
+      naturalWidth: natW,
+      naturalHeight: natH,
+      src: attrs.src || "",
+      currentSrc: attrs.src || "",
+      children: [],
+      parentElement: null,
+      previousElementSibling: null,
+      getAttribute: (k) => (k === "class" ? cls : (k === "id" ? id : (Object.prototype.hasOwnProperty.call(attrs, k) ? attrs[k] : null))),
+      getBoundingClientRect: () => ({
+        ...rect,
+        right: Number.isFinite(rect?.left) && Number.isFinite(rect?.width) ? rect.left + rect.width : undefined,
+        bottom: Number.isFinite(rect?.top) && Number.isFinite(rect?.height) ? rect.top + rect.height : undefined
+      }),
+      contains(target) { return this === target || this.children.some(c => c.contains?.(target)); },
+      matches(sel) {
+        return String(sel || "").split(",").some(part => matchSelectorSingle(this, part));
+      },
+      closest(sel) {
+        let cur = this;
+        while (cur) {
+          if (cur.matches?.(sel)) return cur;
+          cur = cur.parentElement;
+        }
+        return null;
+      },
+      querySelector(sel) { return this.querySelectorAll(sel)[0] || null; },
+      querySelectorAll(sel) {
+        const out = [];
+        const parts = String(sel || "").split(",").map(s => s.trim()).filter(Boolean);
+        const directScope = parts.every(p => p.startsWith(":scope >"));
+        const walk = (node) => {
+          for (const c of node.children || []) {
+            if (parts.some(p => matchSelectorSingle(c, p))) out.push(c);
+            if (!directScope) walk(c);
+          }
+        };
+        walk(this);
+        return out;
+      }
+    };
+    children.forEach((c, idx) => {
+      c.parentElement = el;
+      c.previousElementSibling = idx > 0 ? children[idx - 1] : null;
+      el.children.push(c);
+    });
+    return el;
+  };
+
+  const nestDeep = (levels, leaf, rect = { top: 1100, left: 80, width: 240, height: 240 }) => {
+    let cur = leaf;
+    for (let i = 0; i < levels; i++) {
+      cur = mkCssEl("div", { cls: `obf_wrap_${i}`, rect, children: [cur] });
+    }
+    return cur;
+  };
+
+  try {
+    // R1-A: >10 niveles de profundidad en #goodsRecommend, h2.MgLdDewB, .js-goods-list, .autoFitGoodsList, goodContainer-, goodName-, .doubleSideCart y otra sección
+    const temuDeepBody = mkCssEl("body", {
+      children: [
+        mkCssEl("h1", { attrs: { "data-pl": "product-title" }, text: "Audífonos Gamer Temu Pro", rect: { top: 80, left: 680, width: 460, height: 48 } }),
+        mkCssEl("div", {
+          cls: "product-gallery",
+          rect: { top: 90, left: 80, width: 520, height: 500 },
+          children: [
+            mkCssEl("img", { attrs: { src: "https://img.kwcdn.com/product/open/temu-r1-hero.jpg" }, natW: 800, natH: 800, rect: { top: 90, left: 150, width: 440, height: 440 } }),
+            mkCssEl("img", { attrs: { src: "https://img.kwcdn.com/product/open/temu-r1-thumb1.jpg" }, natW: 120, natH: 120, rect: { top: 100, left: 84, width: 56, height: 56 } }),
+            mkCssEl("img", { attrs: { src: "https://img.kwcdn.com/product/open/temu-r1-thumb2.jpg" }, natW: 120, natH: 120, rect: { top: 170, left: 84, width: 56, height: 56 } })
+          ]
+        }),
+        mkCssEl("div", {
+          cls: "sku-selector",
+          attrs: { role: "radiogroup" },
+          rect: { top: 320, left: 680, width: 320, height: 80 },
+          children: [
+            mkCssEl("img", { attrs: { src: "https://img.kwcdn.com/product/open/temu-r1-sku.jpg" }, natW: 100, natH: 100, rect: { top: 330, left: 690, width: 48, height: 48 } })
+          ]
+        }),
+        mkCssEl("section", {
+          cls: "promo-banner-other-section",
+          rect: { top: 860, left: 80, width: 900, height: 180 },
+          children: [
+            mkCssEl("img", { attrs: { src: "https://img.kwcdn.com/product/open/decoy-other-section.jpg" }, natW: 600, natH: 300, rect: { top: 870, left: 100, width: 400, height: 160 } })
+          ]
+        }),
+        mkCssEl("div", {
+          id: "goodsRecommend",
+          rect: { top: 1080, left: 40, width: 1200, height: 600 },
+          children: [
+            mkCssEl("h2", { cls: "MgLdDewB", text: "Explora tus intereses", rect: { top: 1080, left: 40, width: 340, height: 36 } }),
+            mkCssEl("div", {
+              cls: "js-goods-list",
+              rect: { top: 1120, left: 40, width: 1200, height: 500 },
+              children: [
+                mkCssEl("div", {
+                  cls: "autoFitGoodsList",
+                  rect: { top: 1120, left: 40, width: 1200, height: 500 },
+                  children: [
+                    mkCssEl("div", {
+                      attrs: { "data-tooltip": "goodContainer-901" },
+                      rect: { top: 1130, left: 60, width: 240, height: 300 },
+                      children: [
+                        nestDeep(12, mkCssEl("img", { attrs: { src: "https://img.kwcdn.com/product/open/decoy-goods-rec.jpg" }, natW: 400, natH: 400, rect: { top: 1140, left: 70, width: 220, height: 220 } })),
+                        nestDeep(12, mkCssEl("div", {
+                          attrs: { "data-tooltip": "goodName-901" },
+                          rect: { top: 1365, left: 70, width: 220, height: 40 },
+                          children: [mkCssEl("img", { attrs: { src: "https://img.kwcdn.com/product/open/decoy-goodname.jpg" }, natW: 200, natH: 200, rect: { top: 1370, left: 70, width: 40, height: 40 } })]
+                        }))
+                      ]
+                    })
+                  ]
+                })
+              ]
+            })
+          ]
+        }),
+        mkCssEl("div", {
+          cls: "doubleSideCart",
+          rect: { top: 180, left: 1310, width: 110, height: 480 },
+          children: [
+            nestDeep(12, mkCssEl("img", { attrs: { src: "https://img.kwcdn.com/product/open/decoy-double-side-cart.jpg" }, natW: 300, natH: 300, rect: { top: 220, left: 1320, width: 80, height: 80 } }), { top: 200, left: 1310, width: 100, height: 100 })
+          ]
+        })
+      ]
+    });
+
+    const temuDeepOut = runScraperR1(
+      { title: "Audífonos Gamer Temu Pro", body: temuDeepBody, querySelector: (s) => temuDeepBody.querySelector(s), querySelectorAll: (s) => temuDeepBody.querySelectorAll(s) },
+      { hostname: "www.temu.com", href: "https://www.temu.com/ni/audifonos-pro.html" },
+      { innerWidth: 1440 },
+      () => ({ textDecorationLine: "none" })
+    );
+    assert.deepEqual(
+      temuDeepOut.images,
+      [
+        "https://img.kwcdn.com/product/open/temu-r1-hero.jpg",
+        "https://img.kwcdn.com/product/open/temu-r1-thumb1.jpg",
+        "https://img.kwcdn.com/product/open/temu-r1-thumb2.jpg",
+        "https://img.kwcdn.com/product/open/temu-r1-sku.jpg"
+      ],
+      "R1: Temu debe devolver exclusivamente galería principal + SKU y 0 imágenes de #goodsRecommend, MgLdDewB, js-goods-list, autoFitGoodsList, goodContainer, goodName, doubleSideCart u otras secciones"
+    );
+
+    // R1-B: Página con scroll donde h2.MgLdDewB y recomendados tienen top < 480 mientras mainHeroRect sigue visible (bottom > 100)
+    const temuScrolledBody = mkCssEl("body", {
+      children: [
+        mkCssEl("h1", { attrs: { "data-pl": "product-title" }, text: "Audífonos Gamer Temu Pro", rect: { top: -300, left: 680, width: 460, height: 48 } }),
+        mkCssEl("div", {
+          cls: "product-gallery",
+          rect: { top: -320, left: 80, width: 520, height: 480 },
+          children: [
+            mkCssEl("img", { attrs: { src: "https://img.kwcdn.com/product/open/temu-r1-scrolled-hero.jpg" }, natW: 800, natH: 800, rect: { top: -320, left: 150, width: 440, height: 480 } })
+          ]
+        }),
+        mkCssEl("img", { attrs: { src: "https://img.kwcdn.com/product/open/decoy-scrolled-other.jpg" }, natW: 500, natH: 500, rect: { top: 320, left: 420, width: 260, height: 260 } }),
+        mkCssEl("div", {
+          id: "goodsRecommend",
+          rect: { top: 240, left: 40, width: 1200, height: 400 },
+          children: [
+            mkCssEl("h2", { cls: "MgLdDewB", text: "Explora tus intereses", rect: { top: 240, left: 40, width: 340, height: 32 } }),
+            nestDeep(12, mkCssEl("img", { attrs: { src: "https://img.kwcdn.com/product/open/decoy-scrolled-rec.jpg" }, natW: 400, natH: 400, rect: { top: 290, left: 80, width: 220, height: 220 } }), { top: 280, left: 70, width: 240, height: 240 })
+          ]
+        })
+      ]
+    });
+    const temuScrolledOut = runScraperR1(
+      { title: "Audífonos Gamer Temu Pro", body: temuScrolledBody, querySelector: (s) => temuScrolledBody.querySelector(s), querySelectorAll: (s) => temuScrolledBody.querySelectorAll(s) },
+      { hostname: "www.temu.com", href: "https://www.temu.com/ni/audifonos-pro.html" },
+      { innerWidth: 1440 },
+      () => ({ textDecorationLine: "none" })
+    );
+    assert.deepEqual(
+      temuScrolledOut.images,
+      ["https://img.kwcdn.com/product/open/temu-r1-scrolled-hero.jpg"],
+      "R1: con scroll (r.top < 480) Temu debe excluir h2.MgLdDewB, #goodsRecommend y secciones fuera de galería"
+    );
+  } finally {
+    globalThis.document = origDocR1;
+    globalThis.location = origLocR1;
+    globalThis.window = origWinR1;
+  }
+}
+
+// R2: Deduplicación singular/plural en español en Contenido del paquete y en todas las viñetas de la descripción generada
+{
+  const { deduplicateDescriptionBullets } = groqCopyNs;
+  assert.equal(typeof deduplicateDescriptionBullets, "function", "R2: api/groq-copy.js debe exportar deduplicateDescriptionBullets");
+
+  // Pares singular/plural en español (-s, -es, -ces, -iones, -des, -nes, -res, -les)
+  const eqPairs = [
+    ["Lentes de repuesto", "Lentes de repuestos"],
+    ["luz LED", "luces LED"],
+    ["lápiz táctil", "lápices táctiles"],
+    ["función macro", "funciones macro"],
+    ["conexión USB-C", "conexiones USB-C"],
+    ["cargador rápido", "cargadores rápidos"],
+    ["manual de usuario", "manuales de usuario"],
+    ["unidad de carga", "unidades de carga"],
+    ["tapón protector", "tapones protectores"]
+  ];
+  for (const [a, b] of eqPairs) {
+    assert.equal(areAccessoriesEquivalent(a, b), true, `R2: "${a}" y "${b}" deben considerarse equivalentes`);
+  }
+  assert.equal(areAccessoriesEquivalent("Lentes de repuesto", "Cable USB-C"), false, "R2: artículos distintos no colapsan");
+  assert.equal(areAccessoriesEquivalent("conexión USB-C", "conexiones Micro-USB"), false, "R2: interfaces distintas no colapsan");
+
+  const dedupedExtras = deduplicateExtrasList([
+    "Lentes de repuesto",
+    "Lentes de repuestos",
+    "luz LED",
+    "luces LED",
+    "función programable",
+    "funciones programables",
+    "lápiz táctil",
+    "lápices táctiles"
+  ]);
+  assert.equal(dedupedExtras.length, 4, "R2: deduplicateExtrasList colapsa variantes singular/plural en español");
+
+  const dedupedPkg = deduplicatePackageLines([
+    "• 🎁 Lentes de repuesto",
+    "• 🎁 Lentes de repuestos",
+    "• 💡 Luz LED",
+    "• 💡 Luces LED",
+    "• ⚡ Función macro",
+    "• ⚡ Funciones macro",
+    "• ✏️ Lápiz óptico",
+    "• ✏️ Lápices ópticos"
+  ]);
+  assert.equal(dedupedPkg.length, 4, "R2: deduplicatePackageLines colapsa pares singular/plural a 1 entrada");
+
+  const ensuredPkg = ensurePackageSectionAndExtras(
+    "✨ Gafas deportivas con kit completo.\n📦 **Contenido del paquete:**\n• 🎁 Lentes de repuesto\n• 💡 Luz LED",
+    "Gafas Deportivas",
+    "Incluye Lentes de repuestos y luces LED",
+    ["Lentes de repuestos", "luces LED", "funda rígida"]
+  );
+  const pkgLinesR2 = (ensuredPkg.split("📦 **Contenido del paquete:**")[1] || "")
+    .split(/\r?\n/)
+    .map(l => l.trim())
+    .filter(Boolean);
+  assert.equal(pkgLinesR2.filter(l => /lente/i.test(l)).length, 1, "R2: ensurePackageSectionAndExtras conserva 1 sola línea de lentes de repuesto");
+  assert.equal(pkgLinesR2.filter(l => /luz|luces/i.test(l)).length, 1, "R2: ensurePackageSectionAndExtras conserva 1 sola línea de luz/luces LED");
+  assert.equal(pkgLinesR2.filter(l => /funda/i.test(l)).length, 1, "R2: conserva extra no duplicado");
+
+  // deduplicateDescriptionBullets en toda la descripción (secciones no-paquete + paquete)
+  const rawMultiSection = [
+    "✨ Kit óptico profesional para uso diario.",
+    "**Características principales:**",
+    "• 🔍 Lentes de repuesto polarizados",
+    "• 🔍 Lentes de repuestos polarizado",
+    "• 💡 Luz LED regulable",
+    "• 💡 Luces LED regulables",
+    "• ⚡ Función macro de precisión",
+    "• ⚡ Funciones macro de precisión",
+    "• 🔋 Cargador rápido incluido",
+    "• 🔋 Cargadores rápidos incluidos",
+    "📦 **Contenido del paquete:**",
+    "• 🎁 Lentes de repuesto",
+    "• 🎁 Lentes de repuestos",
+    "• 📄 Manual de usuario",
+    "• 📄 Manuales de usuario"
+  ].join("\n");
+  const dedupedDesc = deduplicateDescriptionBullets(rawMultiSection);
+  assert.ok(dedupedDesc.includes("✨ Kit óptico profesional para uso diario."), "R2: conserva intro");
+  assert.ok(dedupedDesc.includes("**Características principales:**") && dedupedDesc.includes("📦 **Contenido del paquete:**"), "R2: conserva encabezados de sección");
+  const [featuresBlock, pkgBlock] = dedupedDesc.split("📦 **Contenido del paquete:**");
+  const featBullets = featuresBlock.split(/\r?\n/).filter(l => /^(?:[•\-▸]|\*(?!\*))/.test(l.trim()));
+  const pkgBullets = pkgBlock.split(/\r?\n/).filter(l => /^(?:[•\-▸]|\*(?!\*))/.test(l.trim()));
+  assert.equal(featBullets.length, 4, "R2: sección de características colapsa a 4 viñetas únicas");
+  assert.equal(pkgBullets.length, 2, "R2: sección de paquete colapsa a 2 viñetas únicas");
+
+  // groqCopyHandler (mocked LLM + fallback) deduplica todas las viñetas de la descripción generada
+  const origFetchR2 = globalThis.fetch;
+  const prevEnvR2 = {
+    GROQ_API_KEYS: process.env.GROQ_API_KEYS,
+    GROQ_API_KEY: process.env.GROQ_API_KEY,
+    OPENROUTER_API_KEYS: process.env.OPENROUTER_API_KEYS,
+    OPENROUTER_API_KEY: process.env.OPENROUTER_API_KEY,
+    OMNIROUTE_API_KEY: process.env.OMNIROUTE_API_KEY
+  };
+
+  try {
+    process.env.GROQ_API_KEYS = "test-groq-r2-plural";
+    delete process.env.OPENROUTER_API_KEY;
+    delete process.env.OPENROUTER_API_KEYS;
+    delete process.env.OMNIROUTE_API_KEY;
+    globalThis.fetch = async (url, opts) => {
+      const u = String(url);
+      if (u.includes("search.yahoo.com")) return { ok: true, text: async () => "" };
+      if (u.includes("api.groq.com/openai/v1/chat/completions")) {
+        const body = JSON.parse(opts.body);
+        if (Array.isArray(body.tools)) {
+          return { ok: true, json: async () => ({ choices: [{ message: { content: "NO_VERIFIED_DATA" } }] }) };
+        }
+        return {
+          ok: true,
+          json: async () => ({
+            choices: [{
+              message: {
+                content: JSON.stringify({
+                  titulo_limpio: "Gafas Tácticas con Kit Óptico",
+                  descripcion: rawMultiSection,
+                  etiquetas: ["gafas tacticas", "lentes de repuesto", "kit optico", "luz led", "cargador", "outdoor"]
+                })
+              }
+            }]
+          })
+        };
+      }
+      throw new Error(`Unexpected fetch URL in R2 singular/plural test: ${u}`);
+    };
+
+    let sc = 0;
+    let pl = null;
+    await groqCopyHandler(
+      {
+        method: "POST",
+        body: {
+          action: "clean-catalog-description",
+          titulo: "Gafas Tácticas",
+          extras_lista: ["Lentes de repuesto", "Lentes de repuestos", "Manuales de usuario"],
+          descripcion_cruda: "Incluye lentes de repuesto, luz LED y cargador"
+        }
+      },
+      { setHeader: () => {}, status: (c) => { sc = c; return { json: (d) => { pl = d; }, end: () => {} }; } }
+    );
+    assert.equal(sc, 200);
+    const [outFeat, outPkg] = String(pl.descripcion || "").split("Contenido del paquete:");
+    assert.equal((outFeat.match(/lente/gi) || []).length, 1, "R2 handler LLM: solo 1 viñeta de lentes en características");
+    assert.equal((outFeat.match(/luz|luces/gi) || []).length, 1, "R2 handler LLM: solo 1 viñeta de luz LED en características");
+    assert.equal((outFeat.match(/funci[oó]n|funciones/gi) || []).length, 1, "R2 handler LLM: solo 1 viñeta de función en características");
+    assert.equal((outPkg.match(/lente/gi) || []).length, 1, "R2 handler LLM: solo 1 entrada de lentes en Contenido del paquete");
+    assert.equal((outPkg.match(/manual/gi) || []).length, 1, "R2 handler LLM: solo 1 entrada de manual en Contenido del paquete");
+
+    // Fallback sin API keys
+    delete process.env.GROQ_API_KEYS;
+    let fbSc = 0;
+    let fbPl = null;
+    await groqCopyHandler(
+      {
+        method: "POST",
+        body: {
+          action: "clean-catalog-description",
+          titulo: "Kit Iluminación",
+          extras_lista: ["Lentes de repuesto", "Lentes de repuestos", "Cargador rápido", "Cargadores rápidos"],
+          descripcion_cruda: "Lentes de repuesto\nLentes de repuestos\nLuz LED\nLuces LED\nConexión USB-C\nConexiones USB-C"
+        }
+      },
+      { setHeader: () => {}, status: (c) => { fbSc = c; return { json: (d) => { fbPl = d; }, end: () => {} }; } }
+    );
+    assert.equal(fbSc, 200);
+    const [fbMain, fbPkg] = String(fbPl.descripcion || "").split("Contenido del paquete:");
+    assert.equal((fbMain.match(/lente/gi) || []).length <= 1, true, "R2 fallback: sin duplicado singular/plural de lentes en cuerpo");
+    assert.equal((fbMain.match(/luz|luces/gi) || []).length, 1, "R2 fallback: solo 1 viñeta luz/luces LED en cuerpo");
+    assert.equal((fbMain.match(/conexi[oó]n|conexiones/gi) || []).length, 1, "R2 fallback: solo 1 viñeta conexión/conexiones en cuerpo");
+    assert.equal((fbPkg.match(/lente/gi) || []).length, 1, "R2 fallback: solo 1 entrada de lentes en paquete");
+    assert.equal((fbPkg.match(/cargador/gi) || []).length, 1, "R2 fallback: solo 1 entrada de cargador en paquete");
+  } finally {
+    globalThis.fetch = origFetchR2;
+    Object.entries(prevEnvR2).forEach(([k, v]) => {
+      if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
+    });
+  }
+
+  // RewardModel parseProductDescription / classifyProductSpecs
+  const parsedPluralPkg = parseProductDescription([
+    "Kit profesional.",
+    "**Características**",
+    "• Lentes de repuesto polarizados",
+    "• Lentes de repuestos polarizado",
+    "• Conexión USB-C",
+    "• Conexiones USB-C",
+    "📦 Contenido del paquete:",
+    "• Lentes de repuesto",
+    "• Lentes de repuestos",
+    "• Luz LED",
+    "• Luces LED",
+    "• Lápiz óptico",
+    "• Lápices ópticos",
+    "• Función macro",
+    "• Funciones macro"
+  ].join("\n"));
+  const itemsR2 = parsedPluralPkg.classifiedSpecs.filter(e => e.kind !== "section");
+  assert.equal(itemsR2.filter(e => /lente/i.test(e.text)).length <= 2, true, "R2 RewardModel: colapsa duplicados en cada sección");
+  assert.equal(itemsR2.filter(e => /luz|luces/i.test(e.text)).length, 1, "R2 RewardModel: colapsa luz/luces");
+  assert.equal(itemsR2.filter(e => /l[aá]piz|l[aá]pices/i.test(e.text)).length, 1, "R2 RewardModel: colapsa lápiz/lápices");
+  assert.equal(itemsR2.filter(e => /funci[oó]n|funciones/i.test(e.text)).length, 1, "R2 RewardModel: colapsa función/funciones");
+  assert.equal(itemsR2.filter(e => /conexi[oó]n|conexiones/i.test(e.text)).length, 1, "R2 RewardModel: colapsa conexión/conexiones");
+}
+
+// R3: Limpieza de ?draft= en admin.html y js/admin-app.js al cerrar por X, Cancelar, Escape o hide directo
+{
+  // Verificar botones X y Cancelar en admin.html para ambos modales de borrador
+  const newProdModalMatch = adminHtml.match(/<div id="modal-new-product"[\s\S]*?<div id="modal-fb-sync-assistant"/);
+  assert.ok(newProdModalMatch, "R3: debe existir #modal-new-product en admin.html");
+  assert.ok(newProdModalMatch[0].includes("onclick=\"closeModal('modal-new-product')\" aria-label=\"Cerrar\""), "R3: botón X de #modal-new-product invoca closeModal('modal-new-product')");
+  assert.ok(newProdModalMatch[0].includes("onclick=\"closeModal('modal-new-product')\"") && newProdModalMatch[0].includes(">CANCELAR<"), "R3: botón CANCELAR de #modal-new-product invoca closeModal('modal-new-product')");
+
+  const fbApprovalModalMatch = adminHtml.match(/<div id="modal-fb-approval"[\s\S]*?<div id="modal-purge-all-db"/);
+  assert.ok(fbApprovalModalMatch, "R3: debe existir #modal-fb-approval en admin.html");
+  assert.ok(fbApprovalModalMatch[0].includes("onclick=\"closeModal('modal-fb-approval')\" aria-label=\"Cerrar\""), "R3: botón X de #modal-fb-approval invoca closeModal('modal-fb-approval')");
+  assert.ok(fbApprovalModalMatch[0].includes("onclick=\"closeModal('modal-fb-approval')\"") && /Cancelar/.test(fbApprovalModalMatch[0]), "R3: botón Cancelar de #modal-fb-approval invoca closeModal('modal-fb-approval')");
+
+  // Prueba DOM/JS real de js/admin-app.js
+  const NativeURL = globalThis.URL;
+  const origSetAttribute = DOMElement.prototype.setAttribute;
+  const savedGlobals = {
+    window: globalThis.window,
+    document: globalThis.document,
+    localStorage: globalThis.localStorage,
+    sessionStorage: globalThis.sessionStorage,
+    location: globalThis.location,
+    URL: globalThis.URL,
+    Blob: globalThis.Blob,
+    QRCode: globalThis.QRCode,
+    Html5Qrcode: globalThis.Html5Qrcode,
+    requestAnimationFrame: globalThis.requestAnimationFrame,
+    cancelAnimationFrame: globalThis.cancelAnimationFrame,
+    MutationObserver: globalThis.MutationObserver,
+    fetch: globalThis.fetch
+  };
+
+  const bootAdminWithUrl = async (initialHref) => {
+    const parsed = new NativeURL(initialHref);
+    const { win, doc, localStorage, sessionStorage } = setupTestEnvironment("admin.html", {
+      hostname: parsed.hostname,
+      href: parsed.href,
+      search: parsed.search,
+      hash: parsed.hash
+    });
+
+    class TestURL extends NativeURL {
+      static createObjectURL() { return "blob:mock-url"; }
+      static revokeObjectURL() {}
+    }
+    globalThis.URL = TestURL;
+
+    win.location.pathname = parsed.pathname;
+    let reloadCount = 0;
+    const replaceStateCalls = [];
+    win.location.reload = () => { reloadCount++; };
+    win.history.replaceState = (state, title, nextUrl) => {
+      replaceStateCalls.push({ state, title, nextUrl });
+      if (typeof nextUrl === "string") {
+        const resolved = new NativeURL(nextUrl, win.location.href);
+        win.location.href = resolved.href;
+        win.location.pathname = resolved.pathname;
+        win.location.search = resolved.search;
+        win.location.hash = resolved.hash;
+      }
+    };
+
+    const observerRecords = [];
+    class MockMutationObserver {
+      constructor(cb) {
+        this._cb = cb;
+        this._targets = new Set();
+        observerRecords.push(this);
+      }
+      observe(target) { if (target) this._targets.add(target); }
+      disconnect() { this._targets.clear(); }
+      _notify(target, attrName) {
+        if (!this._targets.has(target)) return;
+        queueMicrotask(() => this._cb([{ type: "attributes", target, attributeName: attrName }]));
+      }
+    }
+    globalThis.MutationObserver = MockMutationObserver;
+    win.MutationObserver = MockMutationObserver;
+
+    DOMElement.prototype.setAttribute = function(name, value) {
+      origSetAttribute.call(this, name, value);
+      const lower = String(name).toLowerCase();
+      if (lower === "style" || lower === "class") {
+        for (const obs of observerRecords) obs._notify(this, lower);
+      }
+    };
+
+    globalThis.fetch = async () => ({ ok: true, json: async () => ({ documents: [] }) });
+
+    const draftSeed = {
+      id: "DRAFT-1H3NKC",
+      title: "Borrador Temu Prueba",
+      status: "PENDING_APPROVAL",
+      isDraft: true,
+      draftSource: "temu",
+      priceUsd: 25,
+      priceNio: 0,
+      sourcePriceUsd: 18,
+      stock: 1,
+      images: ["https://img.kwcdn.com/product/open/test-draft.jpg"]
+    };
+    for (const dbKey of ["wired_club_mvvm_db_v2", "dev_wired_club_mvvm_db_v2"]) {
+      const db = JSON.parse(localStorage.getItem(dbKey) || "{}");
+      db.rewards = { ...(db.rewards || {}), "DRAFT-1H3NKC": draftSeed };
+      localStorage.setItem(dbKey, JSON.stringify(db));
+    }
+    sessionStorage.setItem("melty_admin_auth", "110805");
+
+    const adminMod = await import(`../js/admin-app.js?t=${Date.now()}-${Math.random()}`);
+    assert.equal(new URLSearchParams(win.location.search).get("draft"), "DRAFT-1H3NKC", "R3: no debe eliminar ?draft= antes de abrir el modal");
+    doc.dispatchEvent({ type: "DOMContentLoaded" });
+    await new Promise(r => setTimeout(r, 0));
+
+    return { win, doc, adminMod, getReloadCount: () => reloadCount, replaceStateCalls };
+  };
+
+  try {
+    // Caso 1: Abrir admin.html?draft=DRAFT-1H3NKC&tab=catalog#panel -> cerrar con closeModal('modal-new-product') -> simulated reload no reabre
+    const s1 = await bootAdminWithUrl("https://example.test/admin.html?draft=DRAFT-1H3NKC&tab=catalog#panel");
+    assert.equal(typeof s1.adminMod.clearDraftUrlParam, "function", "R3: js/admin-app.js debe exportar clearDraftUrlParam");
+    const newProdModal1 = s1.doc.getElementById("modal-new-product");
+    assert.ok(newProdModal1 && newProdModal1.style.display !== "none" && newProdModal1.style.display !== "", "R3: ?draft=DRAFT-1H3NKC debe abrir #modal-new-product");
+
+    s1.adminMod.closeModal("modal-new-product");
+    await new Promise(r => setTimeout(r, 0));
+    assert.equal(newProdModal1.style.display, "none", "R3: closeModal cierra #modal-new-product");
+    assert.equal(s1.getReloadCount(), 0, "R3: no debe recargar la página");
+    assert.ok(s1.replaceStateCalls.length >= 1, "R3: debe invocar history.replaceState");
+    const p1 = new URLSearchParams(s1.win.location.search);
+    assert.equal(p1.has("draft"), false, "R3: ?draft= eliminado de la URL tras closeModal");
+    assert.equal(p1.get("tab"), "catalog", "R3: otros parámetros query se preservan");
+    assert.equal(s1.win.location.hash, "#panel", "R3: hash se preserva");
+
+    // Recarga simulada sobre la URL actualizada: NO reabre el modal
+    const reloaded = await (async () => {
+      const parsed = new NativeURL(s1.win.location.href);
+      const { win, doc, localStorage, sessionStorage } = setupTestEnvironment("admin.html", {
+        hostname: parsed.hostname,
+        href: parsed.href,
+        search: parsed.search,
+        hash: parsed.hash
+      });
+      globalThis.URL = class extends NativeURL {
+        static createObjectURL() { return "blob:mock-url"; }
+        static revokeObjectURL() {}
+      };
+      win.location.pathname = parsed.pathname;
+      const db = JSON.parse(localStorage.getItem("dev_wired_club_mvvm_db_v2") || "{}");
+      db.rewards = { ...(db.rewards || {}), "DRAFT-1H3NKC": { id: "DRAFT-1H3NKC", title: "Borrador Temu Prueba", status: "PENDING_APPROVAL", isDraft: true, priceUsd: 25, stock: 1, images: ["https://img.kwcdn.com/product/open/test-draft.jpg"] } };
+      localStorage.setItem("dev_wired_club_mvvm_db_v2", JSON.stringify(db));
+      localStorage.setItem("wired_club_mvvm_db_v2", JSON.stringify(db));
+      sessionStorage.setItem("melty_admin_auth", "110805");
+      globalThis.fetch = async () => ({ ok: true, json: async () => ({ documents: [] }) });
+      const modReload = await import(`../js/admin-app.js?t=reload-${Date.now()}-${Math.random()}`);
+      doc.dispatchEvent({ type: "DOMContentLoaded" });
+      await new Promise(r => setTimeout(r, 0));
+      return { doc, modReload };
+    })();
+    const reloadedModal = reloaded.doc.getElementById("modal-new-product");
+    assert.ok(reloadedModal.style.display === "none" || reloadedModal.style.display === "", "R3: recarga tras cerrar modal NO debe reabrir #modal-new-product");
+
+    // Caso 2: Cierre con Escape
+    const s2 = await bootAdminWithUrl("https://example.test/admin.html?draft=DRAFT-1H3NKC&view=pending");
+    const newProdModal2 = s2.doc.getElementById("modal-new-product");
+    assert.ok(newProdModal2.style.display !== "none" && newProdModal2.style.display !== "");
+    s2.doc.dispatchEvent({ type: "keydown", key: "Escape" });
+    await new Promise(r => setTimeout(r, 0));
+    assert.equal(newProdModal2.style.display, "none", "R3: Escape cierra #modal-new-product");
+    assert.equal(s2.getReloadCount(), 0);
+    const p2 = new URLSearchParams(s2.win.location.search);
+    assert.equal(p2.has("draft"), false, "R3: Escape limpia ?draft= de la URL");
+    assert.equal(p2.get("view"), "pending", "R3: Escape preserva otros parámetros");
+
+    // Caso 3: Ocultamiento directo del DOM (MutationObserver) y closeModal('modal-fb-approval')
+    const s3 = await bootAdminWithUrl("https://example.test/admin.html?draft=DRAFT-1H3NKC&keep=1");
+    const newProdModal3 = s3.doc.getElementById("modal-new-product");
+    assert.ok(newProdModal3.style.display !== "none" && newProdModal3.style.display !== "");
+    newProdModal3.style.display = "none";
+    await new Promise(r => setTimeout(r, 10));
+    const p3 = new URLSearchParams(s3.win.location.search);
+    assert.equal(p3.has("draft"), false, "R3: MutationObserver limpia ?draft= al ocultar #modal-new-product directamente");
+    assert.equal(p3.get("keep"), "1");
+
+    // Probar #modal-fb-approval con ?draft= presente
+    s3.win.history.replaceState(null, "", "/admin.html?draft=DRAFT-1H3NKC&keep=1");
+    const fbModal = s3.doc.getElementById("modal-fb-approval");
+    fbModal.style.display = "flex";
+    await new Promise(r => setTimeout(r, 10));
+    s3.adminMod.closeModal("modal-fb-approval");
+    await new Promise(r => setTimeout(r, 10));
+    assert.equal(fbModal.style.display, "none");
+    const p3Fb = new URLSearchParams(s3.win.location.search);
+    assert.equal(p3Fb.has("draft"), false, "R3: closeModal('modal-fb-approval') limpia ?draft=");
+    assert.equal(p3Fb.get("keep"), "1", "R3: closeModal('modal-fb-approval') preserva otros parámetros");
+  } finally {
+    DOMElement.prototype.setAttribute = origSetAttribute;
+    globalThis.window = savedGlobals.window;
+    globalThis.document = savedGlobals.document;
+    globalThis.localStorage = savedGlobals.localStorage;
+    globalThis.sessionStorage = savedGlobals.sessionStorage;
+    globalThis.location = savedGlobals.location;
+    globalThis.URL = savedGlobals.URL;
+    globalThis.Blob = savedGlobals.Blob;
+    globalThis.QRCode = savedGlobals.QRCode;
+    globalThis.Html5Qrcode = savedGlobals.Html5Qrcode;
+    globalThis.requestAnimationFrame = savedGlobals.requestAnimationFrame;
+    globalThis.cancelAnimationFrame = savedGlobals.cancelAnimationFrame;
+    globalThis.MutationObserver = savedGlobals.MutationObserver;
+    globalThis.fetch = savedGlobals.fetch;
   }
 }
 

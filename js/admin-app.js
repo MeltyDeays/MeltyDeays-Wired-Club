@@ -418,10 +418,32 @@ export function syncModalScrollLock() {
   }
 }
 
+const DRAFT_MODAL_IDS = new Set(["modal-new-product", "modal-fb-approval"]);
+
+export function clearDraftUrlParam() {
+  if (typeof window === "undefined" || !window.location) return false;
+  const search = window.location.search || "";
+  if (!search) return false;
+  const params = new URLSearchParams(search);
+  if (!params.has("draft")) return false;
+  params.delete("draft");
+  const nextQuery = params.toString();
+  const pathname = window.location.pathname || "/";
+  const hash = window.location.hash || "";
+  const nextUrl = `${pathname}${nextQuery ? `?${nextQuery}` : ""}${hash}`;
+  if (window.history && typeof window.history.replaceState === "function") {
+    window.history.replaceState(window.history.state ?? null, "", nextUrl);
+  }
+  return true;
+}
+
 export function closeModal(id) {
   const modal = document.getElementById(id);
   if (modal) modal.style.display = "none";
   syncModalScrollLock();
+  if (DRAFT_MODAL_IDS.has(id)) {
+    clearDraftUrlParam();
+  }
 }
 
 export function switchAdminTab(tabName) {
@@ -1936,6 +1958,7 @@ document.addEventListener("DOMContentLoaded", () => {
 
   // Utilidades y Servicios Globales
   window.closeModal = closeModal;
+  window.clearDraftUrlParam = clearDraftUrlParam;
   window.syncModalScrollLock = syncModalScrollLock;
   window.InvoiceTemplateService = InvoiceTemplateService;
   window.FirestoreService = FirestoreService;
@@ -1960,11 +1983,27 @@ document.addEventListener("DOMContentLoaded", () => {
   attachPhoneMask(document.getElementById("s-inv-client-phone"));
 
   // Observador universal para bloqueo hermético de scroll en modales (Cero fuga de scroll de fondo)
+  // y limpieza garantizada de ?draft= si el modal de borrador pasa de visible a oculto por cualquier vía
   if (typeof MutationObserver !== "undefined") {
+    const isOverlayVisible = (el) => Boolean(el && el.style && el.style.display && el.style.display !== "none");
+    const draftModalWasOpen = new Map();
     const modalScrollObserver = new MutationObserver(() => {
       syncModalScrollLock();
+      DRAFT_MODAL_IDS.forEach((draftModalId) => {
+        const el = document.getElementById(draftModalId);
+        if (!el) return;
+        const isVisible = isOverlayVisible(el);
+        const wasVisible = Boolean(draftModalWasOpen.get(draftModalId));
+        draftModalWasOpen.set(draftModalId, isVisible);
+        if (wasVisible && !isVisible) {
+          clearDraftUrlParam();
+        }
+      });
     });
     document.querySelectorAll(".modal-overlay").forEach(overlay => {
+      if (overlay && DRAFT_MODAL_IDS.has(overlay.id)) {
+        draftModalWasOpen.set(overlay.id, isOverlayVisible(overlay));
+      }
       modalScrollObserver.observe(overlay, { attributes: true, attributeFilter: ["style", "class"] });
     });
   }
@@ -1993,7 +2032,8 @@ document.addEventListener("DOMContentLoaded", () => {
       const activeModals = document.querySelectorAll(".modal-overlay");
       activeModals.forEach(m => {
         if (m.style.display !== "none" && m.style.display !== "") {
-          m.style.display = "none";
+          if (m.id) closeModal(m.id);
+          else m.style.display = "none";
         }
       });
       syncModalScrollLock();
